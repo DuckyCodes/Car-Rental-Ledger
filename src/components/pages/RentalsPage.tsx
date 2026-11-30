@@ -1,4 +1,5 @@
-import { Metric, Empty } from "../Ui";
+import { Metric, Empty, Modal } from "../Ui";
+import { useState } from "react";
 import {
   Activity,
   ArrowDownToLine,
@@ -27,6 +28,8 @@ import {
 } from "recharts";
 import { today, money, num, dateDiff, monthKey, API } from "../../model";
 import type { Car, Rental, Expense, Valuation } from "../../model";
+import type { AccountingEntity } from "../../model";
+import { RentalPaymentPanel } from "./RentalPaymentPanel";
 
 type PageContext = {
   cars: Car[];
@@ -40,6 +43,7 @@ type PageContext = {
 };
 
 export function RentalsPage({ context }: { context: PageContext }) {
+  const [paymentRentalId, setPaymentRentalId] = useState<number | null>(null);
   const {
     month,
     monthRentals,
@@ -48,6 +52,7 @@ export function RentalsPage({ context }: { context: PageContext }) {
     setMonth,
     cars,
     rentals,
+    entities,
     expenses,
     valuations,
     setTab,
@@ -188,8 +193,12 @@ export function RentalsPage({ context }: { context: PageContext }) {
                         <button
                           className="icon-button"
                           onClick={() => openEdit("rental", r)}
+                          title="Edit rental"
                         >
                           <Settings2 size={16} />
+                        </button>
+                        <button className="secondary compact-button" onClick={() => setPaymentRentalId(r.identification)}>
+                          Payments
                         </button>
                         <button
                           className="icon-button danger"
@@ -206,6 +215,9 @@ export function RentalsPage({ context }: { context: PageContext }) {
           </table>
         </div>
       )}
+      {paymentRentalId !== null && <Modal title={`Customer payments · Rental #${paymentRentalId}`} onClose={() => setPaymentRentalId(null)}>
+        <RentalPaymentPanel rentalId={paymentRentalId} entities={entities as AccountingEntity[]} onChanged={refresh} />
+      </Modal>}
     </>
   );
 }

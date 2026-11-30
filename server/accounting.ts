@@ -1,0 +1,691 @@
+import type Database from "better-sqlite3";
+import { validateJournalLines, reverseJournalLines, recognizeRentalRevenueByMonth, type JournalLine } from "../src/accountingCore";
+
+const columnExists = (db: Database.Database, table: string, column: string) =>
+  (db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).some(
+    (item) => item.name === column,
+  );
+
+const addColumn = (
+  db: Database.Database,
+  table: string,
+  column: string,
+  definition: string,
+) => {
+  if (!columnExists(db, table, column))
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+};
+
+const defaultAccounts = [
+  ["1000", "Cash and bank", "asset", "debit"],
+  ["1100", "Accounts receivable", "asset", "debit"],
+  ["1150", "GST/HST input tax credits to review", "asset", "debit"],
+  ["1500", "Vehicles and capital improvements", "asset", "debit"],
+  ["1590", "Accumulated depreciation", "contra_asset", "credit"],
+  ["2000", "Accounts payable", "liability", "credit"],
+  ["2100", "Deferred rental revenue", "liability", "credit"],
+  ["2200", "Refundable security deposits", "liability", "credit"],
+  ["2210", "Customer refunds payable", "liability", "credit"],
+  ["2300", "Vehicle loans payable", "liability", "credit"],
+  ["2400", "Shareholder loan payable", "liability", "credit"],
+  ["2410", "Due to shareholder for business costs", "liability", "credit"],
+  ["2420", "Due from shareholder", "asset", "debit"],
+  ["2500", "GST/HST collected", "liability", "credit"],
+  ["3000", "Shareholder equity and contributions", "equity", "credit"],
+  ["3100", "Opening balance equity", "equity", "credit"],
+  ["4000", "Rental revenue", "revenue", "credit"],
+  ["4100", "Other revenue", "revenue", "credit"],
+  ["5000", "Operating expenses", "expense", "debit"],
+  ["6100", "Loan interest expense", "expense", "debit"],
+  ["6200", "Depreciation expense", "expense", "debit"],
+];
+
+export function installAccountingSchema(db: Database.Database) {
+  db.exec(`CREATE TABLE IF NOT EXISTS schema_migrations (
+    version INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+  )`);
+  const applied = new Set(
+    (db.prepare("SELECT version FROM schema_migrations").all() as { version: number }[]).map(
+      (row) => row.version,
+    ),
+  );
+  if (applied.has(1)) return;
+
+  const migrate = db.transaction(() => {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS accounting_entities (
+        identification INTEGER PRIMARY KEY,
+        name TEXT NOT NULL,
+        entity_type TEXT NOT NULL CHECK(entity_type IN ('corporation','shareholder','other')),
+        active INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+      );
+      CREATE TABLE IF NOT EXISTS accounts (
+        identification INTEGER PRIMARY KEY,
+        code TEXT NOT NULL UNIQUE,
+        name TEXT NOT NULL,
+        account_type TEXT NOT NULL CHECK(account_type IN ('asset','contra_asset','liability','equity','revenue','expense')),
+        normal_balance TEXT NOT NULL CHECK(normal_balance IN ('debit','credit')),
+        active INTEGER NOT NULL DEFAULT 1
+      );
+      CREATE TABLE IF NOT EXISTS financial_accounts (
+        identification INTEGER PRIMARY KEY,
+        entity_identification INTEGER NOT NULL REFERENCES accounting_entities(identification),
+        ledger_account_identification INTEGER NOT NULL REFERENCES accounts(identification),
+        name TEXT NOT NULL,
+        account_kind TEXT NOT NULL CHECK(account_kind IN ('cash','bank','credit_card','other')),
+        opening_balance_cents INTEGER,
+        opening_balance_date TEXT,
+        reconciliation_status TEXT NOT NULL DEFAULT 'needs_review',
+        active INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+      );
+      CREATE TABLE IF NOT EXISTS journal_entries (
+        identification INTEGER PRIMARY KEY,
+        entity_identification INTEGER NOT NULL REFERENCES accounting_entities(identification),
+        entry_date TEXT NOT NULL,
+        memo TEXT NOT NULL,
+        source_type TEXT NOT NULL,
+        source_identification INTEGER NOT NULL,
+        source_version INTEGER NOT NULL DEFAULT 1,
+        idempotency_key TEXT NOT NULL UNIQUE,
+        reverses_entry_identification INTEGER REFERENCES journal_entries(identification),
+        status TEXT NOT NULL DEFAULT 'posted' CHECK(status IN ('posted','reversal')),
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+      );
+      CREATE INDEX IF NOT EXISTS journal_entries_date_idx ON journal_entries(entry_date);
+      CREATE INDEX IF NOT EXISTS journal_entries_source_idx ON journal_entries(source_type,source_identification);
+      CREATE TABLE IF NOT EXISTS journal_lines (
+        identification INTEGER PRIMARY KEY,
+        journal_entry_identification INTEGER NOT NULL REFERENCES journal_entries(identification),
+        account_identification INTEGER NOT NULL REFERENCES accounts(identification),
+        debit_cents INTEGER NOT NULL DEFAULT 0 CHECK(debit_cents >= 0),
+        credit_cents INTEGER NOT NULL DEFAULT 0 CHECK(credit_cents >= 0),
+        vehicle_identification INTEGER,
+        rental_identification INTEGER,
+        expense_identification INTEGER,
+        shareholder_entity_identification INTEGER REFERENCES accounting_entities(identification),
+        memo TEXT NOT NULL DEFAULT '',
+        CHECK((debit_cents > 0 AND credit_cents = 0) OR (credit_cents > 0 AND debit_cents = 0))
+      );
+      CREATE INDEX IF NOT EXISTS journal_lines_entry_idx ON journal_lines(journal_entry_identification);
+      CREATE TABLE IF NOT EXISTS rental_payments (
+        identification INTEGER PRIMARY KEY,
+        rental_identification INTEGER NOT NULL REFERENCES rentals(identification),
+        entity_identification INTEGER NOT NULL REFERENCES accounting_entities(identification),
+        payment_type TEXT NOT NULL CHECK(payment_type IN ('rental_receipt','rental_refund','deposit_receipt','deposit_refund','deposit_retained')),
+        amount_cents INTEGER NOT NULL CHECK(amount_cents > 0),
+        transaction_date TEXT NOT NULL,
+        payment_method TEXT NOT NULL,
+        transaction_reference TEXT NOT NULL DEFAULT '',
+        financial_account_identification INTEGER REFERENCES financial_accounts(identification),
+        status TEXT NOT NULL DEFAULT 'posted' CHECK(status IN ('pending','posted','void')),
+        idempotency_key TEXT NOT NULL UNIQUE,
+        notes TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+      );
+      CREATE INDEX IF NOT EXISTS rental_payments_rental_idx ON rental_payments(rental_identification,transaction_date);
+      CREATE TABLE IF NOT EXISTS expense_payments (
+        identification INTEGER PRIMARY KEY,
+        expense_identification INTEGER NOT NULL REFERENCES expenses(identification),
+        entity_identification INTEGER NOT NULL REFERENCES accounting_entities(identification),
+        amount_cents INTEGER NOT NULL CHECK(amount_cents > 0),
+        transaction_date TEXT NOT NULL,
+        payment_method TEXT NOT NULL,
+        transaction_reference TEXT NOT NULL DEFAULT '',
+        financial_account_identification INTEGER REFERENCES financial_accounts(identification),
+        status TEXT NOT NULL DEFAULT 'posted' CHECK(status IN ('pending','posted','void')),
+        idempotency_key TEXT NOT NULL UNIQUE,
+        notes TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+      );
+      CREATE INDEX IF NOT EXISTS expense_payments_expense_idx ON expense_payments(expense_identification,transaction_date);
+      CREATE TABLE IF NOT EXISTS accounting_review_flags (
+        identification INTEGER PRIMARY KEY,
+        source_type TEXT NOT NULL,
+        source_identification INTEGER NOT NULL,
+        reason TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','resolved','dismissed')),
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        resolved_at TEXT,
+        UNIQUE(source_type,source_identification,reason)
+      );
+      CREATE TABLE IF NOT EXISTS source_record_audit (
+        identification INTEGER PRIMARY KEY,
+        source_type TEXT NOT NULL,
+        source_identification INTEGER NOT NULL,
+        action TEXT NOT NULL CHECK(action IN ('created','updated','deleted','accounting_classified')),
+        previous_payload TEXT,
+        new_payload TEXT,
+        reason TEXT NOT NULL DEFAULT '',
+        recorded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+      );
+      CREATE INDEX IF NOT EXISTS source_record_audit_lookup_idx ON source_record_audit(source_type,source_identification,recorded_at);
+      CREATE TABLE IF NOT EXISTS contract_adjustments (
+        identification INTEGER PRIMARY KEY,
+        rental_identification INTEGER NOT NULL REFERENCES rentals(identification),
+        effective_date TEXT NOT NULL,
+        delta_cents INTEGER NOT NULL CHECK(delta_cents != 0),
+        reason TEXT NOT NULL,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+      );
+      CREATE TABLE IF NOT EXISTS rental_contract_terms (
+        identification INTEGER PRIMARY KEY,
+        rental_identification INTEGER NOT NULL REFERENCES rentals(identification),
+        effective_date TEXT NOT NULL,
+        service_start_date TEXT NOT NULL,
+        service_end_date TEXT NOT NULL,
+        amount_cents INTEGER NOT NULL,
+        adjustment_reason TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+      );
+    `);
+
+    for (const [table, column, definition] of [
+      ["cars", "owner_entity_identification", "INTEGER REFERENCES accounting_entities(identification)"],
+      ["cars", "operating_entity_identification", "INTEGER REFERENCES accounting_entities(identification)"],
+      ["cars", "accounting_review_status", "TEXT NOT NULL DEFAULT 'unassigned'"],
+      ["cars", "deleted_at", "TEXT"],
+      ["rentals", "entity_identification", "INTEGER REFERENCES accounting_entities(identification)"],
+      ["rentals", "contract_amount_cents", "INTEGER"],
+      ["rentals", "contract_version", "INTEGER NOT NULL DEFAULT 1"],
+      ["rentals", "accounting_review_status", "TEXT NOT NULL DEFAULT 'unassigned'"],
+      ["rentals", "deleted_at", "TEXT"],
+      ["expenses", "entity_identification", "INTEGER REFERENCES accounting_entities(identification)"],
+      ["expenses", "account_identification", "INTEGER REFERENCES accounts(identification)"],
+      ["expenses", "accounting_version", "INTEGER NOT NULL DEFAULT 1"],
+      ["expenses", "vendor", "TEXT NOT NULL DEFAULT ''"],
+      ["expenses", "incurred_date", "TEXT"],
+      ["expenses", "tax_amount_cents", "INTEGER"],
+      ["expenses", "tax_treatment", "TEXT NOT NULL DEFAULT 'review'"],
+      ["expenses", "accounting_review_status", "TEXT NOT NULL DEFAULT 'unassigned'"],
+      ["expenses", "deleted_at", "TEXT"],
+    ] as const) addColumn(db, table, column, definition);
+    addColumn(db, "expense_payments", "funding_source", "TEXT NOT NULL DEFAULT 'business_account'");
+    addColumn(db, "expense_payments", "shareholder_entity_identification", "INTEGER REFERENCES accounting_entities(identification)");
+    addColumn(db, "expense_payments", "void_reason", "TEXT NOT NULL DEFAULT ''");
+    addColumn(db, "rental_payments", "void_reason", "TEXT NOT NULL DEFAULT ''");
+
+    db.prepare("INSERT INTO accounting_entities (identification,name,entity_type) VALUES (1,?,'corporation') ON CONFLICT(identification) DO NOTHING")
+      .run("Corporation (set legal name)");
+    db.prepare("INSERT INTO accounting_entities (identification,name,entity_type) VALUES (2,?,'shareholder') ON CONFLICT(identification) DO NOTHING")
+      .run("Shareholder / personal (set name)");
+    const insertAccount = db.prepare(
+      "INSERT INTO accounts(code,name,account_type,normal_balance) VALUES (?,?,?,?) ON CONFLICT(code) DO NOTHING",
+    );
+    for (const account of defaultAccounts) insertAccount.run(...account);
+
+    const cashAccount = db.prepare("SELECT identification FROM accounts WHERE code='1000'").get() as { identification: number };
+    db.prepare(`INSERT INTO financial_accounts(entity_identification,ledger_account_identification,name,account_kind,reconciliation_status)
+      SELECT 1,?,'Unspecified cash / bank','cash','needs_review'
+      WHERE NOT EXISTS (SELECT 1 FROM financial_accounts WHERE entity_identification=1 AND name='Unspecified cash / bank')`)
+      .run(cashAccount.identification);
+
+    const seedLegacyReview = db.prepare(
+      "INSERT OR IGNORE INTO accounting_review_flags(source_type,source_identification,reason) VALUES (?,?,?)",
+    );
+    for (const row of db.prepare("SELECT identification FROM cars").all() as { identification: number }[])
+      seedLegacyReview.run("car", row.identification, "Confirm legal vehicle owner and business operating entity");
+    for (const row of db.prepare("SELECT identification FROM rentals").all() as { identification: number }[])
+      seedLegacyReview.run("rental", row.identification, "Confirm legal entity, contract amount, and historical payment/deposit records");
+    for (const row of db.prepare("SELECT identification FROM expenses").all() as { identification: number }[])
+      seedLegacyReview.run("expense", row.identification, "Confirm legal entity, incurred versus paid status, and tax treatment");
+
+    db.prepare("INSERT INTO schema_migrations(version,name) VALUES (1,?)").run(
+      "accounting foundation, entities, journal, payments, review queue",
+    );
+  });
+  migrate();
+}
+
+export type StoredJournalLine = JournalLine & {
+  vehicleId?: number | null;
+  rentalId?: number | null;
+  expenseId?: number | null;
+  shareholderEntityId?: number | null;
+  memo?: string;
+};
+
+export function postJournal(
+  db: Database.Database,
+  input: {
+    entityId: number;
+    date: string;
+    memo: string;
+    sourceType: string;
+    sourceId: number;
+    sourceVersion?: number;
+    idempotencyKey: string;
+    lines: StoredJournalLine[];
+    reversalOf?: number | null;
+  },
+) {
+  validateJournalLines(input.lines);
+  const existing = db.prepare("SELECT identification FROM journal_entries WHERE idempotency_key=?")
+    .get(input.idempotencyKey) as { identification: number } | undefined;
+  if (existing) return existing.identification;
+  const entry = db.prepare(`INSERT INTO journal_entries
+    (entity_identification,entry_date,memo,source_type,source_identification,source_version,idempotency_key,reverses_entry_identification,status)
+    VALUES (@entityId,@date,@memo,@sourceType,@sourceId,@sourceVersion,@idempotencyKey,@reversalOf,@status)`)
+    .run({ ...input, sourceVersion: input.sourceVersion || 1, reversalOf: input.reversalOf || null, status: input.reversalOf ? "reversal" : "posted" });
+  const entryId = Number(entry.lastInsertRowid);
+  const accountId = db.prepare("SELECT identification FROM accounts WHERE code=?");
+  const insertLine = db.prepare(`INSERT INTO journal_lines
+    (journal_entry_identification,account_identification,debit_cents,credit_cents,vehicle_identification,rental_identification,expense_identification,shareholder_entity_identification,memo)
+    VALUES (?,?,?,?,?,?,?,?,?)`);
+  for (const line of input.lines) {
+    const account = accountId.get(line.accountCode) as { identification: number } | undefined;
+    if (!account) throw new Error(`Unknown ledger account ${line.accountCode}`);
+    insertLine.run(entryId, account.identification, line.debitCents, line.creditCents,
+      line.vehicleId ?? null, line.rentalId ?? null, line.expenseId ?? null,
+      line.shareholderEntityId ?? null, line.memo || "");
+  }
+  return entryId;
+}
+
+export function reverseActiveSourceJournals(
+  db: Database.Database,
+  sourceType: string,
+  sourceId: number,
+  reversalDate: string,
+  reason: string,
+) {
+  const originals = db.prepare(`SELECT je.* FROM journal_entries je
+    WHERE je.source_type=? AND je.source_identification=?
+      AND NOT EXISTS (SELECT 1 FROM journal_entries reversal WHERE reversal.reverses_entry_identification=je.identification)`)
+    .all(sourceType, sourceId) as any[];
+  for (const original of originals) {
+    const lines = db.prepare(`SELECT a.code AS accountCode,jl.debit_cents AS debitCents,jl.credit_cents AS creditCents,
+      jl.vehicle_identification AS vehicleId,jl.rental_identification AS rentalId,jl.expense_identification AS expenseId,
+      jl.shareholder_entity_identification AS shareholderEntityId,jl.memo
+      FROM journal_lines jl JOIN accounts a ON a.identification=jl.account_identification
+      WHERE jl.journal_entry_identification=?`).all(original.identification) as StoredJournalLine[];
+    const key = `reversal:${original.identification}`;
+    postJournal(db, {
+      entityId: original.entity_identification,
+      date: reversalDate,
+      memo: `Reverse ${original.memo}: ${reason}`,
+      sourceType: `reversal:${sourceType}`,
+      sourceId,
+      sourceVersion: original.source_version + 1,
+      idempotencyKey: key,
+      lines: reverseJournalLines(lines),
+      reversalOf: original.identification,
+    });
+  }
+}
+
+export const getLedgerAccountBalanceCents = (
+  db: Database.Database,
+  accountCode: string,
+  entityId: number,
+  rentalId?: number,
+) => {
+  const row = db.prepare(`SELECT COALESCE(SUM(jl.debit_cents-jl.credit_cents),0) AS balance
+    FROM journal_lines jl JOIN journal_entries je ON je.identification=jl.journal_entry_identification
+    JOIN accounts a ON a.identification=jl.account_identification
+    WHERE a.code=? AND je.entity_identification=? AND (? IS NULL OR jl.rental_identification=?)`)
+    .get(accountCode, entityId, rentalId ?? null, rentalId ?? null) as { balance: number };
+  return row.balance;
+};
+
+const validDate = (value: unknown) => {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const parsed = new Date(`${value}T00:00:00.000Z`);
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+};
+
+export function ensureRentalBaseContractTerm(db: Database.Database, rental: any) {
+  if (rental.accounting_review_status !== "confirmed" || !rental.entity_identification || !Number.isSafeInteger(Number(rental.contract_amount_cents))) return;
+  const exists = db.prepare("SELECT 1 FROM rental_contract_terms WHERE rental_identification=? LIMIT 1").get(rental.identification);
+  if (exists) return;
+  db.prepare(`INSERT INTO rental_contract_terms(rental_identification,effective_date,service_start_date,service_end_date,amount_cents,adjustment_reason)
+    VALUES (?,?,?,?,?,'Confirmed base rental contract')`).run(rental.identification,rental.start_date,rental.start_date,rental.end_date,Number(rental.contract_amount_cents));
+}
+
+export function adjustRentalContract(db: Database.Database, input: any) {
+  const rentalId=Number(input.rental_identification);
+  const rental=db.prepare("SELECT * FROM rentals WHERE identification=? AND deleted_at IS NULL").get(rentalId) as any;
+  if(!rental||rental.accounting_review_status!=="confirmed"||!rental.entity_identification||rental.contract_amount_cents==null)
+    throw new Error("Confirm this rental's entity and contract amount before adjusting it");
+  if(!validDate(input.effective_date)) throw new Error("Enter a valid contract adjustment date");
+  let delta=Number(input.delta_cents);
+  const reason=String(input.reason||"").trim();
+  if(reason.length<8) throw new Error("Explain the extension, early return, cancellation, or price change");
+  const oldEndDay=Math.max(Date.parse(`${rental.end_date}T00:00:00.000Z`),Date.parse(`${rental.start_date}T00:00:00.000Z`)+86400000);
+  const oldEnd=new Date(oldEndDay).toISOString().slice(0,10);
+  const newEnd=validDate(input.new_end_date)?String(input.new_end_date):String(rental.end_date);
+  if(newEnd<rental.start_date) throw new Error("Updated service end date cannot precede the rental start");
+  const newEndDay=Math.max(Date.parse(`${newEnd}T00:00:00.000Z`),Date.parse(`${rental.start_date}T00:00:00.000Z`)+86400000);
+  const isEarlyReturn=newEndDay<oldEndDay;
+  const isExtension=newEndDay>oldEndDay;
+  if(isEarlyReturn&&input.effective_date!==newEnd) throw new Error("Early-return adjustment date must match the actual return / service end date");
+  if(isExtension&&input.effective_date!==oldEnd) throw new Error("Extension adjustment date must match the first added service date");
+  if(!isEarlyReturn&&!isExtension&&(Date.parse(`${input.effective_date}T00:00:00.000Z`)<Date.parse(`${rental.start_date}T00:00:00.000Z`)||Date.parse(`${input.effective_date}T00:00:00.000Z`)>=oldEndDay))
+    throw new Error("Adjustment date must fall within the rental service period");
+  const latestPosted=db.prepare("SELECT MAX(entry_date) AS latest FROM journal_entries WHERE source_type='rental_recognition' AND source_identification=?").get(rentalId) as any;
+  if(latestPosted.latest&&input.effective_date<latestPosted.latest)
+    throw new Error("Adjustment date cannot predate already posted service revenue; use the posted date or a later date to preserve history");
+  postRentalRecognitionThrough(db,rental,input.effective_date);
+  const revenueEarned=Math.max(0,-getLedgerAccountBalanceCents(db,"4000",Number(rental.entity_identification),rentalId));
+  const unearned=Math.max(0,Number(rental.contract_amount_cents)-revenueEarned);
+  if(isEarlyReturn&&!Number.isSafeInteger(delta)) delta=-unearned;
+  if(!Number.isSafeInteger(delta)||delta===0) throw new Error("Contract change must be a non-zero whole-cent amount");
+  if(isEarlyReturn&&delta!==-unearned) throw new Error("Early return must reverse the entire unearned contract amount; enter the actual return date and let the ledger calculate it");
+  if(isExtension&&delta<0) throw new Error("An extension cannot reduce the contract total");
+  if(delta<0&&Math.abs(delta)>unearned)
+    throw new Error("A reduction cannot exceed the contract amount not yet earned");
+  const newTotal=Number(rental.contract_amount_cents)+delta;
+  if(newTotal<0) throw new Error("Contract total cannot be negative");
+  const startDate=isEarlyReturn?newEnd:isExtension?oldEnd:input.effective_date;
+  const termEnd=isEarlyReturn?oldEnd:newEnd;
+  db.prepare("INSERT INTO contract_adjustments(rental_identification,effective_date,delta_cents,reason) VALUES (?,?,?,?)")
+    .run(rentalId,input.effective_date,delta,reason);
+  db.prepare(`INSERT INTO rental_contract_terms(rental_identification,effective_date,service_start_date,service_end_date,amount_cents,adjustment_reason)
+    VALUES (?,?,?,?,?,?)`).run(rentalId,input.effective_date,startDate,termEnd,delta,reason);
+  db.prepare("UPDATE rentals SET contract_amount_cents=?,contract_version=contract_version+1,end_date=? WHERE identification=?").run(newTotal,newEnd,rentalId);
+  const updated=db.prepare("SELECT * FROM rentals WHERE identification=?").get(rentalId) as any;
+  db.prepare("INSERT INTO source_record_audit(source_type,source_identification,action,previous_payload,new_payload,reason) VALUES ('rental',?,'updated',?,?,?)")
+    .run(rentalId,JSON.stringify(rental),JSON.stringify(updated),`Contract adjustment: ${reason}`);
+  postRentalRecognitionThrough(db,updated,new Date().toISOString().slice(0,10));
+  return {rental:updated,adjustment:db.prepare("SELECT * FROM contract_adjustments WHERE identification=last_insert_rowid()").get()};
+}
+
+const accountCodeForFinancialAccount = (
+  db: Database.Database,
+  entityId: number,
+  financialAccountId: number | null,
+) => {
+  if (!financialAccountId) return "1000";
+  const account = db.prepare(`SELECT a.code FROM financial_accounts fa
+    JOIN accounts a ON a.identification=fa.ledger_account_identification
+    WHERE fa.identification=? AND fa.entity_identification=? AND fa.active=1`)
+    .get(financialAccountId, entityId) as { code: string } | undefined;
+  if (!account) throw new Error("Select a valid cash, bank, or card account for this entity");
+  return account.code;
+};
+
+export function postRentalRecognitionThrough(
+  db: Database.Database,
+  rental: any,
+  throughDate: string,
+) {
+  const entityId = Number(rental.entity_identification);
+  if (!entityId || !Number.isSafeInteger(Number(rental.contract_amount_cents)) || Number(rental.contract_amount_cents) < 0) return;
+  const terms = db.prepare("SELECT * FROM rental_contract_terms WHERE rental_identification=? ORDER BY identification")
+    .all(Number(rental.identification)) as any[];
+  const usableTerms = terms.length ? terms : [{
+    identification: Number(rental.contract_version || 1),
+    effective_date: rental.start_date,
+    service_start_date: rental.start_date,
+    service_end_date: rental.end_date,
+    amount_cents: Number(rental.contract_amount_cents),
+  }];
+  const accruedByMonth = new Map<string, number>();
+  for (const term of usableTerms) {
+    const amount = Number(term.amount_cents);
+    if (!Number.isSafeInteger(amount) || amount === 0) continue;
+    let parts: Map<string, number>;
+    try {
+      parts = recognizeRentalRevenueByMonth(Math.abs(amount), String(term.service_start_date), String(term.service_end_date), throughDate);
+    } catch { continue; }
+    for (const [month, value] of parts)
+      accruedByMonth.set(month, (accruedByMonth.get(month) || 0) + Math.sign(amount) * value);
+  }
+  for (const [month, desiredCents] of accruedByMonth) {
+    if (desiredCents < 0) continue;
+    const currentMonthRevenue = (db.prepare(`SELECT COALESCE(SUM(jl.credit_cents-jl.debit_cents),0) AS cents
+      FROM journal_lines jl JOIN journal_entries je ON je.identification=jl.journal_entry_identification
+      JOIN accounts a ON a.identification=jl.account_identification
+      WHERE a.code='4000' AND je.entity_identification=? AND jl.rental_identification=? AND substr(je.entry_date,1,7)=?`)
+      .get(entityId, rental.identification, month) as { cents: number }).cents;
+    const amountForMonth = Math.max(0, currentMonthRevenue);
+    const deltaCents = desiredCents - amountForMonth;
+    if (!deltaCents) continue;
+    const monthEnd = new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0)).toISOString().slice(0, 10);
+    const entryDate = monthEnd < throughDate ? monthEnd : throughDate;
+    const deferredCredit = Math.max(0, -getLedgerAccountBalanceCents(db, "2100", entityId, Number(rental.identification)));
+    const lines: StoredJournalLine[] = [];
+    if (deltaCents > 0) {
+      const deferredRelease = Math.min(deltaCents, deferredCredit);
+      if (deferredRelease) lines.push({ accountCode: "2100", debitCents: deferredRelease, creditCents: 0, vehicleId: rental.vehicle_identification, rentalId: rental.identification });
+      if (deltaCents > deferredRelease) lines.push({ accountCode: "1100", debitCents: deltaCents - deferredRelease, creditCents: 0, vehicleId: rental.vehicle_identification, rentalId: rental.identification });
+      lines.push({ accountCode: "4000", debitCents: 0, creditCents: deltaCents, vehicleId: rental.vehicle_identification, rentalId: rental.identification });
+    } else {
+      const adjustment = Math.abs(deltaCents);
+      const receivable = Math.max(0, getLedgerAccountBalanceCents(db, "1100", entityId, Number(rental.identification)));
+      const receivableRelease = Math.min(adjustment, receivable);
+      if (receivableRelease) lines.push({ accountCode: "1100", debitCents: 0, creditCents: receivableRelease, vehicleId: rental.vehicle_identification, rentalId: rental.identification });
+      if (adjustment > receivableRelease) lines.push({ accountCode: "2100", debitCents: 0, creditCents: adjustment - receivableRelease, vehicleId: rental.vehicle_identification, rentalId: rental.identification });
+      lines.push({ accountCode: "4000", debitCents: adjustment, creditCents: 0, vehicleId: rental.vehicle_identification, rentalId: rental.identification });
+    }
+    postJournal(db, {
+      entityId,
+      date: entryDate,
+      memo: `Rental service revenue recognition ${month}`,
+      sourceType: "rental_recognition",
+      sourceId: rental.identification,
+      sourceVersion: Number(rental.contract_version || 1),
+      idempotencyKey: `rental-recognition:${rental.identification}:${rental.contract_version || 1}:${month}:${desiredCents}`,
+      lines,
+    });
+  }
+}
+
+export function recordRentalPayment(db: Database.Database, input: any) {
+  const rentalId = Number(input.rental_identification);
+  const rental = db.prepare("SELECT * FROM rentals WHERE identification=? AND deleted_at IS NULL").get(rentalId) as any;
+  if (!rental) throw new Error("Rental was not found");
+  const entityId = Number(input.entity_identification || rental.entity_identification);
+  if (!Number.isInteger(entityId) || entityId <= 0) throw new Error("Choose the entity that received or paid the funds");
+  if (rental.entity_identification && Number(rental.entity_identification) !== entityId)
+    throw new Error("Payment entity must match the rental operating entity");
+  if (!rental.entity_identification)
+    db.prepare("UPDATE rentals SET entity_identification=?,accounting_review_status='payment_recorded_contract_review_needed' WHERE identification=?")
+      .run(entityId, rentalId);
+  const allowed = new Set(["rental_receipt", "rental_refund", "deposit_receipt", "deposit_refund", "deposit_retained"]);
+  const type = String(input.payment_type || "");
+  if (!allowed.has(type)) throw new Error("Choose a valid payment or deposit transaction type");
+  if (!validDate(input.transaction_date)) throw new Error("Enter a valid transaction date");
+  const amount = Number(input.amount_cents);
+  if (!Number.isSafeInteger(amount) || amount <= 0) throw new Error("Amount must be positive whole cents");
+  const method = String(input.payment_method || "").trim();
+  if (!method || method.length > 40) throw new Error("Choose a payment method");
+  if (type === "deposit_retained" && !String(input.notes || "").trim())
+    throw new Error("Explain why the deposit was retained");
+  const idempotencyKey = String(input.idempotency_key || "");
+  if (!idempotencyKey || idempotencyKey.length > 100) throw new Error("Payment request is missing an idempotency key");
+  const cashCode = accountCodeForFinancialAccount(db, entityId, input.financial_account_identification ? Number(input.financial_account_identification) : null);
+
+  if (type === "rental_receipt") postRentalRecognitionThrough(db, rental, input.transaction_date);
+  const accountBalances = {
+    deferred: Math.max(0, -getLedgerAccountBalanceCents(db, "2100", entityId, rentalId)),
+    receivable: Math.max(0, getLedgerAccountBalanceCents(db, "1100", entityId, rentalId)),
+    deposits: Math.max(0, -getLedgerAccountBalanceCents(db, "2200", entityId, rentalId)),
+    refundPayable: Math.max(0, -getLedgerAccountBalanceCents(db, "2210", entityId, rentalId)),
+  };
+  const priorRentalReceipts = (db.prepare(`SELECT COALESCE(SUM(CASE WHEN payment_type='rental_receipt' THEN amount_cents WHEN payment_type='rental_refund' THEN -amount_cents ELSE 0 END),0) AS balance
+    FROM rental_payments WHERE rental_identification=? AND status='posted'`).get(rentalId) as { balance: number }).balance;
+  if (type === "rental_refund" && amount > Math.max(0, priorRentalReceipts))
+    throw new Error("Refund cannot exceed posted rental receipts");
+  if (type === "deposit_refund" && amount > accountBalances.deposits)
+    throw new Error("Deposit refund cannot exceed the recorded refundable deposit balance");
+  if (type === "deposit_retained" && amount > accountBalances.deposits)
+    throw new Error("Retained deposit cannot exceed the recorded refundable deposit balance");
+
+  const created = db.prepare(`INSERT INTO rental_payments
+    (rental_identification,entity_identification,payment_type,amount_cents,transaction_date,payment_method,transaction_reference,financial_account_identification,status,idempotency_key,notes)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?)`).run(rentalId, entityId, type, amount, input.transaction_date, method,
+      String(input.transaction_reference || "").slice(0, 120), input.financial_account_identification || null,
+      input.status === "pending" ? "pending" : "posted", idempotencyKey, String(input.notes || "").slice(0, 1000));
+  const paymentId = Number(created.lastInsertRowid);
+  if (input.status !== "pending") {
+    const dimensions = { vehicleId: rental.vehicle_identification, rentalId };
+    let lines: StoredJournalLine[];
+    if (type === "deposit_receipt") lines = [
+      { accountCode: cashCode, debitCents: amount, creditCents: 0, ...dimensions },
+      { accountCode: "2200", debitCents: 0, creditCents: amount, ...dimensions },
+    ];
+    else if (type === "deposit_refund") lines = [
+      { accountCode: "2200", debitCents: amount, creditCents: 0, ...dimensions },
+      { accountCode: cashCode, debitCents: 0, creditCents: amount, ...dimensions },
+    ];
+    else if (type === "deposit_retained") {
+      const applyToReceivable=Math.min(amount,accountBalances.receivable);
+      const otherIncome=amount-applyToReceivable;
+      lines=[{accountCode:"2200",debitCents:amount,creditCents:0,...dimensions}];
+      if(applyToReceivable) lines.push({accountCode:"1100",debitCents:0,creditCents:applyToReceivable,...dimensions});
+      if(otherIncome) lines.push({accountCode:"4100",debitCents:0,creditCents:otherIncome,...dimensions});
+    }
+    else if (type === "rental_receipt") {
+      const applyToReceivable = Math.min(amount, accountBalances.receivable);
+      const toDeferred = amount - applyToReceivable;
+      lines = [{ accountCode: cashCode, debitCents: amount, creditCents: 0, ...dimensions }];
+      if (applyToReceivable) lines.push({ accountCode: "1100", debitCents: 0, creditCents: applyToReceivable, ...dimensions });
+      if (toDeferred) lines.push({ accountCode: "2100", debitCents: 0, creditCents: toDeferred, ...dimensions });
+    } else {
+      lines = [{ accountCode: cashCode, debitCents: 0, creditCents: amount, ...dimensions }];
+      const payableRelease=Math.min(amount,accountBalances.refundPayable);
+      const afterPayable=amount-payableRelease;
+      const releaseDeferred=Math.min(afterPayable,accountBalances.deferred);
+      const revenueReduction=afterPayable-releaseDeferred;
+      if(payableRelease) lines.push({accountCode:"2210",debitCents:payableRelease,creditCents:0,...dimensions});
+      if (releaseDeferred) lines.push({ accountCode: "2100", debitCents: releaseDeferred, creditCents: 0, ...dimensions });
+      if (revenueReduction) lines.push({ accountCode: "4000", debitCents: revenueReduction, creditCents: 0, ...dimensions });
+    }
+    postJournal(db, {
+      entityId,
+      date: input.transaction_date,
+      memo: `${type.replaceAll("_", " ")} · rental #${rentalId}`,
+      sourceType: "rental_payment",
+      sourceId: paymentId,
+      idempotencyKey: `rental-payment:${paymentId}:v1`,
+      lines,
+    });
+  }
+  const currentRental = db.prepare("SELECT * FROM rentals WHERE identification=?").get(rentalId);
+  if (type === "rental_receipt") postRentalRecognitionThrough(db, currentRental, new Date().toISOString().slice(0, 10));
+  return db.prepare("SELECT * FROM rental_payments WHERE identification=?").get(paymentId);
+}
+
+export function postExpenseAccrual(db: Database.Database, expense: any, postingDateOverride?: string) {
+  const entityId = Number(expense.entity_identification);
+  if (!entityId || expense.accounting_review_status !== "confirmed") return null;
+  if (Number(expense.tax_amount_cents) > 0)
+    db.prepare("INSERT OR IGNORE INTO accounting_review_flags(source_type,source_identification,reason) VALUES ('expense',?,'Tax amount is recorded but tax posting and input tax credit eligibility require accountant review')").run(Number(expense.identification));
+  if (Number(expense.recurring_monthly) === 1)
+    db.prepare("INSERT OR IGNORE INTO accounting_review_flags(source_type,source_identification,reason) VALUES ('expense',?,'Recurring monthly template needs dated monthly expense occurrences; only the entered occurrence is posted')").run(Number(expense.identification));
+  const amountCents = Number.isSafeInteger(expense.amount_cents)
+    ? Number(expense.amount_cents)
+    : Math.round(Math.abs(Number(expense.amount || 0)) * 100);
+  if (!amountCents) return null;
+  const category = String(expense.category || "").toLowerCase();
+  const treatment = String(expense.treatment || "operating");
+  const vehicleId = expense.vehicle_identification ? Number(expense.vehicle_identification) : null;
+  const expenseId = Number(expense.identification);
+  let lines: StoredJournalLine[];
+  if (vehicleId && (treatment === "loan_principal" || category.includes("finance payment"))) {
+    const vehicle = db.prepare("SELECT owner_entity_identification FROM cars WHERE identification=?").get(vehicleId) as any;
+    if (!vehicle?.owner_entity_identification || Number(vehicle.owner_entity_identification) !== entityId) {
+      db.prepare("INSERT OR IGNORE INTO accounting_review_flags(source_type,source_identification,reason) VALUES ('expense',?,'Finance payment is for a vehicle owned by another entity; determine the corporation or shareholder accounting treatment')")
+        .run(expenseId);
+      return null;
+    }
+  }
+  if (treatment === "shareholder_advance") {
+    lines = [
+      { accountCode: "2420", debitCents: amountCents, creditCents: 0, vehicleId, expenseId, shareholderEntityId: 2 },
+      { accountCode: "2000", debitCents: 0, creditCents: amountCents, vehicleId, expenseId },
+    ];
+  } else if (treatment === "loan_principal") {
+    lines = [
+      { accountCode: "2300", debitCents: amountCents, creditCents: 0, vehicleId, expenseId },
+      { accountCode: "1000", debitCents: 0, creditCents: amountCents, vehicleId, expenseId },
+    ];
+  } else if (category.includes("finance payment") && category.includes("interest")) {
+    lines = [
+      { accountCode: "6100", debitCents: amountCents, creditCents: 0, vehicleId, expenseId },
+      { accountCode: "1000", debitCents: 0, creditCents: amountCents, vehicleId, expenseId },
+    ];
+  } else if (category.includes("finance payment") && !category.includes("principal") && !category.includes("interest")) {
+    db.prepare("INSERT OR IGNORE INTO accounting_review_flags(source_type,source_identification,reason) VALUES ('expense',?,'Split full loan payment into actual principal and interest portions before posting')")
+      .run(expenseId);
+    return null;
+  } else if (category.includes("reimbursement") && category.includes("insurance")) {
+    lines = [
+      { accountCode: "1000", debitCents: amountCents, creditCents: 0, vehicleId, expenseId },
+      { accountCode: "5000", debitCents: 0, creditCents: amountCents, vehicleId, expenseId },
+    ];
+  } else {
+    const account = expense.account_identification
+      ? db.prepare("SELECT code FROM accounts WHERE identification=?").get(Number(expense.account_identification)) as { code: string } | undefined
+      : undefined;
+    const debitCode = treatment === "capital" ? "1500" : category.includes("interest") ? "6100" : account?.code || "5000";
+    lines = [
+      { accountCode: debitCode, debitCents: amountCents, creditCents: 0, vehicleId, expenseId },
+      { accountCode: "2000", debitCents: 0, creditCents: amountCents, vehicleId, expenseId },
+    ];
+  }
+  return postJournal(db, {
+    entityId,
+    date: String(postingDateOverride || expense.incurred_date || expense.date),
+    memo: String(expense.description || expense.category || "Expense"),
+    sourceType: "expense",
+    sourceId: expenseId,
+    sourceVersion: Number(expense.accounting_version || 1),
+    idempotencyKey: `expense:${expenseId}:v${expense.accounting_version || 1}`,
+    lines,
+  });
+}
+
+export function recordExpensePayment(db: Database.Database, input: any) {
+  const expenseId = Number(input.expense_identification);
+  const expense = db.prepare("SELECT * FROM expenses WHERE identification=? AND deleted_at IS NULL").get(expenseId) as any;
+  if (!expense) throw new Error("Expense was not found");
+  if (expense.accounting_review_status !== "confirmed") throw new Error("Confirm the expense entity and accounting treatment before recording payment");
+  if (expense.treatment === "loan_principal" || String(expense.category||"").toLowerCase().includes("finance payment"))
+    throw new Error("Finance payments must be recorded as their actual principal and interest portions, not paid again as an ordinary expense");
+  if (expense.treatment === "insurance_reimbursement" || String(expense.category||"").toLowerCase().includes("insurance reimbursement"))
+    throw new Error("Insurance reimbursement entries already represent cash received; do not record them as expense payments");
+  const entityId = Number(input.entity_identification || expense.entity_identification);
+  if (!Number.isInteger(entityId) || entityId <= 0) throw new Error("Choose the entity responsible for the expense");
+  if (expense.entity_identification && Number(expense.entity_identification) !== entityId)
+    throw new Error("Payment entity must match the expense entity");
+  if (!expense.entity_identification) throw new Error("Assign the expense to an entity before payment");
+  if (!validDate(input.transaction_date)) throw new Error("Enter a valid payment date");
+  const amount = Number(input.amount_cents);
+  if (!Number.isSafeInteger(amount) || amount <= 0) throw new Error("Payment amount must be positive whole cents");
+  const method = String(input.payment_method || "").trim();
+  if (!method) throw new Error("Choose a payment method");
+  const fundingSource = String(input.funding_source || "business_account");
+  if (!["business_account", "shareholder_loan", "shareholder_contribution"].includes(fundingSource))
+    throw new Error("Choose a valid funding source");
+  if (fundingSource !== "business_account" && entityId !== 1)
+    throw new Error("Shareholder funding is currently supported for the corporation's expenses");
+  const idempotencyKey = String(input.idempotency_key || "");
+  if (!idempotencyKey) throw new Error("Payment request is missing an idempotency key");
+  const cashCode = accountCodeForFinancialAccount(db, entityId, input.financial_account_identification ? Number(input.financial_account_identification) : null);
+  const dueCents = Math.round(Math.abs(Number(expense.amount || 0)) * 100);
+  const previousPaid = (db.prepare("SELECT COALESCE(SUM(amount_cents),0) AS total FROM expense_payments WHERE expense_identification=? AND status='posted'").get(expenseId) as { total: number }).total;
+  if (Number(previousPaid) + amount > dueCents)
+    throw new Error("Payment exceeds the remaining expense balance");
+  const result = db.prepare(`INSERT INTO expense_payments
+    (expense_identification,entity_identification,amount_cents,transaction_date,payment_method,transaction_reference,financial_account_identification,status,idempotency_key,notes,funding_source,shareholder_entity_identification)
+    VALUES (?,?,?,?,?,?,?,? ,?,?,?,?)`).run(expenseId,entityId,amount,input.transaction_date,method,
+      String(input.transaction_reference||'').slice(0,120),input.financial_account_identification||null,
+      input.status==='pending'?'pending':'posted',idempotencyKey,String(input.notes||'').slice(0,1000),fundingSource,
+      fundingSource==='business_account'?null:2);
+  const paymentId=Number(result.lastInsertRowid);
+  if(input.status!=='pending') {
+    const dimension={vehicleId:expense.vehicle_identification,expenseId};
+    const creditCode=fundingSource==='business_account'?cashCode:fundingSource==='shareholder_loan'?'2400':'3000';
+    const lines:StoredJournalLine[]=[
+      {accountCode:'2000',debitCents:amount,creditCents:0,...dimension},
+      {accountCode:creditCode,debitCents:0,creditCents:amount,...dimension,shareholderEntityId:fundingSource==='business_account'?null:2},
+    ];
+    postJournal(db,{entityId,date:input.transaction_date,memo:`Payment for ${expense.description||expense.category}`,sourceType:'expense_payment',sourceId:paymentId,idempotencyKey:`expense-payment:${paymentId}:v1`,lines});
+  }
+  return db.prepare("SELECT * FROM expense_payments WHERE identification=?").get(paymentId);
+}

@@ -10,19 +10,29 @@ import {
   today,
 } from "../../model";
 import type { Car, Rental, Expense, Valuation } from "../../model";
+import type { AccountingEntity } from "../../model";
+import { calculateRentalContractCents } from "../../accountingCore";
 
 export function RentalForm({
   initial,
   cars,
+  entities,
   onSave,
   onCancel,
 }: {
   initial: any;
   cars: Car[];
+  entities: AccountingEntity[];
   onSave: (d: any) => void;
   onCancel: () => void;
 }) {
   const [d, setD] = useState({ ...blankRental, ...initial });
+  const [contractAmount, setContractAmount] = useState(
+    initial.contract_amount_cents == null
+      ? ""
+      : (Number(initial.contract_amount_cents) / 100).toFixed(2),
+  );
+  const [contractConfirmed, setContractConfirmed] = useState(initial.contract_amount_cents != null);
   const set = (k: string, v: any) => setD((p: any) => ({ ...p, [k]: v }));
   const rentalDays = Math.max(
     1,
@@ -93,6 +103,9 @@ export function RentalForm({
           other_revenue: num(d.other_revenue),
           deposit_collected: num(d.deposit_collected),
           deposit_returned: depositToReturn,
+          entity_identification: d.entity_identification ? num(d.entity_identification) : null,
+          contract_amount_cents: contractConfirmed ? Math.round(Number(contractAmount || 0) * 100) : null,
+          accounting_review_status: contractConfirmed && d.entity_identification ? "confirmed" : "unassigned",
         });
       }}
     >
@@ -117,6 +130,12 @@ export function RentalForm({
           <option>Direct</option>
           <option>Turo</option>
           <option>Other platform</option>
+        </select>
+      </Field>
+      <Field label="Operating entity">
+        <select value={d.entity_identification || ""} onChange={(e) => set("entity_identification", e.target.value)}>
+          <option value="">Unassigned / needs review</option>
+          {entities.map((entity) => <option key={entity.identification} value={entity.identification}>{entity.name}</option>)}
         </select>
       </Field>
       {d.booking_source === "Turo" && (
@@ -296,6 +315,17 @@ export function RentalForm({
           onChange={(e) => set("other_revenue", e.target.value)}
         />
       </Field>
+      <Field label="Agreed rental contract total (CAD)">
+        <input type="number" min="0" step="0.01" value={contractAmount}
+          onChange={(e) => { setContractAmount(e.target.value); setContractConfirmed(true); }}
+          placeholder="Enter the agreed amount" />
+      </Field>
+      <Field label="Confirm this contract amount for accounting">
+        <input type="checkbox" checked={contractConfirmed} onChange={(e) => setContractConfirmed(e.target.checked)} />
+      </Field>
+      <div className="field wide"><div className="hint-box">
+        Only a confirmed contract amount and operating entity are posted to accrual accounting. Changes after payments or revenue posting require a dated contract adjustment, preserving the original payment history.
+      </div></div>
       <div className="field wide"><div className="section-divider">Additional income-producing fees</div></div>
       <Field label="Damage / scratch fees (CAD; deducted from deposit and included in totals)">
         <input

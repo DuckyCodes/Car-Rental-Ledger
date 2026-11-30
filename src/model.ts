@@ -26,6 +26,9 @@ export type Car = {
   loan_monthly_payment: number;
   loan_total_interest: number;
   notes: string;
+  owner_entity_identification?: number | null;
+  operating_entity_identification?: number | null;
+  accounting_review_status?: string;
 };
 export type Rental = {
   identification: number;
@@ -62,6 +65,9 @@ export type Rental = {
   deposit_collected: number;
   deposit_returned: number;
   notes: string;
+  entity_identification?: number | null;
+  contract_amount_cents?: number | null;
+  accounting_review_status?: string;
 };
 export type VehiclePerformance = {
   car: Car;
@@ -114,6 +120,19 @@ export type Expense = {
   recurring_monthly: number;
   receipt_path: string;
   notes: string;
+  entity_identification?: number | null;
+  account_identification?: number | null;
+  vendor?: string;
+  incurred_date?: string | null;
+  tax_amount_cents?: number | null;
+  tax_treatment?: string;
+  accounting_review_status?: string;
+};
+export type AccountingEntity = {
+  identification: number;
+  name: string;
+  entity_type: "corporation" | "shareholder" | "other";
+  active: number;
 };
 export type Valuation = {
   identification: number;
@@ -145,6 +164,7 @@ export type Tab =
   | "Expenses"
   | "Valuations"
   | "Reports"
+  | "Accounting"
   | "Hypotheticals";
 export const API = "/api";
 export const today = () => new Date().toISOString().slice(0, 10);

@@ -4,6 +4,7 @@ import Database from 'better-sqlite3';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { adjustRentalContract, ensureRentalBaseContractTerm, getLedgerAccountBalanceCents, installAccountingSchema, postExpenseAccrual, postJournal, postRentalRecognitionThrough, recordExpensePayment, recordRentalPayment, reverseActiveSourceJournals } from './accounting';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(__dirname, '..');
@@ -53,6 +54,12 @@ for (const [table, columnsToRename] of Object.entries(legacyColumns)) {
     if (columns.some(column => column.name === oldColumn) && !columns.some(column => column.name === newColumn)) db.exec(`ALTER TABLE ${table} RENAME COLUMN ${oldColumn} TO ${newColumn}`);
   }
 }
+installAccountingSchema(db);
+db.transaction(() => {
+  const throughDate = new Date().toISOString().slice(0,10);
+  const rentals = db.prepare("SELECT * FROM rentals WHERE deleted_at IS NULL AND entity_identification IS NOT NULL AND contract_amount_cents IS NOT NULL").all() as any[];
+  for (const rental of rentals) postRentalRecognitionThrough(db,rental,throughDate);
+})();
 const app = express(); app.use(cors({ origin: 'http://127.0.0.1:5173' })); app.use(express.json({ limit: '15mb' }));
 const autoTraderProvinceCode:Record<string,string> = { BC: 'bc', AB: 'ab', SK: 'sk', MB: 'mb', ON: 'on', QC: 'qc', NB: 'nb', NS: 'ns', PE: 'pe', NL: 'nl' };
 const publicMarketSources = {
@@ -202,7 +209,194 @@ const normalizeExpensePayload = (input:any, existing:any = {}) => {
     body.treatment = 'loan_principal';
   return body;
 };
-app.get('/api/:table', (req,res) => { const t=req.params.table; if(!allowed.has(t)) return res.status(404).json({error:'Not found'}); const rows=db.prepare(`SELECT * FROM ${t} ORDER BY identification DESC`).all(); res.json(rows); });
+const rentalPaymentSummary = (rentalId:number) => {
+  const rental = db.prepare('SELECT contract_amount_cents,entity_identification FROM rentals WHERE identification=?').get(rentalId) as any;
+  const totals = db.prepare(`SELECT
+    COALESCE(SUM(CASE WHEN payment_type='rental_receipt' AND status='posted' THEN amount_cents ELSE 0 END),0) AS received_cents,
+    COALESCE(SUM(CASE WHEN payment_type='rental_refund' AND status='posted' THEN amount_cents ELSE 0 END),0) AS refunded_cents,
+    COALESCE(SUM(CASE WHEN payment_type='deposit_receipt' AND status='posted' THEN amount_cents ELSE 0 END),0) AS deposit_received_cents,
+    COALESCE(SUM(CASE WHEN payment_type='deposit_refund' AND status='posted' THEN amount_cents ELSE 0 END),0) AS deposit_refunded_cents,
+    COALESCE(SUM(CASE WHEN payment_type='deposit_retained' AND status='posted' THEN amount_cents ELSE 0 END),0) AS deposit_retained_cents
+    FROM rental_payments WHERE rental_identification=?`).get(rentalId) as any;
+  const received = Number(totals.received_cents), refunded = Number(totals.refunded_cents);
+  const net = received - refunded;
+  const contract = rental?.contract_amount_cents == null ? null : Number(rental.contract_amount_cents);
+  const status = contract === null ? 'needs_review' : net <= 0 && refunded > 0 ? 'refunded' : refunded > 0 && net < contract ? 'partially_refunded' : net === 0 ? 'unpaid' : net < contract ? 'partially_paid' : net === contract ? 'paid' : 'overpaid';
+  return {
+    contract_amount_cents: contract,
+    total_received_cents: received,
+    total_refunded_cents: refunded,
+    net_received_cents: net,
+    remaining_balance_cents: contract === null ? null : Math.max(0, contract - net),
+    overpaid_cents: contract === null ? null : Math.max(0, net - contract),
+    payment_status: status,
+    deposit_received_cents: Number(totals.deposit_received_cents),
+    deposit_refunded_cents: Number(totals.deposit_refunded_cents),
+    deposit_retained_cents: Number(totals.deposit_retained_cents),
+    deposit_held_cents: Math.max(0, Number(totals.deposit_received_cents) - Number(totals.deposit_refunded_cents) - Number(totals.deposit_retained_cents)),
+  };
+};
+app.get('/api/accounting/entities', (_req,res) => {
+  res.json(db.prepare('SELECT identification,name,entity_type,active FROM accounting_entities WHERE active=1 ORDER BY identification').all());
+});
+app.put('/api/accounting/entities/:identification', (req,res) => {
+  const identification=Number(req.params.identification);
+  const name = String(req.body?.name || '').trim();
+  if (!name || name.length > 100) return res.status(400).json({error:'Enter an entity name under 100 characters'});
+  const result=db.prepare('UPDATE accounting_entities SET name=? WHERE identification=?').run(name,identification);
+  if(!result.changes) return res.status(404).json({error:'Accounting entity not found'});
+  res.json(db.prepare('SELECT identification,name,entity_type,active FROM accounting_entities WHERE identification=?').get(identification));
+});
+app.get('/api/accounting/review', (_req,res) => {
+  const flags = db.prepare(`SELECT * FROM accounting_review_flags WHERE status='open' ORDER BY source_type,source_identification`).all();
+  res.json(flags);
+});
+app.post('/api/accounting/review/:identification/resolve', (req,res) => {
+  const id=Number(req.params.identification),reason=String(req.body?.reason||'').trim();
+  if(reason.length<8) return res.status(400).json({error:'Record what you checked before resolving this flag'});
+  const flag=db.prepare("SELECT * FROM accounting_review_flags WHERE identification=? AND status='open'").get(id) as any;
+  if(!flag) return res.status(404).json({error:'Open review flag not found'});
+  try {
+    db.transaction(()=>{
+      db.prepare("UPDATE accounting_review_flags SET status='resolved',resolved_at=CURRENT_TIMESTAMP WHERE identification=?").run(id);
+      db.prepare("INSERT INTO source_record_audit(source_type,source_identification,action,reason) VALUES (?,?,?,?)").run(flag.source_type,flag.source_identification,'accounting_classified',reason);
+    })();
+    res.json({ok:true});
+  } catch(e:any) { res.status(400).json({error:e.message}); }
+});
+app.get('/api/accounting/accounts', (_req,res) => res.json(db.prepare('SELECT * FROM accounts WHERE active=1 ORDER BY code').all()));
+app.get('/api/accounting/summary', (req,res) => {
+  const entityId = Number(req.query.entity_identification || 1);
+  const from = String(req.query.from || '0001-01-01'), to = String(req.query.to || '9999-12-31');
+  const balances = db.prepare(`SELECT a.code,a.name,a.account_type,a.normal_balance,
+    COALESCE(SUM(CASE WHEN je.identification IS NOT NULL THEN jl.debit_cents ELSE 0 END),0) AS debits_cents,
+    COALESCE(SUM(CASE WHEN je.identification IS NOT NULL THEN jl.credit_cents ELSE 0 END),0) AS credits_cents
+    FROM accounts a LEFT JOIN journal_lines jl ON jl.account_identification=a.identification
+    LEFT JOIN journal_entries je ON je.identification=jl.journal_entry_identification AND je.entity_identification=? AND je.entry_date BETWEEN ? AND ?
+    WHERE a.active=1 GROUP BY a.identification ORDER BY a.code`).all(entityId,from,to) as any[];
+  const totals = Object.fromEntries(balances.map((row) => [row.code, Number(row.debits_cents)-Number(row.credits_cents)]));
+  const amount = (code:string) => totals[code] || 0;
+  const reviewCount = (db.prepare("SELECT COUNT(*) AS count FROM accounting_review_flags WHERE status='open'").get() as any).count;
+  const cashAccounts = db.prepare("SELECT COUNT(*) AS count FROM financial_accounts WHERE entity_identification=? AND active=1 AND reconciliation_status!='reconciled'").get(entityId) as any;
+  res.json({
+    entity_identification:entityId,from,to,accounts:balances.map((row) => ({...row,balance_cents:row.normal_balance==='debit'?Number(row.debits_cents)-Number(row.credits_cents):Number(row.credits_cents)-Number(row.debits_cents)})),
+    cash_balance_cents:amount('1000'),accounts_receivable_cents:amount('1100'),accounts_payable_cents:-amount('2000'),
+    deferred_revenue_cents:-amount('2100'),security_deposits_held_cents:-amount('2200'),vehicle_loan_liabilities_cents:-amount('2300'),
+    shareholder_loan_balance_cents:-amount('2400'),shareholder_payable_cents:-amount('2410'),shareholder_receivable_cents:amount('2420'),
+    rental_revenue_earned_cents:-amount('4000'),other_revenue_cents:-amount('4100'),operating_expenses_cents:amount('5000'),
+    interest_expense_cents:amount('6100'),depreciation_expense_cents:amount('6200'),open_review_count:reviewCount,
+    cash_reconciliation_required:Number(cashAccounts.count)>0,
+  });
+});
+app.get('/api/accounting/journal', (req,res) => {
+  const entityId = Number(req.query.entity_identification || 1);
+  const rows = db.prepare(`SELECT je.identification,je.entity_identification,je.entry_date,je.memo,je.source_type,je.source_identification,je.status,
+    a.code AS account_code,a.name AS account_name,jl.debit_cents,jl.credit_cents,jl.vehicle_identification,jl.rental_identification,jl.expense_identification,jl.memo AS line_memo
+    FROM journal_entries je JOIN journal_lines jl ON jl.journal_entry_identification=je.identification
+    JOIN accounts a ON a.identification=jl.account_identification
+    WHERE je.entity_identification=? ORDER BY je.entry_date DESC,je.identification DESC,jl.identification`).all(entityId);
+  res.json(rows);
+});
+app.get('/api/accounting/receivables', (req,res) => {
+  const entityId=Number(req.query.entity_identification||1);
+  const rows=db.prepare(`SELECT jl.rental_identification AS rental_identification,COALESCE(r.renter,'') AS customer,r.vehicle_identification,
+    COALESCE(SUM(jl.debit_cents-jl.credit_cents),0) AS balance_cents,MIN(je.entry_date) AS oldest_date
+    FROM journal_lines jl JOIN journal_entries je ON je.identification=jl.journal_entry_identification
+    JOIN accounts a ON a.identification=jl.account_identification LEFT JOIN rentals r ON r.identification=jl.rental_identification
+    WHERE a.code='1100' AND je.entity_identification=? AND jl.rental_identification IS NOT NULL
+    GROUP BY jl.rental_identification HAVING balance_cents>0 ORDER BY oldest_date`).all(entityId);
+  res.json(rows);
+});
+app.get('/api/accounting/payables', (req,res) => {
+  const entityId=Number(req.query.entity_identification||1);
+  const rows=db.prepare(`SELECT jl.expense_identification,COALESCE(e.vendor,'') AS vendor,e.category,e.description,e.vehicle_identification,
+    COALESCE(SUM(jl.credit_cents-jl.debit_cents),0) AS balance_cents,MIN(je.entry_date) AS oldest_date
+    FROM journal_lines jl JOIN journal_entries je ON je.identification=jl.journal_entry_identification
+    JOIN accounts a ON a.identification=jl.account_identification LEFT JOIN expenses e ON e.identification=jl.expense_identification
+    WHERE a.code='2000' AND je.entity_identification=? AND jl.expense_identification IS NOT NULL
+    GROUP BY jl.expense_identification HAVING balance_cents>0 ORDER BY oldest_date`).all(entityId);
+  res.json(rows);
+});
+app.get('/api/accounting/payment-history', (req,res) => {
+  const from=String(req.query.from||'0001-01-01'),to=String(req.query.to||'9999-12-31'),entityId=Number(req.query.entity_identification||1);
+  const rows=db.prepare(`SELECT rp.identification,rp.transaction_date,rp.payment_type AS type,rp.amount_cents,rp.payment_method,rp.transaction_reference,rp.status,r.renter AS counterparty,'rental' AS source_type,rp.rental_identification AS source_id
+    FROM rental_payments rp JOIN rentals r ON r.identification=rp.rental_identification WHERE rp.entity_identification=? AND rp.transaction_date BETWEEN ? AND ?
+    UNION ALL SELECT ep.identification,ep.transaction_date,'expense_payment',ep.amount_cents,ep.payment_method,ep.transaction_reference,ep.status,e.vendor,'expense' AS source_type,ep.expense_identification
+    FROM expense_payments ep JOIN expenses e ON e.identification=ep.expense_identification WHERE ep.entity_identification=? AND ep.transaction_date BETWEEN ? AND ?
+    ORDER BY transaction_date DESC,identification DESC`).all(entityId,from,to,entityId,from,to);
+  res.json(rows);
+});
+app.get('/api/rentals/:identification/payments', (req,res) => {
+  const rentalId=Number(req.params.identification);
+  const payments=db.prepare('SELECT * FROM rental_payments WHERE rental_identification=? ORDER BY transaction_date DESC,identification DESC').all(rentalId);
+  const rental=db.prepare('SELECT identification,start_date,end_date,contract_amount_cents FROM rentals WHERE identification=?').get(rentalId);
+  res.json({payments,summary:rentalPaymentSummary(rentalId),rental});
+});
+app.post('/api/rentals/:identification/contract-adjustments', (req,res) => {
+  const rentalId=Number(req.params.identification);
+  try {
+    const result=db.transaction(()=>adjustRentalContract(db,{...req.body,rental_identification:rentalId}))();
+    res.json({...result,summary:rentalPaymentSummary(rentalId)});
+  } catch(e:any) { res.status(400).json({error:e.message}); }
+});
+app.post('/api/rentals/:identification/payments', (req,res) => {
+  const rentalId=Number(req.params.identification);
+  const body={...req.body,rental_identification:rentalId};
+  try {
+    const saved=db.transaction(() => recordRentalPayment(db,body))();
+    res.json({payment:saved,summary:rentalPaymentSummary(rentalId)});
+  } catch(e:any) { res.status(400).json({error:e.message}); }
+});
+app.post('/api/rentals/:rentalId/payments/:paymentId/void', (req,res) => {
+  const rentalId=Number(req.params.rentalId),paymentId=Number(req.params.paymentId);
+  const payment=db.prepare('SELECT * FROM rental_payments WHERE identification=? AND rental_identification=?').get(paymentId,rentalId) as any;
+  if(!payment) return res.status(404).json({error:'Payment not found'});
+  const reason=String(req.body?.reason||'').trim();
+  if(!reason) return res.status(400).json({error:'Enter a reason for voiding this payment'});
+  try {
+    db.transaction(() => {
+      reverseActiveSourceJournals(db,'rental_payment',paymentId,new Date().toISOString().slice(0,10),reason);
+      db.prepare("UPDATE rental_payments SET status='void' WHERE identification=?").run(paymentId);
+    })();
+    res.json({ok:true,summary:rentalPaymentSummary(rentalId)});
+  } catch(e:any) { res.status(400).json({error:e.message}); }
+});
+const expensePaymentSummary = (expenseId:number) => {
+  const expense=db.prepare('SELECT amount,treatment,category FROM expenses WHERE identification=?').get(expenseId) as any;
+  const result=db.prepare(`SELECT COALESCE(SUM(CASE WHEN status='posted' THEN amount_cents ELSE 0 END),0) AS paid_cents,
+    COALESCE(SUM(CASE WHEN status='pending' THEN amount_cents ELSE 0 END),0) AS pending_cents
+    FROM expense_payments WHERE expense_identification=?`).get(expenseId) as any;
+  const amountCents=Math.round(Math.abs(Number(expense?.amount||0))*100);
+  const paid=Number(result.paid_cents);
+  return {amount_cents:amountCents,paid_cents:paid,pending_cents:Number(result.pending_cents),remaining_cents:Math.max(0,amountCents-paid),status:paid===0?'unpaid':paid<amountCents?'partially_paid':paid===amountCents?'paid':'overpaid'};
+};
+app.get('/api/expenses/:identification/payments', (req,res) => {
+  const expenseId=Number(req.params.identification);
+  const payments=db.prepare('SELECT * FROM expense_payments WHERE expense_identification=? ORDER BY transaction_date DESC,identification DESC').all(expenseId);
+  res.json({payments,summary:expensePaymentSummary(expenseId)});
+});
+app.post('/api/expenses/:identification/payments', (req,res) => {
+  const expenseId=Number(req.params.identification);
+  try {
+    const result=db.transaction(()=>recordExpensePayment(db,{...req.body,expense_identification:expenseId}))();
+    res.json({payment:result,summary:expensePaymentSummary(expenseId)});
+  } catch(e:any) { res.status(400).json({error:e.message}); }
+});
+app.post('/api/expenses/:expenseId/payments/:paymentId/void', (req,res) => {
+  const expenseId=Number(req.params.expenseId),paymentId=Number(req.params.paymentId);
+  const payment=db.prepare('SELECT * FROM expense_payments WHERE identification=? AND expense_identification=?').get(paymentId,expenseId) as any;
+  if(!payment) return res.status(404).json({error:'Expense payment not found'});
+  const reason=String(req.body?.reason||'').trim();
+  if(!reason) return res.status(400).json({error:'Enter a reason for voiding this payment'});
+  try {
+    db.transaction(()=>{
+      reverseActiveSourceJournals(db,'expense_payment',paymentId,new Date().toISOString().slice(0,10),reason);
+      db.prepare("UPDATE expense_payments SET status='void',void_reason=? WHERE identification=?").run(reason,paymentId);
+    })();
+    res.json({ok:true,summary:expensePaymentSummary(expenseId)});
+  } catch(e:any) { res.status(400).json({error:e.message}); }
+});
+app.get('/api/:table', (req,res) => { const t=req.params.table; if(!allowed.has(t)) return res.status(404).json({error:'Not found'}); const where=['cars','rentals','expenses'].includes(t)?'WHERE deleted_at IS NULL':''; const rows=db.prepare(`SELECT * FROM ${t} ${where} ORDER BY identification DESC`).all(); res.json(rows); });
 app.post('/api/:table', (req,res) => {
   const t=req.params.table;
   if(!allowed.has(t)) return res.status(404).json({error:'Not found'});
@@ -213,8 +407,16 @@ app.post('/api/:table', (req,res) => {
   if(!cols.length) return res.status(400).json({error:'No fields'});
   try {
     const stmt=db.prepare(`INSERT INTO ${t} (${cols.join(',')}) VALUES (${cols.map(c=>`@${c}`).join(',')})`);
-    const result=stmt.run(body);
-    res.json(db.prepare(`SELECT * FROM ${t} WHERE identification=?`).get(result.lastInsertRowid));
+    const result=db.transaction(() => {
+      const inserted=stmt.run(body);
+      const row:any=db.prepare(`SELECT * FROM ${t} WHERE identification=?`).get(inserted.lastInsertRowid);
+      if(t==='expenses') postExpenseAccrual(db,row);
+      if(t==='rentals'&&row.accounting_review_status==='confirmed'&&row.entity_identification&&row.contract_amount_cents!==null) { ensureRentalBaseContractTerm(db,row); postRentalRecognitionThrough(db,row,new Date().toISOString().slice(0,10)); }
+      db.prepare('INSERT INTO source_record_audit(source_type,source_identification,action,new_payload,reason) VALUES (?,?,?,?,?)').run(t,row.identification,'created',JSON.stringify(row),'Record created');
+      if(row.accounting_review_status!=='confirmed') db.prepare('INSERT OR IGNORE INTO accounting_review_flags(source_type,source_identification,reason) VALUES (?,?,?)').run(t==='cars'?'car':t==='rentals'?'rental':'expense',row.identification,'Confirm entity ownership and accounting treatment');
+      return row;
+    })();
+    res.json(result);
   } catch(e:any) { res.status(400).json({error:e.message}); }
 });
 app.put('/api/:table/:identification', (req,res) => {
@@ -224,34 +426,132 @@ app.put('/api/:table/:identification', (req,res) => {
   let body=req.body ?? {};
   try {
     if(t==='expenses') {
-      const existing=db.prepare('SELECT * FROM expenses WHERE identification=?').get(identification);
+      const existing:any=db.prepare('SELECT * FROM expenses WHERE identification=?').get(identification);
       if(!existing) return res.status(404).json({error:'Expense not found'});
       body=normalizeExpensePayload(body,existing);
+      const paidCents=Number((db.prepare("SELECT COALESCE(SUM(amount_cents),0) AS amount FROM expense_payments WHERE expense_identification=? AND status='posted'").get(identification) as any).amount);
+      const editedAmountCents=Math.round(Math.abs(Number(body.amount||0))*100);
+      if(paidCents>editedAmountCents) throw new Error('The revised expense cannot be lower than payments already recorded. Add a traceable refund or correction first.');
+      const oldIsReimbursement=String(existing.treatment)==='insurance_reimbursement'||String(existing.category).toLowerCase().includes('insurance reimbursement');
+      const newIsReimbursement=String(body.treatment)==='insurance_reimbursement'||String(body.category).toLowerCase().includes('insurance reimbursement');
+      if(paidCents>0&&Number(existing.entity_identification||0)!==Number(body.entity_identification||0)) throw new Error('The expense entity cannot change after payments have been posted.');
+      if(paidCents>0&&(oldIsReimbursement!==newIsReimbursement||String(existing.treatment)!==String(body.treatment)||String(existing.category).toLowerCase().includes('finance payment')!==String(body.category).toLowerCase().includes('finance payment'))) throw new Error('The accounting type or entity cannot change after payments have been posted. Record a traceable correction instead.');
+    }
+    if(t==='rentals') {
+      const existing:any=db.prepare('SELECT * FROM rentals WHERE identification=? AND deleted_at IS NULL').get(identification);
+      if(!existing) return res.status(404).json({error:'Rental not found'});
+      const termsChanged=['start_date','end_date','contract_amount_cents','entity_identification'].some((key)=>Object.prototype.hasOwnProperty.call(body,key)&&String(body[key]??'')!==String(existing[key]??''));
+      const posted=db.prepare("SELECT 1 FROM journal_entries WHERE source_type='rental_recognition' AND source_identification=? LIMIT 1").get(identification);
+      const hasPayments=db.prepare("SELECT 1 FROM rental_payments WHERE rental_identification=? AND status='posted' LIMIT 1").get(identification);
+      const entityChanged=Object.prototype.hasOwnProperty.call(body,'entity_identification')&&String(body.entity_identification??'')!==String(existing.entity_identification??'');
+      if(entityChanged&&(posted||hasPayments)) throw new Error('The operating entity cannot change after rental accounting entries or payments exist.');
+      if(termsChanged&&posted) throw new Error('This rental already has posted revenue. Use a dated contract adjustment to preserve the accounting audit trail.');
+      if(termsChanged&&hasPayments) throw new Error('This rental already has payments. Use a dated contract adjustment to preserve the payment and accounting history.');
     }
   } catch(e:any) { return res.status(400).json({error:e.message}); }
   const cols=Object.keys(req.body ?? {}).filter(k=>/^[a-z_]+$/.test(k));
   if(t==='expenses') for(const key of ['amount','treatment','recurring_monthly']) if(!cols.includes(key)) cols.push(key);
   try {
-    db.prepare(`UPDATE ${t} SET ${cols.map(c=>`${c}=@${c}`).join(',')} WHERE identification=@identification`).run({...body,identification});
-    res.json(db.prepare(`SELECT * FROM ${t} WHERE identification=?`).get(identification));
+    const result=db.transaction(() => {
+      const before:any=db.prepare(`SELECT * FROM ${t} WHERE identification=?`).get(identification);
+      if(t==='expenses') {
+        const existing:any=db.prepare('SELECT * FROM expenses WHERE identification=?').get(identification);
+        const version=Number(existing.accounting_version||1)+1;
+        reverseActiveSourceJournals(db,'expense',identification,new Date().toISOString().slice(0,10),'Expense edited');
+        body.accounting_version=version;
+        if(!cols.includes('accounting_version')) cols.push('accounting_version');
+      }
+      db.prepare(`UPDATE ${t} SET ${cols.map(c=>`${c}=@${c}`).join(',')} WHERE identification=@identification`).run({...body,identification});
+      const row:any=db.prepare(`SELECT * FROM ${t} WHERE identification=?`).get(identification);
+      if(t==='expenses') postExpenseAccrual(db,row,new Date().toISOString().slice(0,10));
+      if(t==='rentals'&&row.accounting_review_status==='confirmed'&&row.entity_identification&&row.contract_amount_cents!==null) { ensureRentalBaseContractTerm(db,row); postRentalRecognitionThrough(db,row,new Date().toISOString().slice(0,10)); }
+      db.prepare('INSERT INTO source_record_audit(source_type,source_identification,action,previous_payload,new_payload,reason) VALUES (?,?,?,?,?,?)').run(t,identification,'updated',JSON.stringify(before),JSON.stringify(row),'Record updated through application');
+      if(row.accounting_review_status==='confirmed') db.prepare("UPDATE accounting_review_flags SET status='resolved',resolved_at=CURRENT_TIMESTAMP WHERE source_type=? AND source_identification=? AND status='open' AND reason='Confirm entity ownership and accounting treatment'").run(t==='cars'?'car':t==='rentals'?'rental':'expense',identification);
+      return row;
+    })();
+    res.json(result);
   } catch(e:any) {res.status(400).json({error:e.message});}
 });
 app.delete('/api/:table/:identification', (req,res) => {
   const t=req.params.table;
   if(!allowed.has(t)) return res.status(404).json({error:'Not found'});
-  const row:any=db.prepare(`SELECT * FROM ${t} WHERE identification=?`).get(Number(req.params.identification));
-  if(row?.receipt_path) {
-    const filename=path.basename(String(row.receipt_path));
-    const receiptPath=path.resolve(receiptDir,filename);
-    if(path.dirname(receiptPath)===receiptDir) { try { fs.unlinkSync(receiptPath); } catch {} }
-  }
-  db.prepare(`DELETE FROM ${t} WHERE identification=?`).run(Number(req.params.identification));
-  res.json({ok:true});
+  const id=Number(req.params.identification);
+  const row:any=db.prepare(`SELECT * FROM ${t} WHERE identification=?`).get(id);
+  if(!row) return res.status(404).json({error:'Record not found'});
+  try {
+    db.transaction(() => {
+      const date=new Date().toISOString().slice(0,10);
+      if(t==='expenses') {
+        reverseActiveSourceJournals(db,'expense',id,date,'Expense deleted by user');
+        const payments=db.prepare("SELECT identification FROM expense_payments WHERE expense_identification=? AND status='posted'").all(id) as {identification:number}[];
+        for(const payment of payments) reverseActiveSourceJournals(db,'expense_payment',payment.identification,date,'Parent expense deleted by user');
+      }
+      if(t==='rentals') {
+        reverseActiveSourceJournals(db,'rental_recognition',id,date,'Rental deleted by user');
+        const payments=db.prepare("SELECT identification FROM rental_payments WHERE rental_identification=? AND status='posted'").all(id) as {identification:number}[];
+        for(const payment of payments) reverseActiveSourceJournals(db,'rental_payment',payment.identification,date,'Parent rental deleted by user');
+      }
+      db.prepare(`UPDATE ${t} SET deleted_at=?,accounting_review_status='archived' WHERE identification=?`).run(date,id);
+      if(t==='rentals') db.prepare("UPDATE rental_payments SET status='void',void_reason='Parent rental deleted by user' WHERE rental_identification=? AND status='posted'").run(id);
+      if(t==='expenses') db.prepare("UPDATE expense_payments SET status='void',void_reason='Parent expense deleted by user' WHERE expense_identification=? AND status='posted'").run(id);
+      db.prepare('INSERT INTO source_record_audit(source_type,source_identification,action,previous_payload,reason) VALUES (?,?,?,?,?)').run(t,id,'deleted',JSON.stringify(row),'Record archived by user; related journals reversed');
+    })();
+    res.json({ok:true});
+  } catch(e:any) { res.status(400).json({error:e.message}); }
 });
 app.post('/api/receipt', (req,res) => { const {name,data}=req.body ?? {}; if(typeof data!=='string'||!data.startsWith('data:')) return res.status(400).json({error:'Invalid receipt'}); const match=data.match(/^data:([^;]+);base64,(.+)$/); if(!match) return res.status(400).json({error:'Invalid file data'}); const ext=({ 'application/pdf':'pdf','image/jpeg':'jpg','image/png':'png','image/webp':'webp' } as Record<string,string>)[match[1]]; if(!ext) return res.status(400).json({error:'Use PDF, JPG, PNG, or WEBP receipts'}); const safe=String(name||'receipt').replace(/[^a-zA-Z0-9._-]/g,'_').slice(0,80); const filename=`${Date.now()}-${safe}.${ext}`; fs.writeFileSync(path.join(receiptDir,filename),Buffer.from(match[2],'base64')); res.json({path:`data/receipts/${filename}`}); });
 app.get('/api/receipt/:filename', (req,res) => { const f=path.basename(req.params.filename); const full=path.join(receiptDir,f); if(!fs.existsSync(full)) return res.sendStatus(404); res.sendFile(full); });
-app.get('/api/backup', (_req,res) => { const tables=['cars','rentals','expenses','valuations']; const out:any={exportedAt:new Date().toISOString(),version:1}; for(const t of tables) out[t]=db.prepare(`SELECT * FROM ${t}`).all(); res.setHeader('Content-Disposition','attachment; filename="rental-ledger-backup.json"'); res.json(out); });
-app.post('/api/restore', (req,res) => { const input=req.body; if(!input || !Array.isArray(input.cars)||!Array.isArray(input.rentals)||!Array.isArray(input.expenses)||!Array.isArray(input.valuations)) return res.status(400).json({error:'Invalid backup file'}); const restore=db.transaction(()=>{ for(const t of ['expenses','rentals','valuations','cars']) db.prepare(`DELETE FROM ${t}`).run(); const inserts:any={cars:db.prepare('INSERT INTO cars (identification,name,make_model,year,purchase_date,purchase_price,current_value,odometer_km,depreciation_per_km,depreciation_model,annual_decline_rate,residual_value,personal_insurance_monthly,commercial_insurance_daily,loan_original_amount,loan_annual_interest_rate,loan_term_months,loan_start_date,loan_current_balance,loan_balance_effective_date,notes) VALUES (@identification,@name,@make_model,@year,@purchase_date,@purchase_price,@current_value,@odometer_km,@depreciation_per_km,@depreciation_model,@annual_decline_rate,@residual_value,@personal_insurance_monthly,@commercial_insurance_daily,@loan_original_amount,@loan_annual_interest_rate,@loan_term_months,@loan_start_date,@loan_current_balance,@loan_balance_effective_date,@notes)'),rentals:db.prepare('INSERT INTO rentals (identification,vehicle_identification,renter,start_date,end_date,start_km,end_km,daily_rate,extra_km_rate,included_km_per_day,extra_km_revenue,other_revenue,notes) VALUES (@identification,@vehicle_identification,@renter,@start_date,@end_date,@start_km,@end_km,@daily_rate,@extra_km_rate,@included_km_per_day,@extra_km_revenue,@other_revenue,@notes)'),expenses:db.prepare('INSERT INTO expenses (identification,vehicle_identification,rental_identification,date,category,description,amount,treatment,receipt_path,notes,recurring_monthly) VALUES (@identification,@vehicle_identification,@rental_identification,@date,@category,@description,@amount,@treatment,@receipt_path,@notes,COALESCE(@recurring_monthly,0))'),valuations:db.prepare('INSERT INTO valuations (identification,vehicle_identification,date,odometer_km,market_value,notes) VALUES (@identification,@vehicle_identification,@date,@odometer_km,@market_value,@notes)')}; for(const t of ['cars','rentals','expenses','valuations']) for(const row of input[t]) inserts[t].run(t==='cars'?{...row,loan_current_balance:row.loan_current_balance??0,loan_balance_effective_date:row.loan_balance_effective_date??null}:row); }); try { restore(); res.json({ok:true}); } catch(e:any) {res.status(400).json({error:e.message});} });
+const backupTables=['accounting_entities','accounts','financial_accounts','cars','valuations','rentals','expenses','rental_contract_terms','contract_adjustments','rental_payments','expense_payments','journal_entries','journal_lines','accounting_review_flags','source_record_audit'];
+app.get('/api/backup', (_req,res) => {
+  const out:any={exportedAt:new Date().toISOString(),version:2,tables:{}};
+  for(const table of backupTables) out.tables[table]=db.prepare(`SELECT * FROM ${table}`).all();
+  out.receipts=fs.readdirSync(receiptDir).filter((name)=>/^[a-zA-Z0-9._-]+$/.test(name)).map((name)=>({name,data:fs.readFileSync(path.join(receiptDir,name)).toString('base64')}));
+  res.setHeader('Content-Disposition','attachment; filename="rental-ledger-backup.json"'); res.json(out);
+});
+app.post('/api/restore', (req,res) => {
+  const input=req.body;
+  const required=['cars','rentals','expenses','valuations'];
+  if(!input||required.some((table)=>!Array.isArray(input[table]))) return res.status(400).json({error:'Invalid backup file'});
+  const hasAccounting=Number((db.prepare(`SELECT
+    (SELECT COUNT(*) FROM journal_entries)+(SELECT COUNT(*) FROM rental_payments)+(SELECT COUNT(*) FROM expense_payments)+
+    (SELECT COUNT(*) FROM contract_adjustments)+(SELECT COUNT(*) FROM rental_contract_terms)+(SELECT COUNT(*) FROM source_record_audit) AS count`).get() as any).count)>0;
+  if(input.version!==2&&hasAccounting) return res.status(409).json({error:'This legacy backup does not contain accounting journals or payment history. Export a version 2 backup before restoring.'});
+  if(input.version===2&&(!input.tables||backupTables.some((table)=>!Array.isArray(input.tables[table])))) return res.status(400).json({error:'Accounting backup is incomplete'});
+  const backupDir=path.join(dataDir,'backups'); fs.mkdirSync(backupDir,{recursive:true});
+  const before:any={exportedAt:new Date().toISOString(),version:2,tables:{}};
+  for(const table of backupTables) before.tables[table]=db.prepare(`SELECT * FROM ${table}`).all();
+  before.receipts=fs.readdirSync(receiptDir).filter((name)=>/^[a-zA-Z0-9._-]+$/.test(name)).map((name)=>({name,data:fs.readFileSync(path.join(receiptDir,name)).toString('base64')}));
+  const safetyFile=path.join(backupDir,`pre-restore-${Date.now()}.json`); fs.writeFileSync(safetyFile,JSON.stringify(before));
+  try {
+    const restore=db.transaction(()=>{
+      const tablesToClear=['journal_lines','journal_entries','rental_payments','expense_payments','contract_adjustments','rental_contract_terms','source_record_audit','accounting_review_flags','financial_accounts','expenses','rentals','valuations','cars'];
+      if(input.version===2) tablesToClear.push('accounts','accounting_entities');
+      for(const table of tablesToClear) db.prepare(`DELETE FROM ${table}`).run();
+      if(input.version===2) {
+        for(const table of ['accounting_entities','accounts','financial_accounts','cars','valuations','rentals','expenses','rental_contract_terms','contract_adjustments','rental_payments','expense_payments','journal_entries','journal_lines','accounting_review_flags','source_record_audit']) {
+          const rows=input.tables[table] as Record<string,unknown>[];
+          for(const row of rows) {
+            const columns=Object.keys(row).filter((column)=>/^[a-z_]+$/.test(column));
+            if(!columns.length) continue;
+            db.prepare(`INSERT INTO ${table} (${columns.join(',')}) VALUES (${columns.map((column)=>`@${column}`).join(',')})`).run(row);
+          }
+        }
+      } else {
+        const inserts:any={
+          cars:db.prepare('INSERT INTO cars (identification,name,make_model,year,purchase_date,purchase_price,current_value,odometer_km,depreciation_per_km,depreciation_model,annual_decline_rate,residual_value,personal_insurance_monthly,commercial_insurance_daily,loan_original_amount,loan_annual_interest_rate,loan_term_months,loan_start_date,loan_current_balance,loan_balance_effective_date,notes) VALUES (@identification,@name,@make_model,@year,@purchase_date,@purchase_price,@current_value,@odometer_km,@depreciation_per_km,@depreciation_model,@annual_decline_rate,@residual_value,@personal_insurance_monthly,@commercial_insurance_daily,@loan_original_amount,@loan_annual_interest_rate,@loan_term_months,@loan_start_date,@loan_current_balance,@loan_balance_effective_date,@notes)'),
+          rentals:db.prepare('INSERT INTO rentals (identification,vehicle_identification,renter,start_date,end_date,start_km,end_km,daily_rate,extra_km_rate,included_km_per_day,extra_km_revenue,other_revenue,notes) VALUES (@identification,@vehicle_identification,@renter,@start_date,@end_date,@start_km,@end_km,@daily_rate,@extra_km_rate,@included_km_per_day,@extra_km_revenue,@other_revenue,@notes)'),
+          expenses:db.prepare('INSERT INTO expenses (identification,vehicle_identification,rental_identification,date,category,description,amount,treatment,receipt_path,notes,recurring_monthly) VALUES (@identification,@vehicle_identification,@rental_identification,@date,@category,@description,@amount,@treatment,@receipt_path,@notes,COALESCE(@recurring_monthly,0))'),
+          valuations:db.prepare('INSERT INTO valuations (identification,vehicle_identification,date,odometer_km,market_value,notes) VALUES (@identification,@vehicle_identification,@date,@odometer_km,@market_value,@notes)')
+        };
+        for(const table of required) for(const row of input[table]) inserts[table].run(table==='cars'?{...row,loan_current_balance:row.loan_current_balance??0,loan_balance_effective_date:row.loan_balance_effective_date??null}:row);
+        for(const table of ['cars','rentals','expenses']) for(const row of db.prepare(`SELECT identification FROM ${table}`).all() as {identification:number}[]) db.prepare('INSERT OR IGNORE INTO accounting_review_flags(source_type,source_identification,reason) VALUES (?,?,?)').run(table==='cars'?'car':table==='rentals'?'rental':'expense',row.identification,'Restored legacy record requires accounting classification');
+      }
+    });
+    restore();
+    if(input.version===2&&Array.isArray(input.receipts)) for(const receipt of input.receipts) if(receipt&&/^[a-zA-Z0-9._-]+$/.test(receipt.name)&&typeof receipt.data==='string') fs.writeFileSync(path.join(receiptDir,receipt.name),Buffer.from(receipt.data,'base64'));
+    res.json({ok:true,safety_backup:safetyFile});
+  } catch(e:any) {res.status(400).json({error:e.message,safety_backup:safetyFile});}
+});
 app.get('/api/health', (_req,res)=>res.json({ok:true}));
 const dist=path.join(root,'dist'); if(fs.existsSync(dist)){app.use(express.static(dist)); app.get('*',(_req,res)=>res.sendFile(path.join(dist,'index.html')));}
 const port=Number(process.env.PORT||8787); app.listen(port,'127.0.0.1',()=>console.log(`Rental Ledger API: http://127.0.0.1:${port}`));

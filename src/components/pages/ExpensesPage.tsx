@@ -1,4 +1,5 @@
-import { Metric, Empty } from "../Ui";
+import { Metric, Empty, Modal } from "../Ui";
+import { useState } from "react";
 import {
   Activity,
   ArrowDownToLine,
@@ -27,6 +28,8 @@ import {
 } from "recharts";
 import { today, money, num, dateDiff, monthKey, API } from "../../model";
 import type { Car, Rental, Expense, Valuation } from "../../model";
+import type { AccountingEntity } from "../../model";
+import { ExpensePaymentPanel } from "./ExpensePaymentPanel";
 
 type PageContext = {
   cars: Car[];
@@ -40,6 +43,7 @@ type PageContext = {
 };
 
 export function ExpensesPage({ context }: { context: PageContext }) {
+  const [paymentExpenseId, setPaymentExpenseId] = useState<number | null>(null);
   const {
     month,
     monthRentals,
@@ -49,6 +53,7 @@ export function ExpensesPage({ context }: { context: PageContext }) {
     cars,
     rentals,
     expenses,
+    entities,
     valuations,
     setTab,
     openNew,
@@ -246,6 +251,7 @@ export function ExpensesPage({ context }: { context: PageContext }) {
                     >
                       <Settings2 size={16} />
                     </button>
+                      <button className="secondary compact-button" onClick={() => setPaymentExpenseId(e.identification)}>Payments</button>
                     <button
                       className="icon-button danger"
                       onClick={() => remove("expenses", e.identification)}
@@ -262,6 +268,9 @@ export function ExpensesPage({ context }: { context: PageContext }) {
           <div className="empty-inline">No expenses match these filters.</div>
         )}
       </div>
+      {paymentExpenseId !== null && <Modal title={`Expense payments · #${paymentExpenseId}`} onClose={() => setPaymentExpenseId(null)}>
+        <ExpensePaymentPanel expenseId={paymentExpenseId} entities={entities as AccountingEntity[]} onChanged={refresh} />
+      </Modal>}
     </>
   );
 }

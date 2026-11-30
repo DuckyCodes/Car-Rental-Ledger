@@ -10,15 +10,18 @@ import {
   today,
 } from "../../model";
 import type { Car, Rental, Expense, Valuation } from "../../model";
+import type { AccountingEntity } from "../../model";
 
 export function CarForm({
   initial,
   onSave,
   onCancel,
+  entities,
 }: {
   initial: any;
   onSave: (d: any) => void;
   onCancel: () => void;
+  entities: AccountingEntity[];
 }) {
   const [d, setD] = useState({ ...blankCar, ...initial });
   const set = (k: string, v: any) => setD((p: any) => ({ ...p, [k]: v }));
@@ -46,6 +49,9 @@ export function CarForm({
           loan_balance_effective_date: d.loan_balance_effective_date || null,
           loan_monthly_payment: num(d.loan_monthly_payment),
           loan_total_interest: num(d.loan_total_interest),
+          owner_entity_identification: d.owner_entity_identification ? num(d.owner_entity_identification) : null,
+          operating_entity_identification: d.operating_entity_identification ? num(d.operating_entity_identification) : null,
+          accounting_review_status: d.owner_entity_identification && d.operating_entity_identification ? "confirmed" : "unassigned",
         });
       }}
     >
@@ -106,6 +112,18 @@ export function CarForm({
           value={d.purchase_price}
           onChange={(e) => set("purchase_price", e.target.value)}
         />
+      </Field>
+      <Field label="Legal vehicle owner">
+        <select value={d.owner_entity_identification || ""} onChange={(e) => set("owner_entity_identification", e.target.value)}>
+          <option value="">Unassigned / needs review</option>
+          {entities.map((entity) => <option key={entity.identification} value={entity.identification}>{entity.name}</option>)}
+        </select>
+      </Field>
+      <Field label="Vehicle operating entity">
+        <select value={d.operating_entity_identification || ""} onChange={(e) => set("operating_entity_identification", e.target.value)}>
+          <option value="">Unassigned / needs review</option>
+          {entities.map((entity) => <option key={entity.identification} value={entity.identification}>{entity.name}</option>)}
+        </select>
       </Field>
       <div className="field wide">
         <div className="hint-box">

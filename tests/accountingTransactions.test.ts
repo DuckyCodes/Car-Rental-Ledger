@@ -1,0 +1,93 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import Database from "better-sqlite3";
+import {
+  ensureRentalBaseContractTerm,
+  getLedgerAccountBalanceCents,
+  installAccountingSchema,
+  postRentalRecognitionThrough,
+  recordRentalPayment,
+  postExpenseAccrual,
+  recordExpensePayment,
+  reverseActiveSourceJournals,
+} from "../server/accounting";
+
+function setup() {
+  const db = new Database(":memory:");
+  db.exec(`
+    CREATE TABLE cars (identification INTEGER PRIMARY KEY, name TEXT NOT NULL);
+    CREATE TABLE rentals (identification INTEGER PRIMARY KEY, vehicle_identification INTEGER, renter TEXT, start_date TEXT, end_date TEXT);
+    CREATE TABLE expenses (identification INTEGER PRIMARY KEY, vehicle_identification INTEGER, rental_identification INTEGER, date TEXT, category TEXT, description TEXT, amount REAL, treatment TEXT, receipt_path TEXT, notes TEXT, recurring_monthly INTEGER DEFAULT 0);
+    INSERT INTO cars VALUES (1,'Car');
+    INSERT INTO rentals VALUES (1,1,'Customer','2027-01-01','2027-04-01');
+    INSERT INTO expenses VALUES (1,1,NULL,'2027-01-01','Maintenance','Repair',100,NULL,NULL,'',0);
+  `);
+  installAccountingSchema(db);
+  db.prepare(`UPDATE rentals SET entity_identification=1,contract_amount_cents=540000,accounting_review_status='confirmed' WHERE identification=1`).run();
+  db.prepare(`UPDATE expenses SET entity_identification=1,accounting_review_status='confirmed',account_identification=(SELECT identification FROM accounts WHERE code='5000') WHERE identification=1`).run();
+  const rental = db.prepare("SELECT * FROM rentals WHERE identification=1").get() as any;
+  ensureRentalBaseContractTerm(db,rental);
+  return {db,rental};
+}
+
+test("advance receipts defer cash, dated service releases revenue, and partial payment leaves AR", () => {
+  const {db,rental}=setup();
+  recordRentalPayment(db,{rental_identification:1,entity_identification:1,payment_type:"rental_receipt",amount_cents:200000,transaction_date:"2026-12-20",payment_method:"bank transfer",idempotency_key:"r1"});
+  assert.equal(getLedgerAccountBalanceCents(db,"2100",1,1),-200000);
+  assert.equal(getLedgerAccountBalanceCents(db,"4000",1,1),0);
+  postRentalRecognitionThrough(db,rental,"2027-02-28");
+  assert.equal(getLedgerAccountBalanceCents(db,"4000",1,1),-360000);
+  assert.equal(getLedgerAccountBalanceCents(db,"1100",1,1),160000);
+  const unbalanced = db.prepare(`SELECT COUNT(*) AS n FROM journal_entries je WHERE (SELECT SUM(debit_cents-credit_cents) FROM journal_lines WHERE journal_entry_identification=je.identification) != 0`).get() as any;
+  assert.equal(unbalanced.n,0);
+  db.close();
+});
+
+test("expense accrual creates AP; multiple dated payments reduce AP and shareholder funding is a liability", () => {
+  const {db}=setup();
+  const expense=db.prepare("SELECT * FROM expenses WHERE identification=1").get() as any;
+  postExpenseAccrual(db,expense);
+  assert.equal(getLedgerAccountBalanceCents(db,"2000",1),-10000);
+  recordExpensePayment(db,{expense_identification:1,entity_identification:1,amount_cents:4000,transaction_date:"2027-01-10",payment_method:"e-transfer",funding_source:"shareholder_loan",idempotency_key:"e1"});
+  recordExpensePayment(db,{expense_identification:1,entity_identification:1,amount_cents:6000,transaction_date:"2027-01-11",payment_method:"bank transfer",funding_source:"business_account",idempotency_key:"e2"});
+  assert.equal(getLedgerAccountBalanceCents(db,"2000",1),0);
+  assert.equal(getLedgerAccountBalanceCents(db,"2400",1),-4000);
+  assert.equal(getLedgerAccountBalanceCents(db,"5000",1),10000);
+  const totals=db.prepare(`SELECT COUNT(*) AS count FROM journal_entries`).get() as any;
+  assert.equal(totals.count,3);
+  db.close();
+});
+
+test("pending payments are stored without changing cash or revenue", () => {
+  const {db}=setup();
+  const payment=recordRentalPayment(db,{rental_identification:1,entity_identification:1,payment_type:"rental_receipt",amount_cents:10000,transaction_date:"2026-12-20",payment_method:"credit card",idempotency_key:"pending1",status:"pending"}) as any;
+  assert.equal(payment.status,"pending");
+  assert.equal(getLedgerAccountBalanceCents(db,"1000",1),0);
+  assert.equal(getLedgerAccountBalanceCents(db,"2100",1),0);
+  db.close();
+});
+
+test("refundable deposits remain liabilities; refunds and documented retention reduce the liability", () => {
+  const {db}=setup();
+  recordRentalPayment(db,{rental_identification:1,entity_identification:1,payment_type:"deposit_receipt",amount_cents:50000,transaction_date:"2026-12-20",payment_method:"e-transfer",idempotency_key:"d1"});
+  recordRentalPayment(db,{rental_identification:1,entity_identification:1,payment_type:"deposit_refund",amount_cents:10000,transaction_date:"2026-12-30",payment_method:"e-transfer",idempotency_key:"d2"});
+  recordRentalPayment(db,{rental_identification:1,entity_identification:1,payment_type:"deposit_retained",amount_cents:5000,transaction_date:"2027-04-01",payment_method:"journal",idempotency_key:"d3",notes:"Documented damage deduction"});
+  assert.equal(getLedgerAccountBalanceCents(db,"2200",1,1),-35000);
+  assert.equal(getLedgerAccountBalanceCents(db,"4100",1,1),-5000);
+  assert.equal(getLedgerAccountBalanceCents(db,"4000",1,1),0);
+  db.close();
+});
+
+test("voiding a posted receipt uses a balanced reversal and preserves the original journal", () => {
+  const {db}=setup();
+  const payment=recordRentalPayment(db,{rental_identification:1,entity_identification:1,payment_type:"rental_receipt",amount_cents:25000,transaction_date:"2026-12-20",payment_method:"cash",idempotency_key:"void-receipt"}) as any;
+  assert.equal(getLedgerAccountBalanceCents(db,"1000",1),25000);
+  reverseActiveSourceJournals(db,"rental_payment",payment.identification,"2026-12-21","Duplicate receipt");
+  assert.equal(getLedgerAccountBalanceCents(db,"1000",1),0);
+  const entries=db.prepare("SELECT identification,status,reverses_entry_identification FROM journal_entries ORDER BY identification").all() as any[];
+  assert.equal(entries.length,2);
+  assert.equal(entries[0].status,"posted");
+  assert.equal(entries[1].status,"reversal");
+  assert.equal(entries[1].reverses_entry_identification,entries[0].identification);
+  db.close();
+});

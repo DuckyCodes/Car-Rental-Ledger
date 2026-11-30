@@ -167,6 +167,7 @@ export function ReportsPage({ context }: { context: PageContext }) {
   ).sort().reverse();
   return (
     <>
+      <div className="hint-box accounting-warning">This report is an operational estimate based on bookings, configured recurring expenses, and vehicle schedules. It is not the posted accounting Profit and Loss or Cash Flow Statement; use the Accounting tab for those statements.</div>
       <div className="toolbar">
         <div>
           <h2>Profitability & cash flow</h2>
