@@ -27,6 +27,7 @@ import {
 } from "recharts";
 import { today, money, num, dateDiff, monthKey, API } from "../../model";
 import type { Car, Rental, Expense, Valuation } from "../../model";
+import type { LoanScheduleRow } from "../../financialCalculations";
 import { estimateCanadaVehicleCosts, canadaEstimatorSources } from "../../canadaVehicleEstimator";
 import { VehicleEstimateChart } from "../VehicleEstimateChart";
 
@@ -208,6 +209,18 @@ export function CarsPage({ context }: { context: PageContext }) {
                     </strong>
                   </div>
                   <div>
+                    <span>Original financed principal</span>
+                    <strong>{money(num(c.loan_original_amount))}</strong>
+                  </div>
+                  <div>
+                    <span>Original contract rate / term</span>
+                    <strong>{num(c.loan_annual_interest_rate).toFixed(2)}% · {num(c.loan_term_months)} months</strong>
+                  </div>
+                  <div>
+                    <span>Original contractual payoff date estimate</span>
+                    <strong>{loanSchedule.payoffDate || "Not configured"}</strong>
+                  </div>
+                  <div>
                     <span>Last lender-confirmed balance{loanState.balanceEffectiveDate ? ` · ${loanState.balanceEffectiveDate}` : ""}</span>
                     <strong>{loanState.confirmedBalance === null ? "Not entered" : money(loanState.confirmedBalance)}</strong>
                   </div>
@@ -220,9 +233,11 @@ export function CarsPage({ context }: { context: PageContext }) {
                     <strong>{costs ? money(costs.cashPaidTowardVehicle) : "—"}</strong>
                   </div>
                   <div>
-                    <span>Interest paid</span>
+                    <span>Historical interest estimate</span>
                     <strong>{costs ? money(costs.interestPaid) : "—"}</strong>
                   </div>
+                  <div><span>Actual interest recorded</span><strong>{money(loanState.historicalActualInterest)}</strong></div>
+                  <div><span>Historical schedule interest estimate</span><strong>{money(loanState.historicalScheduledInterest)}</strong></div>
                   <div>
                     <span>Insurance reimbursements received</span>
                     <strong>{costs ? money(costs.insuranceReimbursements) : "—"}</strong>
@@ -232,20 +247,26 @@ export function CarsPage({ context }: { context: PageContext }) {
                     <strong>{money(loanSchedule.monthlyPayment)}</strong>
                   </div>
                   <div>
-                    <span>Total scheduled repayment</span>
+                    <span>Original APR schedule total</span>
                     <strong>{money(loanSchedule.totalRepayment)}</strong>
                   </div>
                   <div>
-                    <span>Total scheduled interest</span>
+                    <span>Original APR schedule interest</span>
                     <strong>{money(loanSchedule.totalInterest)}</strong>
                   </div>
+                  <div><span>Original entered interest</span><strong>{money(loanSchedule.statedInterest)}</strong></div>
+                  <div><span>Original APR / entered-interest difference</span><strong>{money(loanSchedule.totalInterest-loanSchedule.statedInterest)}</strong></div>
                   <div>
-                    <span>Estimated remaining payments</span>
+                    <span>Estimated remaining total payments · {loanState.remainingPaymentCount} payments</span>
                     <strong>{money(loanState.remainingPayments)}</strong>
                   </div>
+                  <div><span>Remaining regular payments</span><strong>{loanState.remainingRegularPaymentCount} × {money(loanState.regularPaymentAmount)}</strong></div>
+                  <div><span>Final payment (includes any balloon)</span><strong>{money(loanState.finalPaymentAmount)}</strong></div>
+                  <div><span>Future projected interest from lender balance</span><strong>{money(loanState.projectedFutureInterest)}</strong></div>
+                  <div><span>Original interest estimate less recorded actual and future projection</span><strong>{money(loanState.interestReconciliationVariance)}</strong></div>
                   <div>
-                    <span>Estimated payoff</span>
-                    <strong>{loanState.estimatedPayoffMonth || "Paid off / not configured"}</strong>
+                    <span>Estimated final scheduled payment date</span>
+                    <strong>{loanState.estimatedPayoffDate || "Paid off / not configured"}</strong>
                   </div>
                   <div>
                     <span>Other vehicle expenses</span>
@@ -260,9 +281,12 @@ export function CarsPage({ context }: { context: PageContext }) {
                   Cash paid includes down payment, principal and interest. Net cost also
                   accounts for what the car is worth today after the remaining loan.
                   {" Future amortization starts from the confirmed balance after its effective date; historical months retain the original schedule and any manually recorded actual principal or interest."}
+                  {" Interest reconciliation variance is not a posted adjustment: it shows the difference between the original estimate and recorded historical interest plus the new future projection. Missing or lender-specific historical activity must be reconciled from statements."}
                   {!publicEstimate && " Public market value is still being retrieved, so equity and net cost are temporarily hidden."}
                   {latestValuation ? ` Last valuation: ${latestValuation.date}.` : " Add a valuation to start a value history."}
                 </p>
+                {loanState.unmatchedManualPayments.length>0&&<div className="hint-box accounting-warning">{loanState.unmatchedManualPayments.length} finance-labeled historical transaction(s) dated before the first scheduled installment ({loanState.firstScheduledPaymentDate}) are not included in the amortization. Review their category and date; no transaction was changed.<ul>{loanState.unmatchedManualPayments.map((entry:Expense)=><li key={entry.identification}>{entry.date} · {entry.description||entry.category} · {money(Math.abs(num(entry.amount)))}</li>)}</ul></div>}
+                {loanState.remainingSchedule.length>0&&<details className="loan-schedule-details"><summary>View remaining amortization schedule ({loanState.remainingPaymentCount} payment periods)</summary><div className="table-panel"><table><thead><tr><th>Payment date</th><th>Type</th><th>Payment</th><th>Principal</th><th>Interest</th><th>Ending balance</th></tr></thead><tbody>{loanState.remainingSchedule.map((row:LoanScheduleRow)=><tr key={row.paymentDate}><td>{row.paymentDate}</td><td>{row.kind==='balloon'?'Contractual final / balloon':row.kind==='final'?'Final payoff':row.kind==='missed'?'Missed payment':row.kind==='recorded'?'Manually recorded':'Projected'}</td><td>{money(row.payment)}</td><td>{money(row.principal)}</td><td>{money(row.interest)}</td><td>{money(row.endingBalance)}</td></tr>)}</tbody></table></div></details>}
               </div>
               {publicEstimate && (
                 <div className="hint-box">

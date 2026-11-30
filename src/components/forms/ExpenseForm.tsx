@@ -42,6 +42,7 @@ export function ExpenseForm({
   const [accountingConfirmed, setAccountingConfirmed] = useState(initial.accounting_review_status === "confirmed");
   const isInsuranceReimbursement =
     d.category === "Reimbursement — insurance received";
+  const isMissedFinancePayment = d.category.toLowerCase().includes("finance payment") && d.category.toLowerCase().includes("missed");
   const set = (k: string, v: any) => setD((p: any) => ({ ...p, [k]: v }));
   return (
     <form
@@ -89,7 +90,7 @@ export function ExpenseForm({
         <input
           required
           type="number"
-          min="0"
+          min={isMissedFinancePayment ? "0" : "0.01"}
           step="0.01"
           value={d.amount}
           onChange={(e) => set("amount", e.target.value)}
@@ -112,6 +113,7 @@ export function ExpenseForm({
           ))}
         </select>
       </Field>
+      {isMissedFinancePayment&&<div className="field wide"><div className="hint-box">Record $0 for a missed installment. The forecast capitalizes that month's unpaid interest into the balance. Lender policies can differ, so verify against the next lender-confirmed balance.</div></div>}
       <Field label="Accounting treatment">
         <select
           value={d.treatment}

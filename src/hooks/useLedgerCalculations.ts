@@ -13,6 +13,7 @@ import {
   isManualInterestEntry as isFinanceInterest,
   isManualPrincipalEntry as isFinancePrincipal,
   loanBreakdownThroughMonth as calculateLoanThroughMonth,
+  loanContractualSummary,
   loanMonthlyPayment,
   netInsuranceCost,
   rentalDaysWithinMonth,
@@ -313,16 +314,15 @@ export function useLedgerCalculations({
   };
   const loanConfigured = isLoanConfigured;
   const loanScheduleSummary = (c: Car) => {
-    const principal = Math.max(0, num(c.loan_original_amount));
-    const term = Math.max(0, Math.floor(num(c.loan_term_months)));
-    if (!principal || !term)
-      return { monthlyPayment: 0, totalRepayment: 0, totalInterest: 0 };
-    const monthlyPayment = loanMonthlyPayment(c);
-    const totalRepayment = monthlyPayment * term;
+    const contractual = loanContractualSummary(c);
     return {
-      monthlyPayment,
-      totalRepayment,
-      totalInterest: Math.max(0, totalRepayment - principal),
+      monthlyPayment: loanMonthlyPayment(c),
+      totalRepayment: contractual.totalPayments,
+      totalInterest: contractual.calculatedInterest,
+      statedInterest: contractual.scheduledInterest,
+      finalPaymentAmount: contractual.finalPaymentAmount,
+      payoffDate: contractual.payoffDate,
+      regularPaymentCount: contractual.regularPaymentCount,
     };
   };
   const loanStateThroughMonth = (c: Car, endMonth: string) =>
