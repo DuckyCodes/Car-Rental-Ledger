@@ -55,7 +55,7 @@ export function OverviewMetrics({ context }: { context: PageContext }) {
     money,
     num,
     today,
-    rentalRevenue,
+    rentalRevenueForSelectedPeriod,
     rentalDistance,
     rentalDepreciation,
     expensesFor,
@@ -79,6 +79,7 @@ export function OverviewMetrics({ context }: { context: PageContext }) {
     monthExpenses,
     cashExpenses,
     cashExpenseBreakdown,
+    completedInsuranceReimbursementsReceived,
     averageRentalRevenue,
     averageKilometres,
     averageDailyKilometres,
@@ -123,10 +124,11 @@ export function OverviewMetrics({ context }: { context: PageContext }) {
   const completedOperatingProfit = completedRevenue - monthExpenses;
   const completedDepreciation = completedRentals.reduce((sum, rental) => sum + rentalDepreciation(rental), 0);
   const completedNetIncome = completedOperatingProfit - completedDepreciation;
-  const completedCashFlow = completedRevenue - cashExpenses;
+  const completedCashFlow =
+    completedRevenue + completedInsuranceReimbursementsReceived - cashExpenses;
   const completedCashFlowMargin = completedRevenue > 0 ? (completedCashFlow / completedRevenue) * 100 : 0;
   const principalPaid = totalLoanPrincipalPaid;
-  const cashFlowDetails = cashFlowMetricDetails({ revenue, cashExpenses, cashFlow, principal });
+  const cashFlowDetails = cashFlowMetricDetails({ revenue, cashExpenses, cashFlow, principal, insuranceReimbursements: cashExpenseBreakdown.insuranceReimbursements });
   const { periodStart, periodEnd, completedRentalDays, periodDays } = getOverviewPeriod(month, monthRentals);
   const bookedDaysPercentage = performanceCars.length
     ? (rentalDays / (periodDays * performanceCars.length)) * 100
@@ -152,7 +154,7 @@ export function OverviewMetrics({ context }: { context: PageContext }) {
               items: [
                 ...monthRentals.map((r) => ({
                   label: `Booking #${r.identification}${r.renter ? ` — ${r.renter}` : ""}`,
-                  value: money(rentalRevenue(r)),
+                  value: money(rentalRevenueForSelectedPeriod(r)),
                 })),
                 { label: "Booked revenue", value: money(revenue) },
               ],
@@ -174,7 +176,7 @@ export function OverviewMetrics({ context }: { context: PageContext }) {
               items: [
                 ...completedRentals.map((r) => ({
                   label: `Booking #${r.identification}${r.renter ? ` — ${r.renter}` : ""}`,
-                  value: money(rentalRevenue(r)),
+                  value: money(rentalRevenueForSelectedPeriod(r)),
                 })),
                 { label: "Completed income", value: money(completedRevenue) },
                 { label: "Completed rental days", value: `${completedRentalDays}` },
@@ -222,6 +224,10 @@ export function OverviewMetrics({ context }: { context: PageContext }) {
                 {
                   label: "Insurance",
                   value: money(cashExpenseBreakdown.insurance),
+                },
+                {
+                  label: "Insurance reimbursements received",
+                  value: money(cashExpenseBreakdown.insuranceReimbursements),
                 },
                 {
                   label: "Finance payments",
@@ -501,14 +507,14 @@ export function OverviewMetrics({ context }: { context: PageContext }) {
         <Metric
           label="Completed cash flow after loan payments"
           value={money(completedCashFlow)}
-          hint={`${completedCashFlowMargin.toFixed(1)}% of completed rental income; includes principal`}
+          hint={`${completedCashFlowMargin.toFixed(1)}% of completed rental income; includes received insurance reimbursements and principal`}
           icon={<Activity />}
           tone={completedCashFlow >= 0 ? "purple" : "red"}
         />
         <Metric
-          label="Cash flow after loan payments"
+          label="Booked cash-flow forecast after loan payments"
           value={money(cashFlow)}
-          hint={`${revenue > 0 ? ((cashFlow / revenue) * 100).toFixed(1) : "0.0"}% cash margin; includes ${money(principal)} loan principal`}
+          hint={`${revenue > 0 ? ((cashFlow / revenue) * 100).toFixed(1) : "0.0"}% forecast margin; includes ${money(principal)} loan principal`}
           icon={<Activity />}
           tone={cashFlow >= 0 ? "purple" : "red"}
           onInfo={() =>

@@ -164,7 +164,7 @@ export function ExpensesPage({ context }: { context: PageContext }) {
         <div>
           <span>Net cash outflow</span>
           <strong>
-            {money(visibleExpenses.reduce((s, e) => s + num(e.amount), 0))}
+            {money(visibleExpenses.reduce((s, e) => s + (e.category === "Reimbursement — insurance received" ? -1 : 1) * Math.abs(num(e.amount)), 0))}
           </strong>
         </div>
         <div>

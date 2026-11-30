@@ -218,6 +218,10 @@ export function CarsPage({ context }: { context: PageContext }) {
                     <strong>{costs ? money(costs.interestPaid) : "—"}</strong>
                   </div>
                   <div>
+                    <span>Insurance reimbursements received</span>
+                    <strong>{costs ? money(costs.insuranceReimbursements) : "—"}</strong>
+                  </div>
+                  <div>
                     <span>Scheduled monthly payment</span>
                     <strong>{money(loanSchedule.monthlyPayment)}</strong>
                   </div>

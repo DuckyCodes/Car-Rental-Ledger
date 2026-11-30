@@ -196,12 +196,13 @@ export function CarForm({
       </Field>
       <div className="field wide">
         <div className="hint-box">
-          When all four loan fields are entered, monthly principal and interest
-          are calculated automatically. Existing manual finance entries are
-          replaced in reports for that vehicle to prevent double counting. The
-          current loan balance is calculated from the schedule and recorded
-          principal payments. If your lender gives a total interest figure,
-          enter it here and it will override the generic APR estimate.
+          When the loan amount, term, and start date are entered, principal and
+          interest are calculated monthly. A lender total-interest figure
+          overrides the APR estimate when no monthly payment is supplied. If you
+          enter both a monthly payment and a total-interest figure, the monthly
+          payment and APR determine the split. Recorded full payments replace
+          that month’s scheduled payment; extra principal is added and lowers
+          future interest.
         </div>
       </div>
       <Field label="Depreciation method">
