@@ -335,14 +335,14 @@ export function useLedgerCalculations({
   const loanBalance = (c: Car) => {
     const original = num(c.loan_original_amount);
     if (original <= 0) return 0;
-    // If loan dates/term are missing, do not treat the loan as paid off.
-    // Keep the full original principal visible until the schedule is configured.
-    if (!loanConfigured(c)) return original;
     return loanStateThroughMonth(c, monthKey(today())).balance;
   };
   const totalLoanBalance = performanceCars.reduce((sum, car) => sum + loanBalance(car), 0);
   const totalOriginalLoan = performanceCars.reduce((sum, car) => sum + Math.max(0, num(car.loan_original_amount)), 0);
-  const totalLoanPrincipalPaid = Math.max(0, totalOriginalLoan - totalLoanBalance);
+  const totalLoanPrincipalPaid = performanceCars.reduce(
+    (sum, car) => sum + loanStateThroughMonth(car, monthKey(today())).total.principal,
+    0,
+  );
   const loanRemainingPayments = (c: Car) =>
     loanStateThroughMonth(c, monthKey(today())).remainingPayments;
   const totalLoanRemainingPayments = performanceCars.reduce((sum, car) => sum + loanRemainingPayments(car), 0);
@@ -416,10 +416,7 @@ export function useLedgerCalculations({
       originalLoan > 0
         ? Math.max(0, num(c.purchase_price) - originalLoan)
         : Math.max(0, num(c.purchase_price));
-    const loanBalance =
-      originalLoan > 0
-        ? Math.max(0, originalLoan - principalPaid)
-        : 0;
+    const loanBalance = originalLoan > 0 ? loanStateThroughMonth(c, monthKey(today())).balance : 0;
     const otherExpenses = expenses
       .filter(
         (expense) =>
@@ -894,10 +891,7 @@ export function useLedgerCalculations({
       cashExpenses,
       insuranceReimbursements,
       principal,
-      principalPaid: Math.max(
-        0,
-        Math.max(0, num(car.loan_original_amount)) - currentLoanBalance,
-      ),
+      principalPaid: loanStateThroughMonth(car, monthKey(today())).total.principal,
       loanBalance: currentLoanBalance,
       remainingLoanPayments: loanRemainingPayments(car),
       cashFlow: revenue + insuranceReimbursements - cashExpenses,
@@ -1063,6 +1057,7 @@ export function useLedgerCalculations({
     loanScheduleSummary,
     loanBreakdownForMonth,
     loanBreakdownThroughMonth,
+    loanStateThroughMonth,
     totalLoanBalance,
     totalOriginalLoan,
     totalLoanPrincipalPaid,

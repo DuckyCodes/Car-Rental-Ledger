@@ -22,6 +22,7 @@ export type Car = {
   loan_term_months: number;
   loan_start_date: string | null;
   loan_current_balance: number;
+  loan_balance_effective_date: string | null;
   loan_monthly_payment: number;
   loan_total_interest: number;
   notes: string;
@@ -197,6 +198,7 @@ export const blankCar = {
   loan_term_months: 0,
   loan_start_date: "",
   loan_current_balance: 0,
+  loan_balance_effective_date: "",
   loan_monthly_payment: 0,
   loan_total_interest: 0,
   notes: "",

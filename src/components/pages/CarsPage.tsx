@@ -103,6 +103,7 @@ export function CarsPage({ context }: { context: PageContext }) {
     rentalDays,
     loanBreakdownForMonth,
     loanBreakdownThroughMonth,
+    loanStateThroughMonth,
     expenseAppliesToMonth,
     expenseAmountForPeriod,
     isManualFinanceEntry,
@@ -145,6 +146,7 @@ export function CarsPage({ context }: { context: PageContext }) {
                 const marketValue = publicEstimate?.marketValue ?? 0;
                 const costs = publicEstimate ? vehicleCostSummary(c, marketValue) : null;
                 const loanSchedule = loanScheduleSummary(c);
+                const loanState = loanStateThroughMonth(c, today().slice(0, 7));
                 const latestValuation = valuations
                   .filter((valuation) => valuation.vehicle_identification === c.identification)
                   .sort((a, b) => b.date.localeCompare(a.date))[0];
@@ -206,7 +208,11 @@ export function CarsPage({ context }: { context: PageContext }) {
                     </strong>
                   </div>
                   <div>
-                    <span>Calculated loan balance</span>
+                    <span>Last lender-confirmed balance{loanState.balanceEffectiveDate ? ` · ${loanState.balanceEffectiveDate}` : ""}</span>
+                    <strong>{loanState.confirmedBalance === null ? "Not entered" : money(loanState.confirmedBalance)}</strong>
+                  </div>
+                  <div>
+                    <span>Current application-estimated balance</span>
                     <strong>{costs ? money(costs.loanBalance) : "—"}</strong>
                   </div>
                   <div>
@@ -234,6 +240,14 @@ export function CarsPage({ context }: { context: PageContext }) {
                     <strong>{money(loanSchedule.totalInterest)}</strong>
                   </div>
                   <div>
+                    <span>Estimated remaining payments</span>
+                    <strong>{money(loanState.remainingPayments)}</strong>
+                  </div>
+                  <div>
+                    <span>Estimated payoff</span>
+                    <strong>{loanState.estimatedPayoffMonth || "Paid off / not configured"}</strong>
+                  </div>
+                  <div>
                     <span>Other vehicle expenses</span>
                     <strong>{costs ? money(costs.otherExpenses) : "—"}</strong>
                   </div>
@@ -245,7 +259,7 @@ export function CarsPage({ context }: { context: PageContext }) {
                 <p className="cost-summary-note">
                   Cash paid includes down payment, principal and interest. Net cost also
                   accounts for what the car is worth today after the remaining loan.
-                  {" Loan balance is calculated from the loan schedule and recorded principal payments."}
+                  {" Future amortization starts from the confirmed balance after its effective date; historical months retain the original schedule and any manually recorded actual principal or interest."}
                   {!publicEstimate && " Public market value is still being retrieved, so equity and net cost are temporarily hidden."}
                   {latestValuation ? ` Last valuation: ${latestValuation.date}.` : " Add a valuation to start a value history."}
                 </p>
