@@ -162,18 +162,18 @@ export function ExpensesPage({ context }: { context: PageContext }) {
           <strong>{visibleExpenses.length}</strong>
         </div>
         <div>
-          <span>Cash outflow</span>
+          <span>Net cash outflow</span>
           <strong>
             {money(visibleExpenses.reduce((s, e) => s + num(e.amount), 0))}
           </strong>
         </div>
         <div>
-          <span>Operating / accounting costs</span>
+          <span>Insurance money received</span>
           <strong>
             {money(
               visibleExpenses
-                .filter((e) => e.treatment !== "loan_principal")
-                .reduce((s, e) => s + num(e.amount), 0),
+                .filter((e) => e.category === "Reimbursement — insurance received")
+                .reduce((s, e) => s + Math.abs(num(e.amount)), 0),
             )}
           </strong>
         </div>
@@ -209,9 +209,11 @@ export function ExpensesPage({ context }: { context: PageContext }) {
                 </td>
                 <td>
                   <span
-                    className={`tag ${e.treatment === "loan_principal" ? "tag-orange" : "tag-blue"}`}
+                    className={`tag ${e.category === "Reimbursement — insurance received" ? "tag-green" : e.treatment === "loan_principal" ? "tag-orange" : "tag-blue"}`}
                   >
-                    {e.treatment === "loan_principal"
+                    {e.category === "Reimbursement — insurance received"
+                      ? "Insurance received"
+                      : e.treatment === "loan_principal"
                       ? "Loan principal"
                       : e.treatment === "capital"
                         ? "Capital asset"
@@ -232,7 +234,10 @@ export function ExpensesPage({ context }: { context: PageContext }) {
                     <span className="cell-sub">—</span>
                   )}
                 </td>
-                <td className="amount-cell">{money(num(e.amount))}</td>
+                <td className="amount-cell">
+                  {e.category === "Reimbursement — insurance received" ? "+" : ""}
+                  {money(Math.abs(num(e.amount)))}
+                </td>
                 <td>
                   <div className="row-actions">
                     <button

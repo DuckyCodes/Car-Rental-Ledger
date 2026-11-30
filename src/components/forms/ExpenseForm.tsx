@@ -29,11 +29,14 @@ export function ExpenseForm({
   const [d, setD] = useState({
     ...blankExpense,
     ...initial,
+    amount: Math.abs(num(initial.amount)),
     vehicle_identification: initial.vehicle_identification ?? "",
     rental_identification: initial.rental_identification ?? "",
   });
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
+  const isInsuranceReimbursement =
+    d.category === "Reimbursement — insurance received";
   const set = (k: string, v: any) => setD((p: any) => ({ ...p, [k]: v }));
   return (
     <form
@@ -50,8 +53,8 @@ export function ExpenseForm({
             d.rental_identification === ""
               ? null
               : num(d.rental_identification),
-          amount: num(d.amount),
-          recurring_monthly: d.recurring_monthly ? 1 : 0,
+          amount: isInsuranceReimbursement ? -Math.abs(num(d.amount)) : Math.abs(num(d.amount)),
+          recurring_monthly: isInsuranceReimbursement ? 0 : d.recurring_monthly ? 1 : 0,
         });
       }}
     >
@@ -76,7 +79,11 @@ export function ExpenseForm({
       <Field label="Category">
         <select
           value={d.category}
-          onChange={(e) => set("category", e.target.value)}
+          onChange={(e) => {
+            set("category", e.target.value);
+            if (e.target.value.toLowerCase().includes("finance payment") && e.target.value.toLowerCase().includes("principal"))
+              set("treatment", "loan_principal");
+          }}
         >
           {categories.map((c) => (
             <option key={c}>{c}</option>
@@ -97,6 +104,7 @@ export function ExpenseForm({
         <input
           type="checkbox"
           checked={Boolean(d.recurring_monthly)}
+          disabled={isInsuranceReimbursement}
           onChange={(e) => set("recurring_monthly", e.target.checked ? 1 : 0)}
         />
       </Field>

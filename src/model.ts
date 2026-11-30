@@ -249,7 +249,9 @@ export const blankExpense = {
 };
 export const categories = [
   "Insurance — fixed",
+  "Reimbursement — insurance received",
   "Finance payment — principal",
+  "Extra finance payment — principal",
   "Finance payment — interest",
   "Registration & licensing — fixed",
   "Parking / storage — fixed",

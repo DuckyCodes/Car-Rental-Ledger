@@ -426,6 +426,8 @@ export function useLedgerCalculations({
           expense.treatment === "loan_principal"),
     );
   };
+  const isAdditionalFinanceEntry = (expense: Expense) =>
+    expense.category.toLowerCase().includes("extra finance");
   const isManualPrincipalEntry = (expense: Expense) =>
     isManualFinanceRecord(expense) &&
     (expense.category.toLowerCase().includes("principal") ||
@@ -437,6 +439,7 @@ export function useLedgerCalculations({
     expenses.some(
       (expense) =>
         isManualFinanceRecord(expense) &&
+        !isAdditionalFinanceEntry(expense) &&
         expense.vehicle_identification === c.identification &&
           financeExpenseAppliesToMonth(expense, monthKeyValue),
     );
