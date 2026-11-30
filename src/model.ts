@@ -277,6 +277,7 @@ export const categories = [
   "Finance payment — principal",
   "Extra finance payment — principal",
   "Finance payment — interest",
+  "Finance payment — missed / deferment",
   "Registration & licensing — fixed",
   "Parking / storage — fixed",
   "Charging / fuel",

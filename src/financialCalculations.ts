@@ -5,14 +5,36 @@ export type LoanBreakdown = {
   payment: number;
   principal: number;
   interest: number;
+  interestPaid?: number;
+};
+export type LoanScheduleRow = {
+  month: string;
+  paymentDate: string;
+  payment: number;
+  principal: number;
+  interest: number;
+  interestPaid: number;
+  endingBalance: number;
+  kind: "projected" | "missed" | "balloon" | "final" | "recorded";
 };
 
 const toCents = (value: number) => Math.round((Number.isFinite(value) ? value : 0) * 100);
 const fromCents = (value: number) => value / 100;
 const monthAt = (month: string, offset: number) => {
   const [year, monthNumber] = month.split("-").map(Number);
-  const date = new Date(year, monthNumber - 1 + offset, 1, 12);
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
+  const date = new Date(Date.UTC(year, monthNumber - 1 + offset, 1));
+  return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, "0")}`;
+};
+const monthDistance = (first: string, last: string) => {
+  const [firstYear, firstMonth] = first.split("-").map(Number);
+  const [lastYear, lastMonth] = last.split("-").map(Number);
+  return (lastYear - firstYear) * 12 + lastMonth - firstMonth;
+};
+const paymentDateForMonth = (startDate: string, month: string) => {
+  const dueDay = Number(startDate.slice(8, 10)) || 1;
+  const [year, monthNumber] = month.split("-").map(Number);
+  const lastDay = new Date(Date.UTC(year, monthNumber, 0)).getUTCDate();
+  return `${month}-${String(Math.min(dueDay, lastDay)).padStart(2, "0")}`;
 };
 export const isInsuranceReimbursement = (expense: Expense) =>
   String(expense.category || "").toLowerCase().includes("reimbursement") &&
@@ -44,6 +66,10 @@ export const isManualInterestEntry = (expense: Expense) =>
   isManualFinanceEntry(expense) &&
   String(expense.category || "").toLowerCase().includes("interest");
 
+export const isManualMissedPaymentEntry = (expense: Expense) =>
+  isManualFinanceEntry(expense) &&
+  String(expense.category || "").toLowerCase().includes("missed");
+
 export const isManualFullPaymentEntry = (expense: Expense) =>
   isManualFinanceEntry(expense) &&
   (() => {
@@ -52,6 +78,7 @@ export const isManualFullPaymentEntry = (expense: Expense) =>
       category.includes("full payment") ||
       (!category.includes("principal") &&
         !category.includes("interest") &&
+        !category.includes("missed") &&
         !isExtraPrincipalEntry(expense))
     );
   })();
@@ -167,7 +194,7 @@ const loanRowsForMonth = (
   month: string,
   startingBalanceCents: number,
   isMaturityMonth: boolean,
-): { breakdown: LoanBreakdown; endingBalanceCents: number } => {
+): { breakdown: LoanBreakdown; endingBalanceCents: number; actualInterestCents: number; missedPayment: boolean; hasManualRecord: boolean } => {
   const monthlyRate = loanMonthlyRate(car);
   const balance = startingBalanceCents;
   const accruedInterest = Math.min(
@@ -190,16 +217,18 @@ const loanRowsForMonth = (
   );
   const interestRecords = records.filter(isManualInterestEntry);
   const extraRecords = records.filter(isExtraPrincipalEntry);
+  const manualSplit = principalRecords.length > 0 || interestRecords.length > 0;
+  const missedPayment = records.some(isManualMissedPaymentEntry) &&
+    fullPayments.length === 0 && !manualSplit;
 
   let interestCents = accruedInterest;
   let scheduledPrincipalCents = isMaturityMonth
     ? balance
     : Math.min(balance, Math.max(0, regularPayment - accruedInterest));
 
-  if (fullPayments.length > 0) {
+  if (fullPayments.length > 0 && !manualSplit) {
     const paid = fullPayments.reduce((sum, expense) => sum + amountCents(expense), 0);
-    interestCents = Math.min(paid, accruedInterest);
-    scheduledPrincipalCents = Math.min(balance, Math.max(0, paid - interestCents));
+    scheduledPrincipalCents = Math.min(balance, Math.max(0, paid - Math.min(paid, accruedInterest)));
   } else {
     if (principalRecords.length > 0) {
       scheduledPrincipalCents = Math.min(
@@ -212,7 +241,20 @@ const loanRowsForMonth = (
         (sum, expense) => sum + amountCents(expense),
         0,
       );
+      if (principalRecords.length === 0) scheduledPrincipalCents = 0;
+    } else if (principalRecords.length > 0) {
+      scheduledPrincipalCents = Math.min(
+        balance,
+        principalRecords.reduce((sum, expense) => sum + amountCents(expense), 0),
+      );
+    } else if (missedPayment) {
+      scheduledPrincipalCents = 0;
     }
+  }
+
+  if (missedPayment) {
+    interestCents = accruedInterest;
+    scheduledPrincipalCents = 0;
   }
 
   const extraPrincipalCents = Math.min(
@@ -220,13 +262,25 @@ const loanRowsForMonth = (
     extraRecords.reduce((sum, expense) => sum + amountCents(expense), 0),
   );
   const principalCents = scheduledPrincipalCents + extraPrincipalCents;
+  const interestPaidCents = missedPayment
+    ? 0
+    : fullPayments.length > 0 && !manualSplit
+      ? Math.min(fullPayments.reduce((sum, expense) => sum + amountCents(expense), 0), accruedInterest)
+      : interestRecords.length > 0
+        ? interestRecords.reduce((sum, expense) => sum + amountCents(expense), 0)
+        : principalRecords.length > 0 ? 0 : interestCents;
+  const actualInterestCents = interestRecords.reduce((sum, expense) => sum + amountCents(expense), 0);
   return {
     breakdown: {
-      payment: fromCents(principalCents + interestCents),
+      payment: fromCents(principalCents + interestPaidCents),
       principal: fromCents(principalCents),
       interest: fromCents(interestCents),
+      ...(missedPayment ? { interestPaid: 0 } : {}),
     },
-    endingBalanceCents: Math.max(0, balance - principalCents),
+    endingBalanceCents: Math.max(0, balance + interestCents - interestPaidCents - principalCents),
+    actualInterestCents,
+    missedPayment,
+    hasManualRecord: records.length > 0,
   };
 };
 
@@ -246,19 +300,38 @@ export const loanBreakdownThroughMonth = (
       total: { payment: 0, principal: 0, interest: 0 },
       balance,
       remainingPayments: balance,
+      remainingSchedule: [] as LoanScheduleRow[],
+      remainingPaymentCount: 0,
+      remainingRegularPaymentCount: 0,
+      finalPaymentAmount: 0,
       confirmedBalance: car.loan_balance_effective_date
         ? num(car.loan_current_balance)
         : null,
       balanceEffectiveDate: car.loan_balance_effective_date || null,
       estimatedPayoffMonth: null as string | null,
+      estimatedPayoffDate: null as string | null,
+      firstScheduledPaymentDate: null as string | null,
+      historicalActualInterest: 0,
+      historicalScheduledInterest: 0,
+      projectedFutureInterest: 0,
+      originalScheduledInterest: Math.max(0, num(car.loan_total_interest)),
+      interestReconciliationVariance: Math.max(0, num(car.loan_total_interest)),
+      unmatchedManualPayments: [] as Expense[],
     };
   }
 
   const firstPaymentMonth = monthAt(monthKey(car.loan_start_date || ""), 1);
+  const firstPaymentDate = paymentDateForMonth(String(car.loan_start_date),firstPaymentMonth);
+  const unmatchedManualPayments=expenses.filter((expense)=>
+    expense.vehicle_identification===car.identification&&
+    expense.date>=String(car.loan_start_date)&&expense.date<`${firstPaymentMonth}-01`&&
+    isManualFinanceEntry(expense),
+  );
   const originalCents = Math.max(0, toCents(num(car.loan_original_amount)));
   const term = Math.max(1, Math.floor(num(car.loan_term_months)));
   let balanceCents = originalCents;
   const totalCents = { payment: 0, principal: 0, interest: 0 };
+  let historicalActualInterestCents = 0;
   const reconciliationDate = car.loan_balance_effective_date || "";
   const reconciliationMonth = monthKey(reconciliationDate);
   const hasReconciliation = Boolean(reconciliationDate) && num(car.loan_current_balance) >= 0;
@@ -283,35 +356,48 @@ export const loanBreakdownThroughMonth = (
     totalCents.payment += toCents(row.breakdown.payment);
     totalCents.principal += toCents(row.breakdown.principal);
     totalCents.interest += toCents(row.breakdown.interest);
+    historicalActualInterestCents += row.actualInterestCents;
   }
 
   const reportedBalanceCents = hasReconciliation && endMonth === reconciliationMonth
     ? Math.max(0, toCents(num(car.loan_current_balance)))
     : balanceCents;
-  let remainingPaymentsCents = 0;
   let projectedBalanceCents = reportedBalanceCents;
-  const remainingContractMonths = Math.max(0, term - byMonth.size);
-  let estimatedPayoffMonth: string | null = projectedBalanceCents > 0
-    ? monthAt(endMonth, 1)
-    : null;
+  const maturityMonth = monthAt(firstPaymentMonth, term - 1);
+  const remainingSchedule: LoanScheduleRow[] = [];
+  const firstRemainingMonth = monthAt(endMonth, 1);
   for (let index = 0; index < 1200 && projectedBalanceCents > 0; index += 1) {
-    const scheduledPayment = Math.min(
-      toCents(loanMonthlyPayment(car)),
-      projectedBalanceCents + Math.round(projectedBalanceCents * loanMonthlyRate(car)),
-    );
-    const interest = Math.min(
-      projectedBalanceCents,
-      Math.max(0, Math.round(projectedBalanceCents * loanMonthlyRate(car))),
-    );
-    const principal =
-      remainingContractMonths > 0 && index === remainingContractMonths - 1
-        ? projectedBalanceCents
-        : Math.min(projectedBalanceCents, Math.max(0, scheduledPayment - interest));
-    if (principal === 0 && scheduledPayment <= interest) break;
-    remainingPaymentsCents += interest + principal;
-    projectedBalanceCents -= principal;
-    if (projectedBalanceCents <= 0) estimatedPayoffMonth = monthAt(endMonth, index + 1);
+    const month = monthAt(firstRemainingMonth, index);
+    const isContractualFinalMonth = month === maturityMonth;
+    const row = loanRowsForMonth(car, expenses, month, projectedBalanceCents, isContractualFinalMonth);
+    if (row.breakdown.principal === 0 && row.breakdown.payment === 0 && !row.missedPayment) break;
+    projectedBalanceCents = row.endingBalanceCents;
+    const kind: LoanScheduleRow["kind"] = row.missedPayment
+      ? "missed"
+      : projectedBalanceCents === 0
+        ? isContractualFinalMonth ? "balloon" : "final"
+        : row.hasManualRecord ? "recorded" : "projected";
+    remainingSchedule.push({
+      month,
+      paymentDate: paymentDateForMonth(String(car.loan_start_date), month),
+      payment: row.breakdown.payment,
+      principal: row.breakdown.principal,
+      interest: row.breakdown.interest,
+      interestPaid: row.breakdown.interestPaid ?? row.breakdown.interest,
+      endingBalance: fromCents(projectedBalanceCents),
+      kind,
+    });
   }
+  const remainingPaymentsCents = remainingSchedule.reduce((sum, row) => sum + toCents(row.payment), 0);
+  const projectedFutureInterestCents = remainingSchedule.reduce((sum, row) => sum + toCents(row.interest), 0);
+  const estimatedPayoffMonth = remainingSchedule.at(-1)?.month || null;
+  const estimatedPayoffDate = remainingSchedule.at(-1)?.paymentDate || null;
+  const regularPaymentCents = toCents(loanMonthlyPayment(car));
+  const finalPaymentCents = remainingSchedule.length ? toCents(remainingSchedule.at(-1)!.payment) : 0;
+  const originalScheduledInterestCents = num(car.loan_total_interest) > 0
+    ? toCents(num(car.loan_total_interest))
+    : totalCents.interest + projectedFutureInterestCents;
+  const interestReconciliationVarianceCents = originalScheduledInterestCents - historicalActualInterestCents - projectedFutureInterestCents;
 
   return {
     byMonth,
@@ -322,9 +408,48 @@ export const loanBreakdownThroughMonth = (
     },
     balance: fromCents(reportedBalanceCents),
     remainingPayments: fromCents(remainingPaymentsCents),
+    remainingSchedule,
+    remainingPaymentCount: remainingSchedule.filter((row)=>row.kind!=="missed").length,
+    remainingRegularPaymentCount: remainingSchedule.slice(0,-1).filter((row)=>row.kind!=="missed").length,
+    regularPaymentAmount: fromCents(regularPaymentCents),
+    finalPaymentAmount: fromCents(finalPaymentCents),
     confirmedBalance: hasReconciliation ? num(car.loan_current_balance) : null,
     balanceEffectiveDate: hasReconciliation ? reconciliationDate : null,
     estimatedPayoffMonth,
+    estimatedPayoffDate,
+    firstScheduledPaymentDate:firstPaymentDate,
+    historicalActualInterest: fromCents(historicalActualInterestCents),
+    historicalScheduledInterest: fromCents(totalCents.interest),
+    projectedFutureInterest: fromCents(projectedFutureInterestCents),
+    originalScheduledInterest: fromCents(originalScheduledInterestCents),
+    interestReconciliationVariance: fromCents(interestReconciliationVarianceCents),
+    unmatchedManualPayments,
+  };
+};
+
+export const loanContractualSummary = (car: Car) => {
+  if (!isLoanConfigured(car)) return { regularPaymentCount: 0, finalPaymentAmount: 0, totalPayments: 0, calculatedInterest: 0, scheduledInterest: Math.max(0,num(car.loan_total_interest)), payoffDate: null as string | null };
+  const firstPaymentMonth=monthAt(monthKey(String(car.loan_start_date)),1);
+  const term=Math.max(1,Math.floor(num(car.loan_term_months)));
+  const maturityMonth=monthAt(firstPaymentMonth,term-1);
+  let balanceCents=Math.max(0,toCents(num(car.loan_original_amount)));
+  let totalPaymentCents=0,totalInterestCents=0;
+  let finalPaymentCents=0;
+  for(let index=0;index<term&&balanceCents>0;index++) {
+    const month=monthAt(firstPaymentMonth,index);
+    const row=loanRowsForMonth(car,[],month,balanceCents,month===maturityMonth);
+    balanceCents=row.endingBalanceCents;
+    finalPaymentCents=toCents(row.breakdown.payment);
+    totalPaymentCents+=finalPaymentCents;
+    totalInterestCents+=toCents(row.breakdown.interest);
+  }
+  return {
+    regularPaymentCount:Math.max(0,term-1),
+    finalPaymentAmount:fromCents(finalPaymentCents),
+    totalPayments:fromCents(totalPaymentCents),
+    calculatedInterest:fromCents(totalInterestCents),
+    scheduledInterest:num(car.loan_total_interest)>0?num(car.loan_total_interest):fromCents(totalInterestCents),
+    payoffDate:paymentDateForMonth(String(car.loan_start_date),maturityMonth),
   };
 };
 

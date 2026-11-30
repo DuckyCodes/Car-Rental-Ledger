@@ -583,6 +583,7 @@ export function postExpenseAccrual(db: Database.Database, expense: any, postingD
   if (!amountCents) return null;
   const category = String(expense.category || "").toLowerCase();
   const treatment = String(expense.treatment || "operating");
+  if (category.includes("finance payment") && category.includes("missed")) return null;
   const vehicleId = expense.vehicle_identification ? Number(expense.vehicle_identification) : null;
   const expenseId = Number(expense.identification);
   let lines: StoredJournalLine[];

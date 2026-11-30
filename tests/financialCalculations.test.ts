@@ -7,6 +7,7 @@ import {
   insuranceReimbursementsForPeriod,
   isInsuranceReimbursement,
   loanBreakdownThroughMonth,
+  loanContractualSummary,
   loanMonthlyPayment,
   netInsuranceCost,
   rentalDaysWithinMonth,
@@ -231,6 +232,26 @@ test("manual full payment replaces only that month's scheduled payment", () => {
   assert.ok(state.byMonth.get("2025-03")!.payment > 0);
 });
 
+test("remaining schedule uses an entered full payment instead of also adding the scheduled payment",()=>{
+  const car=loanCar();
+  const payment=entry(1,1,"2025-02-25","Finance payment — full payment",800);
+  const state=loanBreakdownThroughMonth(car,[payment],"2025-01");
+  assert.deepEqual(state.remainingSchedule[0],{
+    month:"2025-02",paymentDate:"2025-02-15",payment:800,principal:600,interest:200,interestPaid:200,endingBalance:39400,kind:"recorded",
+  });
+  assert.equal(state.remainingSchedule[1].payment,773.31);
+});
+
+test("extra principal entered after lender reconciliation changes the remaining schedule only once",()=>{
+  const car=loanCar(1,{loan_current_balance:32000,loan_balance_effective_date:"2025-04-30"});
+  const extra=entry(1,1,"2025-05-15","Extra finance payment — principal",2000,"loan_principal");
+  const state=loanBreakdownThroughMonth(car,[extra],"2025-04");
+  assert.equal(state.remainingSchedule[0].payment,2773.31);
+  assert.equal(state.remainingSchedule[0].principal,2613.31);
+  assert.equal(state.remainingSchedule[0].endingBalance,29386.69);
+  assert.equal(state.remainingSchedule[1].interest,146.93);
+});
+
 test("recurring manual scheduled payments apply monthly and do not duplicate the schedule", () => {
   const car = loanCar();
   const recurring = {
@@ -242,15 +263,72 @@ test("recurring manual scheduled payments apply monthly and do not duplicate the
   assert.equal(state.byMonth.get("2025-03")?.payment, 800);
 });
 
-test("interest-only record replaces scheduled interest but preserves scheduled principal", () => {
+test("interest-only record counts only actual paid interest and does not invent a principal payment", () => {
   const car = loanCar();
   const payment = entry(1, 1, "2025-02-25", "Finance payment — interest", 250);
   const state = loanBreakdownThroughMonth(car, [payment], "2025-02");
   assert.deepEqual(state.byMonth.get("2025-02"), {
-    payment: 823.31,
-    principal: 573.31,
+    payment: 250,
+    principal: 0,
     interest: 250,
   });
+  assert.equal(state.balance,40000);
+});
+
+test("principal-only actual payment applies only recorded principal and accrues unpaid interest",()=>{
+  const car=loanCar();
+  const principal=entry(1,1,"2025-02-15","Finance payment — principal",600,"loan_principal");
+  const state=loanBreakdownThroughMonth(car,[principal],"2025-02");
+  assert.deepEqual(state.byMonth.get("2025-02"),{payment:600,principal:600,interest:200});
+  assert.equal(state.balance,39600);
+});
+
+test("missed payment capitalizes unpaid interest and never counts a scheduled cash payment", () => {
+  const car=loanCar();
+  const missed=entry(1,1,"2025-02-10","Finance payment — missed / deferment",0);
+  const state=loanBreakdownThroughMonth(car,[missed],"2025-03");
+  assert.deepEqual(state.byMonth.get("2025-02"),{payment:0,principal:0,interest:200,interestPaid:0});
+  assert.equal(state.balance,39627.69); // March interest uses the balance including February's unpaid interest.
+  assert.equal(state.byMonth.get("2025-03")?.interest,201);
+});
+
+test("current vehicle figures expose 88 regular payments and the 1684.89 balloon on April 5 2034",()=>{
+  const car=loanCar(1,{
+    loan_original_amount:52726.42,
+    loan_annual_interest_rate:4.74,
+    loan_term_months:96,
+    loan_start_date:"2026-04-05",
+    loan_current_balance:50240,
+    loan_balance_effective_date:"2026-11-30",
+    loan_monthly_payment:661,
+    loan_total_interest:10729.58,
+  });
+  const preScheduleRecords=[
+    {...entry(1,1,"2026-04-05","Finance payment — principal",661,"loan_principal"),description:"monthly finance payment"},
+    {...entry(2,1,"2026-04-05","Finance payment — principal",78.05),description:"pd protect first loan"},
+  ];
+  const state=loanBreakdownThroughMonth(car,preScheduleRecords,"2026-11");
+  assert.equal(state.remainingPaymentCount,89);
+  assert.equal(state.remainingRegularPaymentCount,88);
+  assert.equal(state.regularPaymentAmount,661);
+  assert.equal(state.finalPaymentAmount,1684.89);
+  assert.equal(state.remainingPayments,59852.89);
+  assert.equal(state.projectedFutureInterest,9612.89);
+  assert.equal(state.historicalActualInterest,0);
+  assert.equal(state.interestReconciliationVariance,1116.69);
+  assert.deepEqual(state.unmatchedManualPayments.map((record)=>record.amount),[661,78.05]);
+  assert.equal(state.estimatedPayoffDate,"2034-04-05");
+  assert.equal(state.remainingSchedule[0].paymentDate,"2026-12-05");
+  assert.equal(state.remainingSchedule.at(-1)?.endingBalance,0);
+  assert.equal(state.remainingSchedule.reduce((sum,row)=>sum+Math.round(row.payment*100),0),5_985_289);
+  assert.equal(state.remainingSchedule.reduce((sum,row)=>sum+Math.round(row.principal*100),0),5_024_000);
+  assert.equal(state.remainingSchedule.reduce((sum,row)=>sum+Math.round(row.interest*100),0),961_289);
+  const contractual=loanContractualSummary(car);
+  assert.equal(contractual.scheduledInterest,10729.58);
+  assert.equal(contractual.calculatedInterest,10730.1);
+  assert.equal(Math.round((contractual.calculatedInterest-contractual.scheduledInterest)*100),52);
+  assert.equal(contractual.finalPaymentAmount,661.52);
+  assert.equal(contractual.totalPayments,63456.52);
 });
 
 test("insurance reimbursements offset cost but remain separate from rental revenue", () => {
