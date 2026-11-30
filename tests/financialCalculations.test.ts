@@ -1,0 +1,246 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import type { Car, Expense } from "../src/model";
+import {
+  allocateAmountByDays,
+  insuranceCostForPeriod,
+  insuranceReimbursementsForPeriod,
+  isInsuranceReimbursement,
+  loanBreakdownThroughMonth,
+  loanMonthlyPayment,
+  netInsuranceCost,
+  rentalDaysWithinMonth,
+  treatmentForExpenseCategory,
+} from "../src/financialCalculations";
+
+const loanCar = (identification = 1, overrides: Partial<Car> = {}): Car => ({
+  identification,
+  name: `Vehicle ${identification}`,
+  make_model: "Test",
+  trim: "",
+  province: "BC",
+  postal_code: "",
+  year: 2025,
+  purchase_date: "2025-01-01",
+  purchase_price: 40000,
+  current_value: 40000,
+  odometer_km: 0,
+  depreciation_per_km: 0,
+  depreciation_model: "mileage",
+  annual_decline_rate: 0.2,
+  residual_value: 0,
+  personal_insurance_monthly: 0,
+  commercial_insurance_daily: 0,
+  loan_original_amount: 40000,
+  loan_annual_interest_rate: 6,
+  loan_term_months: 60,
+  loan_start_date: "2025-01-15",
+  loan_current_balance: 40000,
+  loan_monthly_payment: 0,
+  loan_total_interest: 0,
+  notes: "",
+  ...overrides,
+});
+
+const entry = (
+  identification: number,
+  vehicleIdentification: number,
+  date: string,
+  category: string,
+  amount: number,
+  treatment = "operating",
+): Expense => ({
+  identification,
+  vehicle_identification: vehicleIdentification,
+  rental_identification: null,
+  date,
+  category,
+  description: category,
+  amount,
+  treatment,
+  recurring_monthly: 0,
+  receipt_path: "",
+  notes: "",
+});
+
+test("normal amortization uses cent rounding and reconciles principal", () => {
+  const car = loanCar();
+  const beforeFirstPayment = loanBreakdownThroughMonth(car, [], "2025-01");
+  assert.equal(beforeFirstPayment.byMonth.size, 0);
+  assert.equal(beforeFirstPayment.balance, 40000);
+  const result = loanBreakdownThroughMonth(car, [], "2025-02");
+  assert.equal(Math.round(loanMonthlyPayment(car) * 100) / 100, 773.31);
+  assert.deepEqual(result.byMonth.get("2025-02"), {
+    payment: 773.31,
+    principal: 573.31,
+    interest: 200,
+  });
+  assert.equal(result.balance, 39426.69);
+  assert.equal(result.total.principal + result.balance, 40000);
+});
+
+test("full 60-payment schedule reconciles paid principal, interest, and zero balance", () => {
+  const car = loanCar();
+  const state = loanBreakdownThroughMonth(car, [], "2030-01");
+  let expectedBalanceCents = 4_000_000;
+  let expectedInterestCents = 0;
+  const paymentCents = 77_331;
+  for (let month = 0; month < 60; month += 1) {
+    const interest = Math.round(expectedBalanceCents * 0.005);
+    const principal = month === 59
+      ? expectedBalanceCents
+      : Math.min(expectedBalanceCents, Math.max(0, paymentCents - interest));
+    expectedInterestCents += interest;
+    expectedBalanceCents -= principal;
+  }
+  assert.equal(state.balance, 0);
+  assert.equal(state.total.principal, 40000);
+  assert.equal(state.total.interest, expectedInterestCents / 100);
+  assert.equal(state.total.payment, 40000 + expectedInterestCents / 100);
+});
+
+test("lender total interest determines the rate when no monthly payment is entered", () => {
+  const car = loanCar(1, { loan_total_interest: 6000 });
+  assert.equal(Math.round(loanMonthlyPayment(car) * 100) / 100, 766.67);
+  const state = loanBreakdownThroughMonth(car, [], "2030-01");
+  assert.equal(state.balance, 0);
+  assert.equal(state.total.principal, 40000);
+  assert.ok(Math.abs(state.total.interest - 6000) <= 1);
+});
+
+test("rental revenue allocation across month boundaries does not duplicate the booking", () => {
+  const firstMonthDays = rentalDaysWithinMonth("2025-01-31", "2025-02-02", "2025-01");
+  const secondMonthDays = rentalDaysWithinMonth("2025-01-31", "2025-02-02", "2025-02");
+  assert.equal(firstMonthDays, 1);
+  assert.equal(secondMonthDays, 1);
+  const firstMonth = allocateAmountByDays(1000, firstMonthDays, 2);
+  const secondMonth = allocateAmountByDays(1000, secondMonthDays, 2);
+  assert.equal(firstMonth + secondMonth, 1000);
+  assert.equal(rentalDaysWithinMonth("2025-01-31", "2025-02-01", "2025-02"), 0);
+  assert.equal(rentalDaysWithinMonth("2025-02-12", "2025-02-12", "2025-02"), 1);
+  assert.equal(allocateAmountByDays(1000, 0, 31), 0);
+});
+
+test("extra principal is additive, reduces balance immediately, and lowers later interest", () => {
+  const car = loanCar();
+  const extra = entry(1, 1, "2025-02-15", "Extra finance payment — principal", 2000, "loan_principal");
+  const withExtra = loanBreakdownThroughMonth(car, [extra], "2025-03");
+  const scheduledOnly = loanBreakdownThroughMonth(car, [], "2025-03");
+  assert.equal(withExtra.byMonth.get("2025-02")?.payment, 2773.31);
+  assert.equal(withExtra.byMonth.get("2025-02")!.payment - scheduledOnly.byMonth.get("2025-02")!.payment, 2000);
+  assert.equal(withExtra.byMonth.get("2025-02")?.principal, 2573.31);
+  assert.equal(withExtra.balance, 36840.51);
+  assert.equal(withExtra.byMonth.get("2025-03")?.interest, 187.13);
+  assert.ok(withExtra.byMonth.get("2025-03")!.interest < scheduledOnly.byMonth.get("2025-03")!.interest);
+  assert.equal(withExtra.total.principal + withExtra.balance, 40000);
+});
+
+test("multiple extra principal payments reduce balance in their own months", () => {
+  const car = loanCar();
+  const extras = [
+    entry(1, 1, "2025-03-10", "Extra finance payment — principal", 1000, "loan_principal"),
+    entry(2, 1, "2025-05-20", "Extra finance payment — principal", 1500, "loan_principal"),
+  ];
+  const state = loanBreakdownThroughMonth(car, extras, "2025-05");
+  assert.ok(state.balance < loanBreakdownThroughMonth(car, [], "2025-05").balance - 2499);
+  assert.equal(state.total.principal + state.balance, 40000);
+  assert.ok(state.remainingPayments < loanBreakdownThroughMonth(car, [], "2025-05").remainingPayments);
+});
+
+test("manual full payment replaces only that month's scheduled payment", () => {
+  const car = loanCar();
+  const payment = entry(1, 1, "2025-02-25", "Finance payment — full payment", 800);
+  const state = loanBreakdownThroughMonth(car, [payment], "2025-03");
+  assert.deepEqual(state.byMonth.get("2025-02"), {
+    payment: 800,
+    principal: 600,
+    interest: 200,
+  });
+  assert.equal(state.byMonth.get("2025-03")?.interest, 197);
+  assert.ok(state.byMonth.get("2025-03")!.payment > 0);
+});
+
+test("recurring manual scheduled payments apply monthly and do not duplicate the schedule", () => {
+  const car = loanCar();
+  const recurring = {
+    ...entry(1, 1, "2025-02-01", "Finance payment — full payment", 800),
+    recurring_monthly: 1,
+  };
+  const state = loanBreakdownThroughMonth(car, [recurring], "2025-03");
+  assert.equal(state.byMonth.get("2025-02")?.payment, 800);
+  assert.equal(state.byMonth.get("2025-03")?.payment, 800);
+});
+
+test("interest-only record replaces scheduled interest but preserves scheduled principal", () => {
+  const car = loanCar();
+  const payment = entry(1, 1, "2025-02-25", "Finance payment — interest", 250);
+  const state = loanBreakdownThroughMonth(car, [payment], "2025-02");
+  assert.deepEqual(state.byMonth.get("2025-02"), {
+    payment: 823.31,
+    principal: 573.31,
+    interest: 250,
+  });
+});
+
+test("insurance reimbursements offset cost but remain separate from rental revenue", () => {
+  const partial = entry(1, 1, "2025-02-05", "Reimbursement — insurance received", -600);
+  const full = entry(2, 1, "2025-03-05", "Reimbursement — insurance received", 1000);
+  assert.equal(isInsuranceReimbursement(partial), true);
+  const amount = (expense: Expense) => Math.abs(expense.amount);
+  assert.equal(insuranceReimbursementsForPeriod([partial, full], "2025-02", amount, "2025-02"), 600);
+  assert.equal(insuranceReimbursementsForPeriod([partial, full], "2025-03", amount, "2025-03"), 1000);
+  assert.equal(netInsuranceCost(1000, 600), 400);
+  assert.equal(netInsuranceCost(1000, 1000), 0);
+  assert.equal(netInsuranceCost(1000, 1200), -200);
+});
+
+test("recorded insurance replaces configured automatic cost for that month", () => {
+  const car = loanCar();
+  const recorded = entry(1, 1, "2025-02-08", "Insurance — fixed", 1000);
+  const applies = (expense: Expense, month: string) => expense.date.slice(0, 7) === month;
+  const amount = (expense: Expense) => expense.amount;
+  assert.equal(insuranceCostForPeriod([recorded], car, "2025-02", 1000, applies, amount, "2025-02"), 1000);
+  assert.equal(insuranceCostForPeriod([], car, "2025-02", 1000, applies, amount, "2025-02"), 1000);
+  assert.equal(insuranceCostForPeriod([recorded], car, "2025-03", 1200, applies, amount, "2025-03"), 1200);
+});
+
+test("different vehicles retain independent schedules and combined totals add", () => {
+  const first = loanCar(1);
+  const second = loanCar(2, {
+    loan_original_amount: 25000,
+    loan_annual_interest_rate: 8,
+    loan_term_months: 48,
+    purchase_price: 25000,
+  });
+  const entries = [
+    entry(1, 1, "2025-02-10", "Extra finance payment — principal", 500, "loan_principal"),
+    entry(2, 2, "2025-02-12", "Finance payment — full payment", 700),
+  ];
+  const firstState = loanBreakdownThroughMonth(first, entries, "2025-02");
+  const secondState = loanBreakdownThroughMonth(second, entries, "2025-02");
+  assert.equal(firstState.byMonth.get("2025-02")?.payment, 1273.31);
+  assert.equal(secondState.byMonth.get("2025-02")?.payment, 700);
+  assert.equal(firstState.total.payment + secondState.total.payment, 1973.31);
+  assert.equal(firstState.total.principal + secondState.total.principal + firstState.balance + secondState.balance, 65000);
+  const insuranceOne = entry(3, 1, "2025-02-14", "Insurance — fixed", 1000);
+  const insuranceTwo = entry(4, 2, "2025-02-14", "Insurance — fixed", 700);
+  const applies = (expense: Expense, month: string) => expense.date.slice(0, 7) === month;
+  const amount = (expense: Expense) => expense.amount;
+  assert.equal(insuranceCostForPeriod([insuranceOne, insuranceTwo], first, "2025-02", 0, applies, amount, "2025-02"), 1000);
+  assert.equal(insuranceCostForPeriod([insuranceOne, insuranceTwo], second, "2025-02", 0, applies, amount, "2025-02"), 700);
+});
+
+test("changing expense categories resets reimbursement and principal treatments", () => {
+  assert.equal(
+    treatmentForExpenseCategory("Reimbursement — insurance received", "Maintenance & repairs", "operating"),
+    "insurance_reimbursement",
+  );
+  assert.equal(
+    treatmentForExpenseCategory("Maintenance & repairs", "Reimbursement — insurance received", "insurance_reimbursement"),
+    "operating",
+  );
+  assert.equal(
+    treatmentForExpenseCategory("Maintenance & repairs", "Finance payment — principal", "loan_principal"),
+    "operating",
+  );
+});

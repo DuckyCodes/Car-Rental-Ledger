@@ -13,7 +13,6 @@ type Props = {
   insuranceCostForMonth: (car: Car, month: string) => number;
   insuranceConfigured: (vehicleId: number | null | undefined) => boolean;
   isManualFinanceEntry: (expense: Expense) => boolean;
-  isManualInterestEntry: (expense: Expense) => boolean;
   automaticFinanceForMonth: (
     car: Car,
     month: string,
@@ -32,7 +31,6 @@ export function DailyRateTester({
   insuranceCostForMonth,
   insuranceConfigured,
   isManualFinanceEntry,
-  isManualInterestEntry,
   automaticFinanceForMonth,
 }: Props) {
   const [vehicleId, setVehicleId] = useState(cars[0]?.identification ?? 0);
@@ -41,15 +39,6 @@ export function DailyRateTester({
   const vehicleExpenses = expenses.filter(
     (expense) => expense.vehicle_identification === car?.identification,
   );
-  const recurringVehicleExpenses = vehicleExpenses.filter(
-    (expense) => expense.recurring_monthly && expense.date <= today(),
-  );
-  const manualMonthlyFinance = recurringVehicleExpenses
-    .filter(isManualFinanceEntry)
-    .reduce((total, expense) => total + num(expense.amount), 0);
-  const manualMonthlyInterest = recurringVehicleExpenses
-    .filter(isManualInterestEntry)
-    .reduce((total, expense) => total + num(expense.amount), 0);
   const automaticFinance = car
     ? automaticFinanceForMonth(car, currentMonth)
     : { payment: 0, principal: 0, interest: 0 };
@@ -60,6 +49,7 @@ export function DailyRateTester({
         (expense) =>
           expense.recurring_monthly &&
           expense.date <= today() &&
+          expense.treatment !== "capital" &&
           !isManualFinanceEntry(expense) &&
           !(
             expense.category.startsWith("Insurance") &&
@@ -67,8 +57,8 @@ export function DailyRateTester({
           ),
       )
       .reduce((total, expense) => total + num(expense.amount), 0);
-  const monthlyFinancePayment = automaticFinance.payment + manualMonthlyFinance;
-  const monthlyFinanceInterest = automaticFinance.interest + manualMonthlyInterest;
+  const monthlyFinancePayment = automaticFinance.payment;
+  const monthlyFinanceInterest = automaticFinance.interest;
   const relevantCompletedRentals = rentals.filter(
     (rental) =>
       rental.vehicle_identification === car?.identification &&

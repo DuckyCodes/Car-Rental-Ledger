@@ -66,9 +66,9 @@ export function ReportsPage({ context }: { context: PageContext }) {
     depreciationCar,
     depreciationChartData,
     setDepreciationCarIdentification,
-    rentalRevenue,
+    rentalRevenueForSelectedPeriod,
+    rentalDepreciationForSelectedPeriod,
     rentalDistance,
-    rentalDepreciation,
     rentalPlatformCosts,
     search,
     setSearch,
@@ -88,6 +88,7 @@ export function ReportsPage({ context }: { context: PageContext }) {
     monthExpenses,
     cashExpenses,
     cashExpenseBreakdown,
+    completedInsuranceReimbursementsReceived,
     averageRentalRevenue,
     averageKilometres,
     averageDailyKilometres,
@@ -111,11 +112,8 @@ export function ReportsPage({ context }: { context: PageContext }) {
     expenseAppliesToMonth,
     expenseAmountForPeriod,
     isManualFinanceEntry,
-    isManualPrincipalEntry,
-    isManualInterestEntry,
     insuranceCostForMonth,
     insuranceCostThroughToday,
-    insuranceConfigured,
     totalVehicleKilometres,
     depreciationDescription,
     performanceCars,
@@ -137,18 +135,19 @@ export function ReportsPage({ context }: { context: PageContext }) {
     (r) => rentalDistance(r) > 0,
   ).length;
   const revenueBookingCount = monthRentals.filter(
-    (r) => rentalRevenue(r) > 0,
+    (r) => rentalRevenueForSelectedPeriod(r) > 0,
   ).length;
   const operatingMargin = revenue > 0 ? (operatingProfit / revenue) * 100 : 0;
   const cashFlowMargin = revenue > 0 ? (cashFlow / revenue) * 100 : 0;
   const completedOperatingMargin = completedRevenue > 0 ? ((completedRevenue - monthExpenses) / completedRevenue) * 100 : 0;
   const completedOperatingProfit = completedRevenue - monthExpenses;
-  const completedDepreciation = monthRentals.filter((r) => r.end_date <= new Date().toISOString().slice(0, 10)).reduce((sum, rental) => sum + rentalDepreciation(rental), 0);
+  const completedDepreciation = monthRentals.filter((r) => r.end_date <= new Date().toISOString().slice(0, 10)).reduce((sum, rental) => sum + rentalDepreciationForSelectedPeriod(rental), 0);
   const completedNetIncome = completedOperatingProfit - completedDepreciation;
-  const completedCashFlow = completedRevenue - cashExpenses;
+  const completedCashFlow =
+    completedRevenue + completedInsuranceReimbursementsReceived - cashExpenses;
   const completedCashFlowMargin = completedRevenue > 0 ? (completedCashFlow / completedRevenue) * 100 : 0;
   const principalPaid = totalLoanPrincipalPaid;
-  const cashFlowDetails = cashFlowMetricDetails({ revenue, cashExpenses, cashFlow, principal });
+  const cashFlowDetails = cashFlowMetricDetails({ revenue, cashExpenses, cashFlow, principal, insuranceReimbursements: cashExpenseBreakdown.insuranceReimbursements });
   const periodStart = month === "all" ? monthRentals.map((r) => r.start_date).sort()[0] || new Date().toISOString().slice(0, 10) : `${month}-01`;
   const periodEnd = month === "all" ? new Date().toISOString().slice(0, 10) : new Date(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0).toISOString().slice(0, 10);
   const completedRentalDays = monthRentals
@@ -221,8 +220,8 @@ export function ReportsPage({ context }: { context: PageContext }) {
             showCalculation({
               title: "Rental revenue",
               definition:
-                "Total revenue from every booking overlapping the selected period. Turo gross income is used when recorded; Turo fee, tax, discount, and charging reimbursement fields are reference-only.",
-              formula: "Sum of rentalRevenue for selected bookings",
+                "Rental revenue is allocated across the booking days that fall in the selected month, so a booking spanning months is not counted in full in every month.",
+              formula: "Rental revenue × selected-month rental days ÷ total booking days",
               items: [
                 { label: "Bookings included", value: `${bookingCount}` },
                 { label: "Rental revenue", value: money(revenue) },
@@ -241,7 +240,7 @@ export function ReportsPage({ context }: { context: PageContext }) {
               title: "Completed rental income",
               definition:
                 "Revenue from selected bookings whose end date is today or earlier. This is the completed income used for cash-flow reporting.",
-              formula: "Sum of rentalRevenue where end date ≤ today",
+              formula: "Selected-period booking revenue for bookings where end date ≤ today",
               items: [
                 {
                   label: "Completed bookings",
@@ -288,6 +287,7 @@ export function ReportsPage({ context }: { context: PageContext }) {
               formula: "Insurance + finance payments + other cash expenses",
               items: [
                 { label: "Insurance", value: money(cashExpenseBreakdown.insurance) },
+                { label: "Insurance reimbursements received", value: money(cashExpenseBreakdown.insuranceReimbursements) },
                 { label: "Finance payments", value: money(cashExpenseBreakdown.finance) },
                 ...cashExpenseBreakdown.otherItems.map((item: { label: string; value: number }) => ({
                   label: item.label,
@@ -575,14 +575,14 @@ export function ReportsPage({ context }: { context: PageContext }) {
         <Metric
           label="Completed cash flow after loan payments"
           value={money(completedCashFlow)}
-          hint={`${completedCashFlowMargin.toFixed(1)}% of completed rental income; includes principal`}
+          hint={`${completedCashFlowMargin.toFixed(1)}% of completed rental income; includes received insurance reimbursements and principal`}
           icon={<Activity />}
           tone={completedCashFlow >= 0 ? "purple" : "red"}
         />
         <Metric
-          label="Cash flow after loan payments"
+          label="Booked cash-flow forecast after loan payments"
           value={money(cashFlow)}
-          hint={`${revenue > 0 ? ((cashFlow / revenue) * 100).toFixed(1) : "0.0"}% of booked rental income; includes principal`}
+          hint={`${revenue > 0 ? ((cashFlow / revenue) * 100).toFixed(1) : "0.0"}% of booked rental income; includes principal and recorded/estimated insurance reimbursements`}
           icon={<Activity />}
           tone={cashFlow >= 0 ? "purple" : "red"}
           onInfo={() =>
@@ -654,19 +654,17 @@ export function ReportsPage({ context }: { context: PageContext }) {
         expenses={expenses}
         month={month}
         calculationPeriod={calculationPeriod}
-        rentalRevenue={rentalRevenue}
-        rentalDistance={context.rentalDistance}
-        rentalDepreciation={rentalDepreciation}
+        rentalRevenueForPeriod={rentalRevenueForSelectedPeriod}
+        rentalDistanceForPeriod={context.rentalDistanceForSelectedPeriod}
+        rentalDaysForPeriod={context.rentalDaysForSelectedPeriod}
+        rentalDepreciationForPeriod={rentalDepreciationForSelectedPeriod}
         rentalPlatformCosts={rentalPlatformCosts}
         totalVehicleKilometres={totalVehicleKilometres}
         expenseAppliesToMonth={expenseAppliesToMonth}
         expenseAmountForPeriod={expenseAmountForPeriod}
         isManualFinanceEntry={isManualFinanceEntry}
-        isManualPrincipalEntry={isManualPrincipalEntry}
-        isManualInterestEntry={isManualInterestEntry}
         insuranceCostForMonth={insuranceCostForMonth}
         insuranceCostThroughToday={insuranceCostThroughToday}
-        insuranceConfigured={insuranceConfigured}
         automaticLoanBreakdownForMonth={automaticLoanBreakdownForMonth}
         automaticLoanBreakdownThroughToday={automaticLoanBreakdownThroughToday}
         showCalculation={showCalculation}

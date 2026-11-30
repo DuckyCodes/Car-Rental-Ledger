@@ -10,6 +10,7 @@ import {
   today,
 } from "../../model";
 import type { Car, Rental, Expense, Valuation } from "../../model";
+import { treatmentForExpenseCategory } from "../../financialCalculations";
 
 export function ExpenseForm({
   initial,
@@ -55,6 +56,11 @@ export function ExpenseForm({
               : num(d.rental_identification),
           amount: isInsuranceReimbursement ? -Math.abs(num(d.amount)) : Math.abs(num(d.amount)),
           recurring_monthly: isInsuranceReimbursement ? 0 : d.recurring_monthly ? 1 : 0,
+          treatment: treatmentForExpenseCategory(
+            d.category,
+            d.category,
+            d.treatment,
+          ),
         });
       }}
     >
@@ -80,9 +86,12 @@ export function ExpenseForm({
         <select
           value={d.category}
           onChange={(e) => {
-            set("category", e.target.value);
-            if (e.target.value.toLowerCase().includes("finance payment") && e.target.value.toLowerCase().includes("principal"))
-              set("treatment", "loan_principal");
+            const category = e.target.value;
+            set("category", category);
+            set(
+              "treatment",
+              treatmentForExpenseCategory(category, d.category, d.treatment),
+            );
           }}
         >
           {categories.map((c) => (
@@ -98,6 +107,9 @@ export function ExpenseForm({
           <option value="operating">Operating expense / interest</option>
           <option value="loan_principal">Loan principal (cash only)</option>
           <option value="capital">Capital asset / improvement</option>
+          {isInsuranceReimbursement && (
+            <option value="insurance_reimbursement">Insurance reimbursement</option>
+          )}
         </select>
       </Field>
       <Field label="Repeats every month">
@@ -111,7 +123,21 @@ export function ExpenseForm({
       <Field label="Vehicle">
         <select
           value={d.vehicle_identification}
-          onChange={(e) => set("vehicle_identification", e.target.value)}
+          required={
+            isInsuranceReimbursement ||
+            d.category.toLowerCase().includes("finance payment")
+          }
+          onChange={(e) => {
+            set("vehicle_identification", e.target.value);
+            const linkedRental = rentals.find(
+              (rental) => rental.identification === num(d.rental_identification),
+            );
+            if (
+              linkedRental &&
+              String(linkedRental.vehicle_identification) !== e.target.value
+            )
+              set("rental_identification", "");
+          }}
         >
           <option value="">Unassigned / general</option>
           {cars.map((c) => (

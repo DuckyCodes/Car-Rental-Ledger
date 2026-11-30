@@ -73,6 +73,7 @@ export type VehiclePerformance = {
   completedOperatingProfit: number;
   completedOperatingMargin: number;
   cashExpenses: number;
+  insuranceReimbursements: number;
   principal: number;
   principalPaid: number;
   loanBalance: number;
@@ -250,6 +251,7 @@ export const blankExpense = {
 export const categories = [
   "Insurance — fixed",
   "Reimbursement — insurance received",
+  "Finance payment — full payment",
   "Finance payment — principal",
   "Extra finance payment — principal",
   "Finance payment — interest",

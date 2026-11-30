@@ -52,7 +52,7 @@ for (const [table, columnsToRename] of Object.entries(legacyColumns)) {
     if (columns.some(column => column.name === oldColumn) && !columns.some(column => column.name === newColumn)) db.exec(`ALTER TABLE ${table} RENAME COLUMN ${oldColumn} TO ${newColumn}`);
   }
 }
-const app = express(); app.use(cors()); app.use(express.json({ limit: '15mb' }));
+const app = express(); app.use(cors({ origin: 'http://127.0.0.1:5173' })); app.use(express.json({ limit: '15mb' }));
 const autoTraderProvinceCode:Record<string,string> = { BC: 'bc', AB: 'ab', SK: 'sk', MB: 'mb', ON: 'on', QC: 'qc', NB: 'nb', NS: 'ns', PE: 'pe', NL: 'nl' };
 const publicMarketSources = {
   listings: 'https://www.autotrader.ca/valuations/',
@@ -156,14 +156,101 @@ app.get('/api/market-estimate', async (req,res) => {
   }
 });
 const allowed = new Set(['cars','rentals','expenses','valuations']);
+const normalizeExpensePayload = (input:any, existing:any = {}) => {
+  const body = { ...existing, ...input };
+  const category = String(body.category || '');
+  const previousCategory = String(existing.category || '');
+  const isReimbursement = category.toLowerCase().includes('reimbursement') && category.toLowerCase().includes('insurance');
+  const expenseDate = String(body.date || '');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(expenseDate) ||
+      Number.isNaN(Date.parse(`${expenseDate}T00:00:00Z`)) ||
+      new Date(`${expenseDate}T00:00:00Z`).toISOString().slice(0, 10) !== expenseDate)
+    throw new Error('Expense date must be a valid calendar date');
+  if (body.rental_identification !== null && body.rental_identification !== undefined && body.rental_identification !== '') {
+    const rentalId = Number(body.rental_identification);
+    if (!Number.isInteger(rentalId) || rentalId <= 0) throw new Error('Choose a valid rental');
+    const rental:any = db.prepare('SELECT vehicle_identification FROM rentals WHERE identification=?').get(rentalId);
+    if (!rental) throw new Error('Linked rental was not found');
+    if (body.vehicle_identification && Number(body.vehicle_identification) !== Number(rental.vehicle_identification))
+      throw new Error('The expense vehicle must match the linked rental');
+    body.rental_identification = rentalId;
+    body.vehicle_identification = Number(rental.vehicle_identification);
+  }
+  const requiresVehicle = isReimbursement || category.toLowerCase().includes('finance payment');
+  if (requiresVehicle && !(Number.isInteger(Number(body.vehicle_identification)) && Number(body.vehicle_identification) > 0))
+    throw new Error('Choose a vehicle for insurance reimbursements and finance payments');
+  const amount = Number(body.amount);
+  if (!Number.isFinite(amount)) throw new Error('Expense amount must be a valid number');
+  if (amount < 0 && !isReimbursement) throw new Error('Only insurance reimbursements can be entered as negative amounts');
+  body.amount = Math.round(Math.abs(amount) * 100) / 100 * (isReimbursement ? -1 : 1);
+  if (isReimbursement) {
+    body.treatment = 'insurance_reimbursement';
+    body.recurring_monthly = 0;
+  } else if (
+    String(body.treatment) === 'insurance_reimbursement' ||
+    (String(body.treatment) === 'loan_principal' &&
+      previousCategory.toLowerCase().includes('finance payment') &&
+      previousCategory.toLowerCase().includes('principal') &&
+      !(category.toLowerCase().includes('finance payment') && category.toLowerCase().includes('principal')))
+  ) {
+    body.treatment = category.toLowerCase().includes('finance payment') && category.toLowerCase().includes('principal')
+      ? 'loan_principal'
+      : 'operating';
+  }
+  if (category.toLowerCase().includes('finance payment') && category.toLowerCase().includes('principal'))
+    body.treatment = 'loan_principal';
+  return body;
+};
 app.get('/api/:table', (req,res) => { const t=req.params.table; if(!allowed.has(t)) return res.status(404).json({error:'Not found'}); const rows=db.prepare(`SELECT * FROM ${t} ORDER BY identification DESC`).all(); res.json(rows); });
-app.post('/api/:table', (req,res) => { const t=req.params.table; if(!allowed.has(t)) return res.status(404).json({error:'Not found'}); const body=req.body ?? {}; const cols=Object.keys(body).filter(k=>/^[a-z_]+$/.test(k)); if(!cols.length) return res.status(400).json({error:'No fields'}); try { const stmt=db.prepare(`INSERT INTO ${t} (${cols.join(',')}) VALUES (${cols.map(c=>`@${c}`).join(',')})`); const result=stmt.run(body); res.json(db.prepare(`SELECT * FROM ${t} WHERE identification=?`).get(result.lastInsertRowid)); } catch(e:any) { res.status(400).json({error:e.message}); } });
-app.put('/api/:table/:identification', (req,res) => { const t=req.params.table; if(!allowed.has(t)) return res.status(404).json({error:'Not found'}); const body=req.body ?? {}; const cols=Object.keys(body).filter(k=>/^[a-z_]+$/.test(k)); try { db.prepare(`UPDATE ${t} SET ${cols.map(c=>`${c}=@${c}`).join(',')} WHERE identification=@identification`).run({...body,identification:Number(req.params.identification)}); res.json(db.prepare(`SELECT * FROM ${t} WHERE identification=?`).get(Number(req.params.identification))); } catch(e:any) {res.status(400).json({error:e.message});} });
-app.delete('/api/:table/:identification', (req,res) => { const t=req.params.table; if(!allowed.has(t)) return res.status(404).json({error:'Not found'}); const row:any=db.prepare(`SELECT * FROM ${t} WHERE identification=?`).get(Number(req.params.identification)); if(row?.receipt_path) { try { fs.unlinkSync(path.join(root,row.receipt_path)); } catch {} } db.prepare(`DELETE FROM ${t} WHERE identification=?`).run(Number(req.params.identification)); res.json({ok:true}); });
+app.post('/api/:table', (req,res) => {
+  const t=req.params.table;
+  if(!allowed.has(t)) return res.status(404).json({error:'Not found'});
+  let body=req.body ?? {};
+  try { if(t==='expenses') body=normalizeExpensePayload(body); }
+  catch(e:any) { return res.status(400).json({error:e.message}); }
+  const cols=Object.keys(body).filter(k=>/^[a-z_]+$/.test(k));
+  if(!cols.length) return res.status(400).json({error:'No fields'});
+  try {
+    const stmt=db.prepare(`INSERT INTO ${t} (${cols.join(',')}) VALUES (${cols.map(c=>`@${c}`).join(',')})`);
+    const result=stmt.run(body);
+    res.json(db.prepare(`SELECT * FROM ${t} WHERE identification=?`).get(result.lastInsertRowid));
+  } catch(e:any) { res.status(400).json({error:e.message}); }
+});
+app.put('/api/:table/:identification', (req,res) => {
+  const t=req.params.table;
+  if(!allowed.has(t)) return res.status(404).json({error:'Not found'});
+  const identification=Number(req.params.identification);
+  let body=req.body ?? {};
+  try {
+    if(t==='expenses') {
+      const existing=db.prepare('SELECT * FROM expenses WHERE identification=?').get(identification);
+      if(!existing) return res.status(404).json({error:'Expense not found'});
+      body=normalizeExpensePayload(body,existing);
+    }
+  } catch(e:any) { return res.status(400).json({error:e.message}); }
+  const cols=Object.keys(req.body ?? {}).filter(k=>/^[a-z_]+$/.test(k));
+  if(t==='expenses') for(const key of ['amount','treatment','recurring_monthly']) if(!cols.includes(key)) cols.push(key);
+  try {
+    db.prepare(`UPDATE ${t} SET ${cols.map(c=>`${c}=@${c}`).join(',')} WHERE identification=@identification`).run({...body,identification});
+    res.json(db.prepare(`SELECT * FROM ${t} WHERE identification=?`).get(identification));
+  } catch(e:any) {res.status(400).json({error:e.message});}
+});
+app.delete('/api/:table/:identification', (req,res) => {
+  const t=req.params.table;
+  if(!allowed.has(t)) return res.status(404).json({error:'Not found'});
+  const row:any=db.prepare(`SELECT * FROM ${t} WHERE identification=?`).get(Number(req.params.identification));
+  if(row?.receipt_path) {
+    const filename=path.basename(String(row.receipt_path));
+    const receiptPath=path.resolve(receiptDir,filename);
+    if(path.dirname(receiptPath)===receiptDir) { try { fs.unlinkSync(receiptPath); } catch {} }
+  }
+  db.prepare(`DELETE FROM ${t} WHERE identification=?`).run(Number(req.params.identification));
+  res.json({ok:true});
+});
 app.post('/api/receipt', (req,res) => { const {name,data}=req.body ?? {}; if(typeof data!=='string'||!data.startsWith('data:')) return res.status(400).json({error:'Invalid receipt'}); const match=data.match(/^data:([^;]+);base64,(.+)$/); if(!match) return res.status(400).json({error:'Invalid file data'}); const ext=({ 'application/pdf':'pdf','image/jpeg':'jpg','image/png':'png','image/webp':'webp' } as Record<string,string>)[match[1]]; if(!ext) return res.status(400).json({error:'Use PDF, JPG, PNG, or WEBP receipts'}); const safe=String(name||'receipt').replace(/[^a-zA-Z0-9._-]/g,'_').slice(0,80); const filename=`${Date.now()}-${safe}.${ext}`; fs.writeFileSync(path.join(receiptDir,filename),Buffer.from(match[2],'base64')); res.json({path:`data/receipts/${filename}`}); });
 app.get('/api/receipt/:filename', (req,res) => { const f=path.basename(req.params.filename); const full=path.join(receiptDir,f); if(!fs.existsSync(full)) return res.sendStatus(404); res.sendFile(full); });
 app.get('/api/backup', (_req,res) => { const tables=['cars','rentals','expenses','valuations']; const out:any={exportedAt:new Date().toISOString(),version:1}; for(const t of tables) out[t]=db.prepare(`SELECT * FROM ${t}`).all(); res.setHeader('Content-Disposition','attachment; filename="rental-ledger-backup.json"'); res.json(out); });
-app.post('/api/restore', (req,res) => { const input=req.body; if(!input || !Array.isArray(input.cars)||!Array.isArray(input.rentals)||!Array.isArray(input.expenses)||!Array.isArray(input.valuations)) return res.status(400).json({error:'Invalid backup file'}); const restore=db.transaction(()=>{ for(const t of ['expenses','rentals','valuations','cars']) db.prepare(`DELETE FROM ${t}`).run(); const inserts:any={cars:db.prepare('INSERT INTO cars (identification,name,make_model,year,purchase_date,purchase_price,current_value,odometer_km,depreciation_per_km,depreciation_model,annual_decline_rate,residual_value,personal_insurance_monthly,commercial_insurance_daily,loan_original_amount,loan_annual_interest_rate,loan_term_months,loan_start_date,notes) VALUES (@identification,@name,@make_model,@year,@purchase_date,@purchase_price,@current_value,@odometer_km,@depreciation_per_km,@depreciation_model,@annual_decline_rate,@residual_value,@personal_insurance_monthly,@commercial_insurance_daily,@loan_original_amount,@loan_annual_interest_rate,@loan_term_months,@loan_start_date,@notes)'),rentals:db.prepare('INSERT INTO rentals (identification,vehicle_identification,renter,start_date,end_date,start_km,end_km,daily_rate,extra_km_rate,included_km_per_day,extra_km_revenue,other_revenue,notes) VALUES (@identification,@vehicle_identification,@renter,@start_date,@end_date,@start_km,@end_km,@daily_rate,@extra_km_rate,@included_km_per_day,@extra_km_revenue,@other_revenue,@notes)'),expenses:db.prepare('INSERT INTO expenses (identification,vehicle_identification,rental_identification,date,category,description,amount,treatment,receipt_path,notes) VALUES (@identification,@vehicle_identification,@rental_identification,@date,@category,@description,@amount,@treatment,@receipt_path,@notes)'),valuations:db.prepare('INSERT INTO valuations (identification,vehicle_identification,date,odometer_km,market_value,notes) VALUES (@identification,@vehicle_identification,@date,@odometer_km,@market_value,@notes)')}; for(const t of ['cars','rentals','expenses','valuations']) for(const row of input[t]) inserts[t].run(row); }); try { restore(); res.json({ok:true}); } catch(e:any) {res.status(400).json({error:e.message});} });
+app.post('/api/restore', (req,res) => { const input=req.body; if(!input || !Array.isArray(input.cars)||!Array.isArray(input.rentals)||!Array.isArray(input.expenses)||!Array.isArray(input.valuations)) return res.status(400).json({error:'Invalid backup file'}); const restore=db.transaction(()=>{ for(const t of ['expenses','rentals','valuations','cars']) db.prepare(`DELETE FROM ${t}`).run(); const inserts:any={cars:db.prepare('INSERT INTO cars (identification,name,make_model,year,purchase_date,purchase_price,current_value,odometer_km,depreciation_per_km,depreciation_model,annual_decline_rate,residual_value,personal_insurance_monthly,commercial_insurance_daily,loan_original_amount,loan_annual_interest_rate,loan_term_months,loan_start_date,notes) VALUES (@identification,@name,@make_model,@year,@purchase_date,@purchase_price,@current_value,@odometer_km,@depreciation_per_km,@depreciation_model,@annual_decline_rate,@residual_value,@personal_insurance_monthly,@commercial_insurance_daily,@loan_original_amount,@loan_annual_interest_rate,@loan_term_months,@loan_start_date,@notes)'),rentals:db.prepare('INSERT INTO rentals (identification,vehicle_identification,renter,start_date,end_date,start_km,end_km,daily_rate,extra_km_rate,included_km_per_day,extra_km_revenue,other_revenue,notes) VALUES (@identification,@vehicle_identification,@renter,@start_date,@end_date,@start_km,@end_km,@daily_rate,@extra_km_rate,@included_km_per_day,@extra_km_revenue,@other_revenue,@notes)'),expenses:db.prepare('INSERT INTO expenses (identification,vehicle_identification,rental_identification,date,category,description,amount,treatment,receipt_path,notes,recurring_monthly) VALUES (@identification,@vehicle_identification,@rental_identification,@date,@category,@description,@amount,@treatment,@receipt_path,@notes,COALESCE(@recurring_monthly,0))'),valuations:db.prepare('INSERT INTO valuations (identification,vehicle_identification,date,odometer_km,market_value,notes) VALUES (@identification,@vehicle_identification,@date,@odometer_km,@market_value,@notes)')}; for(const t of ['cars','rentals','expenses','valuations']) for(const row of input[t]) inserts[t].run(row); }); try { restore(); res.json({ok:true}); } catch(e:any) {res.status(400).json({error:e.message});} });
 app.get('/api/health', (_req,res)=>res.json({ok:true}));
 const dist=path.join(root,'dist'); if(fs.existsSync(dist)){app.use(express.static(dist)); app.get('*',(_req,res)=>res.sendFile(path.join(dist,'index.html')));}
 const port=Number(process.env.PORT||8787); app.listen(port,'127.0.0.1',()=>console.log(`Rental Ledger API: http://127.0.0.1:${port}`));

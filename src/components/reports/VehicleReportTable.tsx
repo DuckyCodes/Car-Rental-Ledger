@@ -1,5 +1,6 @@
-import { dateDiff, money, num } from "../../model";
+import { dateDiff, money, num, today } from "../../model";
 import type { Car, Expense, Rental } from "../../model";
+import { isInsuranceExpense, isInsuranceReimbursement } from "../../financialCalculations";
 
 type CalculationDetails = {
   title: string;
@@ -14,19 +15,17 @@ type Props = {
   expenses: Expense[];
   month: string;
   calculationPeriod: string;
-  rentalRevenue: (rental: Rental) => number;
-  rentalDistance: (rental: Rental) => number;
-  rentalDepreciation: (rental: Rental) => number;
+  rentalRevenueForPeriod: (rental: Rental) => number;
+  rentalDistanceForPeriod: (rental: Rental) => number;
+  rentalDaysForPeriod: (rental: Rental) => number;
+  rentalDepreciationForPeriod: (rental: Rental) => number;
   rentalPlatformCosts: (rental: Rental) => number;
   totalVehicleKilometres: (car: Car) => number;
   expenseAppliesToMonth: (expense: Expense, month: string) => boolean;
   expenseAmountForPeriod: (expense: Expense, period: string) => number;
   isManualFinanceEntry: (expense: Expense) => boolean;
-  isManualPrincipalEntry: (expense: Expense) => boolean;
-  isManualInterestEntry: (expense: Expense) => boolean;
   insuranceCostForMonth: (car: Car, month: string) => number;
   insuranceCostThroughToday: (car: Car) => number;
-  insuranceConfigured: (vehicleId: number | null | undefined) => boolean;
   automaticLoanBreakdownForMonth: (
     car: Car,
     month: string,
@@ -43,19 +42,17 @@ export function VehicleReportTable({
   expenses,
   month,
   calculationPeriod,
-  rentalRevenue,
-  rentalDistance,
-  rentalDepreciation,
+  rentalRevenueForPeriod,
+  rentalDistanceForPeriod,
+  rentalDaysForPeriod,
+  rentalDepreciationForPeriod,
   rentalPlatformCosts,
   totalVehicleKilometres,
   expenseAppliesToMonth,
   expenseAmountForPeriod,
   isManualFinanceEntry,
-  isManualPrincipalEntry,
-  isManualInterestEntry,
   insuranceCostForMonth,
   insuranceCostThroughToday,
-  insuranceConfigured,
   automaticLoanBreakdownForMonth,
   automaticLoanBreakdownThroughToday,
   showCalculation,
@@ -85,12 +82,13 @@ export function VehicleReportTable({
               (rental) => rental.vehicle_identification === car.identification,
             );
             const revenue = carRentals.reduce(
-              (sum, rental) => sum + rentalRevenue(rental),
+              (sum, rental) => sum + rentalRevenueForPeriod(rental),
               0,
             );
             const carExpenses = expenses.filter(
               (expense) =>
                 expense.vehicle_identification === car.identification &&
+                expense.date <= today() &&
                 (month === "all" || expenseAppliesToMonth(expense, month)),
             );
             const loan =
@@ -105,27 +103,19 @@ export function VehicleReportTable({
               month === "all"
                 ? insuranceCostThroughToday(car)
                 : insuranceCostForMonth(car, month);
-            const manualPrincipal = carExpenses
-              .filter(isManualPrincipalEntry)
+            const reimbursements = carExpenses
+              .filter(isInsuranceReimbursement)
               .reduce(
                 (sum, expense) =>
-                  sum + expenseAmountForPeriod(expense, calculationPeriod),
-                0,
-              );
-            const manualInterest = carExpenses
-              .filter(isManualInterestEntry)
-              .reduce(
-                (sum, expense) =>
-                  sum + expenseAmountForPeriod(expense, calculationPeriod),
+                  sum + Math.abs(expenseAmountForPeriod(expense, calculationPeriod)),
                 0,
               );
             const isOperatingExpense = (expense: Expense) =>
               expense.treatment !== "loan_principal" &&
+              expense.treatment !== "capital" &&
               !isManualFinanceEntry(expense) &&
-              !(
-                expense.category.startsWith("Insurance") &&
-                insuranceConfigured(expense.vehicle_identification)
-              );
+              !isInsuranceExpense(expense) &&
+              !isInsuranceReimbursement(expense);
             const otherOperatingCosts = carExpenses
               .filter(isOperatingExpense)
               .reduce(
@@ -138,33 +128,34 @@ export function VehicleReportTable({
               .reduce(
                 (sum, expense) =>
                   sum + expenseAmountForPeriod(expense, calculationPeriod),
-                loan.interest + platformCosts + insurance + manualInterest,
-              );
+                loan.interest + platformCosts + insurance,
+              ) - reimbursements;
             const principal = carExpenses
               .filter(
                 (expense) =>
                   expense.treatment === "loan_principal" &&
-                  !isManualFinanceEntry(expense),
+                  !isManualFinanceEntry(expense) &&
+                  !isInsuranceReimbursement(expense),
               )
               .reduce(
                 (sum, expense) =>
                   sum + expenseAmountForPeriod(expense, calculationPeriod),
-                loan.principal + manualPrincipal,
+                loan.principal,
               );
             const odometer = totalVehicleKilometres(car);
             const rentalKm = carRentals.reduce(
-              (sum, rental) => sum + rentalDistance(rental),
+              (sum, rental) => sum + rentalDistanceForPeriod(rental),
               0,
             );
             const rentalDays = carRentals.reduce(
-              (sum, rental) => sum + dateDiff(rental.start_date, rental.end_date),
+              (sum, rental) => sum + rentalDaysForPeriod(rental),
               0,
             );
             const depreciation =
               month === "all" && car.depreciation_model === "mileage"
                 ? odometer * num(car.depreciation_per_km)
                 : carRentals.reduce(
-                    (sum, rental) => sum + rentalDepreciation(rental),
+                    (sum, rental) => sum + rentalDepreciationForPeriod(rental),
                     0,
                   );
             const estimatedProfit = revenue - operatingCosts - depreciation;
@@ -195,8 +186,9 @@ export function VehicleReportTable({
                         items: [
                           { label: "Rental revenue", value: money(revenue) },
                           { label: "Insurance", value: money(insurance) },
+                          { label: "Insurance reimbursements", value: money(reimbursements) },
                           { label: "Other operating costs", value: money(otherOperatingCosts) },
-                          { label: "Loan interest", value: money(loan.interest + manualInterest) },
+                          { label: "Loan interest", value: money(loan.interest) },
                           { label: "Operating costs total", value: money(operatingCosts) },
                           { label: "Loan principal (cash only)", value: money(principal) },
                           { label: "Rental km in period", value: `${rentalKm.toLocaleString()} km` },

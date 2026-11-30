@@ -90,6 +90,7 @@ export function VehiclePerformanceTable({
                             { label: "Bookings", value: `${performance.bookings}` },
                             { label: "Rental revenue", value: money(performance.revenue) },
                             { label: "Operating costs", value: money(performance.operatingCosts) },
+                            { label: "Insurance reimbursements received", value: money(performance.insuranceReimbursements) },
                             { label: "Loan principal (cash only)", value: money(performance.principal) },
                             { label: "Cash flow after loan payments", value: money(performance.cashFlow) },
                             { label: "Rental days", value: `${performance.rentalDays}` },
