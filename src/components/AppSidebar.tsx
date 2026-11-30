@@ -7,6 +7,7 @@ import {
   Settings2,
   Wallet,
   FlaskConical,
+  BookOpenCheck,
 } from "lucide-react";
 import type { Tab } from "../model";
 
@@ -25,6 +26,7 @@ const navigation = [
   ["Valuations", Gauge, "Depreciation"],
   ["Hypotheticals", FlaskConical, "Hypotheticals"],
   ["Reports", ChartNoAxesCombined, "Reports"],
+  ["Accounting", BookOpenCheck, "Accounting"],
 ] as const;
 
 export function AppSidebar({ tab, setTab, expensesCount, openData }: Props) {

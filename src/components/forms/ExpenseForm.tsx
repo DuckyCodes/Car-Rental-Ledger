@@ -10,12 +10,14 @@ import {
   today,
 } from "../../model";
 import type { Car, Rental, Expense, Valuation } from "../../model";
+import type { AccountingEntity } from "../../model";
 import { treatmentForExpenseCategory } from "../../financialCalculations";
 
 export function ExpenseForm({
   initial,
   cars,
   rentals,
+  entities,
   uploadReceipt,
   onSave,
   onCancel,
@@ -23,6 +25,7 @@ export function ExpenseForm({
   initial: any;
   cars: Car[];
   rentals: Rental[];
+  entities: AccountingEntity[];
   uploadReceipt: (f: File) => Promise<{ path: string }>;
   onSave: (d: any) => void;
   onCancel: () => void;
@@ -36,6 +39,7 @@ export function ExpenseForm({
   });
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
+  const [accountingConfirmed, setAccountingConfirmed] = useState(initial.accounting_review_status === "confirmed");
   const isInsuranceReimbursement =
     d.category === "Reimbursement — insurance received";
   const set = (k: string, v: any) => setD((p: any) => ({ ...p, [k]: v }));
@@ -61,6 +65,12 @@ export function ExpenseForm({
             d.category,
             d.treatment,
           ),
+          entity_identification: d.entity_identification ? num(d.entity_identification) : null,
+          vendor: String(d.vendor || ""),
+          incurred_date: d.incurred_date || d.date,
+          tax_amount_cents: d.tax_amount_cents === "" || d.tax_amount_cents == null ? null : Math.round(Number(d.tax_amount_cents) * 100),
+          tax_treatment: d.tax_treatment || "review",
+          accounting_review_status: accountingConfirmed && d.entity_identification ? "confirmed" : "unassigned",
         });
       }}
     >
@@ -71,6 +81,9 @@ export function ExpenseForm({
           value={d.date}
           onChange={(e) => set("date", e.target.value)}
         />
+      </Field>
+      <Field label="Incurred date">
+        <input type="date" value={d.incurred_date || d.date} onChange={(e) => set("incurred_date", e.target.value)} />
       </Field>
       <Field label="Amount (CAD)">
         <input
@@ -107,10 +120,36 @@ export function ExpenseForm({
           <option value="operating">Operating expense / interest</option>
           <option value="loan_principal">Loan principal (cash only)</option>
           <option value="capital">Capital asset / improvement</option>
+          <option value="shareholder_advance">Shareholder advance / amount receivable</option>
           {isInsuranceReimbursement && (
             <option value="insurance_reimbursement">Insurance reimbursement</option>
           )}
         </select>
+      </Field>
+      <Field label="Business entity">
+        <select value={d.entity_identification || ""} onChange={(e) => set("entity_identification", e.target.value)}>
+          <option value="">Unassigned / needs review</option>
+          {entities.map((entity) => <option key={entity.identification} value={entity.identification}>{entity.name}</option>)}
+        </select>
+      </Field>
+      <Field label="Vendor">
+        <input value={d.vendor || ""} onChange={(e) => set("vendor", e.target.value)} placeholder="Supplier / payee" />
+      </Field>
+      <Field label="Tax amount (CAD)">
+        <input type="number" min="0" step="0.01" value={d.tax_amount_cents == null ? "" : Number(d.tax_amount_cents) / 100} onChange={(e) => set("tax_amount_cents", e.target.value)} />
+      </Field>
+      <Field label="Tax treatment">
+        <select value={d.tax_treatment || "review"} onChange={(e) => set("tax_treatment", e.target.value)}>
+          <option value="review">Needs accountant review</option>
+          <option value="taxable">Taxable sale / purchase</option>
+          <option value="exempt">Exempt</option>
+          <option value="zero_rated">Zero-rated</option>
+          <option value="not_applicable">Not applicable</option>
+          <option value="input_tax_credit_review">Potential input tax credit — review</option>
+        </select>
+      </Field>
+      <Field label="Confirm entity and accounting classification">
+        <input type="checkbox" checked={accountingConfirmed} onChange={(e) => setAccountingConfirmed(e.target.checked)} />
       </Field>
       <Field label="Repeats every month">
         <input
@@ -220,10 +259,10 @@ export function ExpenseForm({
       </Field>
       <div className="wide">
         <div className="hint-box">
-          Loan principal is included in cash flow but excluded from the profit
-          estimate. Record interest separately as an operating expense. Capital
-          items are stored separately but currently excluded from the
-          operating-profit estimate.
+          Loan principal reduces a loan liability, interest is an expense, and
+          capital purchases are assets. If the corporation pays a personal
+          vehicle cost, choose shareholder advance or leave it for review; do
+          not classify personal loan principal as a corporate loan payment.
         </div>
         <FormActions onCancel={onCancel} submit="Save expense" />
       </div>

@@ -29,7 +29,7 @@ import {
   monthKey,
   API,
 } from "./model";
-import type { Car, Rental, Expense, Valuation, PublicMarketEstimate, Tab } from "./model";
+import type { Car, Rental, Expense, Valuation, PublicMarketEstimate, AccountingEntity, Tab } from "./model";
 import { useLedgerCalculations } from "./hooks/useLedgerCalculations";
 import { download } from "./utils/download";
 import { api } from "./api";
@@ -40,6 +40,7 @@ import { ExpensesPage } from "./components/pages/ExpensesPage";
 import { ValuationsPage } from "./components/pages/ValuationsPage";
 import { ReportsPage } from "./components/pages/ReportsPage";
 import { HypotheticalsPage } from "./components/pages/HypotheticalsPage";
+import { AccountingPage } from "./components/pages/AccountingPage";
 import { AppSidebar } from "./components/AppSidebar";
 import {
   CarForm,
@@ -55,6 +56,7 @@ function App() {
   const [rentals, setRentals] = useState<Rental[]>([]);
   const [expenses, setExpenses] = useState<Expense[]>([]);
   const [valuations, setValuations] = useState<Valuation[]>([]);
+  const [entities, setEntities] = useState<AccountingEntity[]>([]);
   const [publicEstimates, setPublicEstimates] = useState<Record<number, PublicMarketEstimate | null>>({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -173,16 +175,18 @@ function App() {
   const refresh = async () => {
     setLoading(true);
     try {
-      const [c, r, e, v] = await Promise.all([
+      const [c, r, e, v, entityRows] = await Promise.all([
         api<Car[]>("/cars"),
         api<Rental[]>("/rentals"),
         api<Expense[]>("/expenses"),
         api<Valuation[]>("/valuations"),
+        api<AccountingEntity[]>("/accounting/entities"),
       ]);
       setCars(c);
       setRentals(r);
       setExpenses(e);
       setValuations(v);
+      setEntities(entityRows);
       const estimates = await Promise.all(
         c.map(async (car) => {
           try {
@@ -325,6 +329,7 @@ function App() {
     rentals,
     expenses,
     valuations,
+    entities,
     publicEstimates,
     setTab,
     openNew,
@@ -442,6 +447,8 @@ function App() {
                         ? "Vehicle valuations"
                         : tab === "Hypotheticals"
                           ? "Rental hypotheticals"
+                          : tab === "Accounting"
+                            ? "Corporate accounting"
                           : "Reports & analysis"}
             </h1>
           </div>
@@ -497,6 +504,7 @@ function App() {
               {tab === "Expenses" && <ExpensesPage context={pageContext} />}
               {tab === "Valuations" && <ValuationsPage context={pageContext} />}
               {tab === "Reports" && <ReportsPage context={pageContext} />}
+              {tab === "Accounting" && <AccountingPage entities={entities} />}
               {tab === "Hypotheticals" && <HypotheticalsPage context={pageContext} />}
             </>
           )}
@@ -537,7 +545,8 @@ function App() {
         >
           {modal === "car" ? (
             <CarForm
-              initial={editing || blankCar}
+              initial={editing || { ...blankCar, operating_entity_identification: entities.find((entity) => entity.entity_type === "corporation")?.identification || "" }}
+              entities={entities}
               onSave={(d) => save("cars", d)}
               onCancel={() => setModal("")}
             />
@@ -547,9 +556,11 @@ function App() {
                 editing || {
                   ...blankRental,
                   vehicle_identification: cars[0]?.identification || 0,
+                  entity_identification: entities.find((entity) => entity.entity_type === "corporation")?.identification || "",
                 }
               }
               cars={cars}
+              entities={entities}
               onSave={(d) => save("rentals", d)}
               onCancel={() => setModal("")}
             />
@@ -558,6 +569,7 @@ function App() {
               initial={editing || blankExpense}
               cars={cars}
               rentals={rentals}
+              entities={entities}
               uploadReceipt={uploadReceipt}
               onSave={(d) => save("expenses", d)}
               onCancel={() => setModal("")}
