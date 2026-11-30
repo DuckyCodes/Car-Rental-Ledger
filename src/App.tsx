@@ -55,6 +55,7 @@ function App() {
   const [cars, setCars] = useState<Car[]>([]);
   const [rentals, setRentals] = useState<Rental[]>([]);
   const [expenses, setExpenses] = useState<Expense[]>([]);
+  const [insuranceRecords, setInsuranceRecords] = useState<any[]>([]);
   const [valuations, setValuations] = useState<Valuation[]>([]);
   const [entities, setEntities] = useState<AccountingEntity[]>([]);
   const [publicEstimates, setPublicEstimates] = useState<Record<number, PublicMarketEstimate | null>>({});
@@ -175,18 +176,20 @@ function App() {
   const refresh = async () => {
     setLoading(true);
     try {
-      const [c, r, e, v, entityRows] = await Promise.all([
+      const [c, r, e, v, entityRows, insuranceRows] = await Promise.all([
         api<Car[]>("/cars"),
         api<Rental[]>("/rentals"),
         api<Expense[]>("/expenses"),
         api<Valuation[]>("/valuations"),
         api<AccountingEntity[]>("/accounting/entities"),
+        api<any[]>("/insurance-records"),
       ]);
       setCars(c);
       setRentals(r);
       setExpenses(e);
       setValuations(v);
       setEntities(entityRows);
+      setInsuranceRecords(insuranceRows);
       const estimates = await Promise.all(
         c.map(async (car) => {
           try {
@@ -328,6 +331,7 @@ function App() {
     cars,
     rentals,
     expenses,
+    insuranceRecords,
     valuations,
     entities,
     publicEstimates,
