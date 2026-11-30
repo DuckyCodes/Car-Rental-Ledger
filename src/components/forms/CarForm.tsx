@@ -43,6 +43,7 @@ export function CarForm({
           loan_term_months: num(d.loan_term_months),
           loan_start_date: d.loan_start_date || null,
           loan_current_balance: num(d.loan_current_balance),
+          loan_balance_effective_date: d.loan_balance_effective_date || null,
           loan_monthly_payment: num(d.loan_monthly_payment),
           loan_total_interest: num(d.loan_total_interest),
         });
@@ -176,6 +177,30 @@ export function CarForm({
           onChange={(e) => set("loan_start_date", e.target.value)}
         />
       </Field>
+      <Field label="Current outstanding loan balance (CAD)">
+        <input
+          type="number"
+          min="0"
+          step="0.01"
+          value={d.loan_current_balance ?? ""}
+          onChange={(e) => set("loan_current_balance", e.target.value)}
+        />
+      </Field>
+      <Field label="Balance effective date">
+        <input
+          type="date"
+          value={d.loan_balance_effective_date || ""}
+          onChange={(e) => set("loan_balance_effective_date", e.target.value)}
+        />
+      </Field>
+      <div className="field wide">
+        <div className="hint-box">
+          Enter the balance shown by your lender (for example, Scotiabank) and
+          the date it was accurate. The confirmed balance becomes the opening
+          balance for amortization after that date. Earlier periods keep their
+          original schedule and recorded payment splits.
+        </div>
+      </div>
       <Field label="Monthly loan payment (CAD)">
         <input
           type="number"

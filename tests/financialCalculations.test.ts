@@ -147,6 +147,77 @@ test("multiple extra principal payments reduce balance in their own months", () 
   assert.ok(state.remainingPayments < loanBreakdownThroughMonth(car, [], "2025-05").remainingPayments);
 });
 
+test("a lender-confirmed balance above the app estimate becomes the future opening balance", () => {
+  const original = loanCar();
+  const before = loanBreakdownThroughMonth(original, [], "2025-04");
+  const reconciled = loanCar(1, {
+    loan_current_balance: before.balance + 1000,
+    loan_balance_effective_date: "2025-04-30",
+  });
+  const state = loanBreakdownThroughMonth(reconciled, [], "2025-05");
+  assert.equal(state.byMonth.get("2025-05")?.interest, Math.round((before.balance + 1000) * 0.005 * 100) / 100);
+  assert.equal(state.balance, Math.round((before.balance + 1000 - state.byMonth.get("2025-05")!.principal) * 100) / 100);
+  assert.equal(state.confirmedBalance, before.balance + 1000);
+  assert.equal(state.balanceEffectiveDate, "2025-04-30");
+});
+
+test("a lender-confirmed balance below the app estimate lowers future interest and remaining payments", () => {
+  const original = loanCar();
+  const before = loanBreakdownThroughMonth(original, [], "2025-04");
+  const reconciled = loanCar(1, {
+    loan_current_balance: before.balance - 1000,
+    loan_balance_effective_date: "2025-04-30",
+  });
+  const state = loanBreakdownThroughMonth(reconciled, [], "2025-05");
+  const appOnly = loanBreakdownThroughMonth(original, [], "2025-05");
+  assert.equal(state.byMonth.get("2025-05")?.interest, Math.round((before.balance - 1000) * 0.005 * 100) / 100);
+  assert.ok(state.remainingPayments < appOnly.remainingPayments);
+  assert.ok(state.estimatedPayoffMonth);
+});
+
+test("updating a confirmed balance after several payments changes only later periods", () => {
+  const original = loanCar();
+  const confirmed = loanCar(1, {
+    loan_current_balance: 32000,
+    loan_balance_effective_date: "2025-06-15",
+  });
+  const historyOriginal = loanBreakdownThroughMonth(original, [], "2025-06");
+  const historyConfirmed = loanBreakdownThroughMonth(confirmed, [], "2025-06");
+  assert.deepEqual([...historyConfirmed.byMonth], [...historyOriginal.byMonth]);
+  const future = loanBreakdownThroughMonth(confirmed, [], "2025-07");
+  assert.equal(future.byMonth.get("2025-07")?.interest, 160);
+  assert.equal(future.confirmedBalance, 32000);
+});
+
+test("extra principal after reconciliation reduces the confirmed balance and later interest", () => {
+  const car = loanCar(1, {
+    loan_current_balance: 32000,
+    loan_balance_effective_date: "2025-04-30",
+  });
+  const extra = entry(1, 1, "2025-05-15", "Extra finance payment — principal", 2000, "loan_principal");
+  const state = loanBreakdownThroughMonth(car, [extra], "2025-06");
+  const noExtra = loanBreakdownThroughMonth(car, [], "2025-06");
+  assert.equal(state.byMonth.get("2025-05")?.payment, noExtra.byMonth.get("2025-05")!.payment + 2000);
+  assert.equal(state.byMonth.get("2025-06")?.interest, Math.round((32000 - state.byMonth.get("2025-05")!.principal) * 0.005 * 100) / 100);
+  assert.ok(state.balance < noExtra.balance);
+});
+
+test("actual principal and interest portions remain represented as separate historical entries", () => {
+  const car = loanCar();
+  const actual = [
+    entry(1, 1, "2025-02-15", "Finance payment — principal", 600, "loan_principal"),
+    entry(2, 1, "2025-02-15", "Finance payment — interest", 210),
+  ];
+  const before = loanBreakdownThroughMonth(car, actual, "2025-02");
+  const updated = loanCar(1, {
+    loan_current_balance: 38000,
+    loan_balance_effective_date: "2025-03-31",
+  });
+  const after = loanBreakdownThroughMonth(updated, actual, "2025-02");
+  assert.deepEqual([...after.byMonth], [...before.byMonth]);
+  assert.deepEqual(after.byMonth.get("2025-02"), { payment: 810, principal: 600, interest: 210 });
+});
+
 test("manual full payment replaces only that month's scheduled payment", () => {
   const car = loanCar();
   const payment = entry(1, 1, "2025-02-25", "Finance payment — full payment", 800);

@@ -237,11 +237,20 @@ export const loanBreakdownThroughMonth = (
 ) => {
   const byMonth = new Map<string, LoanBreakdown>();
   if (!isLoanConfigured(car)) {
+    const hasReconciliation = Boolean(car.loan_balance_effective_date);
+    const balance = hasReconciliation
+      ? Math.max(0, num(car.loan_current_balance))
+      : Math.max(0, num(car.loan_original_amount));
     return {
       byMonth,
       total: { payment: 0, principal: 0, interest: 0 },
-      balance: Math.max(0, toCents(num(car.loan_original_amount))) / 100,
-      remainingPayments: Math.max(0, num(car.loan_original_amount)),
+      balance,
+      remainingPayments: balance,
+      confirmedBalance: car.loan_balance_effective_date
+        ? num(car.loan_current_balance)
+        : null,
+      balanceEffectiveDate: car.loan_balance_effective_date || null,
+      estimatedPayoffMonth: null as string | null,
     };
   }
 
@@ -250,9 +259,17 @@ export const loanBreakdownThroughMonth = (
   const term = Math.max(1, Math.floor(num(car.loan_term_months)));
   let balanceCents = originalCents;
   const totalCents = { payment: 0, principal: 0, interest: 0 };
+  const reconciliationDate = car.loan_balance_effective_date || "";
+  const reconciliationMonth = monthKey(reconciliationDate);
+  const hasReconciliation = Boolean(reconciliationDate) && num(car.loan_current_balance) >= 0;
+  let reconciliationApplied = false;
 
   for (let index = 0; index < 1200; index += 1) {
     const month = monthAt(firstPaymentMonth, index);
+    if (hasReconciliation && !reconciliationApplied && month > reconciliationMonth) {
+      balanceCents = Math.max(0, toCents(num(car.loan_current_balance)));
+      reconciliationApplied = true;
+    }
     if (month > endMonth || balanceCents <= 0) break;
     const row = loanRowsForMonth(
       car,
@@ -268,9 +285,15 @@ export const loanBreakdownThroughMonth = (
     totalCents.interest += toCents(row.breakdown.interest);
   }
 
+  const reportedBalanceCents = hasReconciliation && endMonth === reconciliationMonth
+    ? Math.max(0, toCents(num(car.loan_current_balance)))
+    : balanceCents;
   let remainingPaymentsCents = 0;
-  let projectedBalanceCents = balanceCents;
+  let projectedBalanceCents = reportedBalanceCents;
   const remainingContractMonths = Math.max(0, term - byMonth.size);
+  let estimatedPayoffMonth: string | null = projectedBalanceCents > 0
+    ? monthAt(endMonth, 1)
+    : null;
   for (let index = 0; index < 1200 && projectedBalanceCents > 0; index += 1) {
     const scheduledPayment = Math.min(
       toCents(loanMonthlyPayment(car)),
@@ -287,6 +310,7 @@ export const loanBreakdownThroughMonth = (
     if (principal === 0 && scheduledPayment <= interest) break;
     remainingPaymentsCents += interest + principal;
     projectedBalanceCents -= principal;
+    if (projectedBalanceCents <= 0) estimatedPayoffMonth = monthAt(endMonth, index + 1);
   }
 
   return {
@@ -296,8 +320,11 @@ export const loanBreakdownThroughMonth = (
       principal: fromCents(totalCents.principal),
       interest: fromCents(totalCents.interest),
     },
-    balance: fromCents(balanceCents),
+    balance: fromCents(reportedBalanceCents),
     remainingPayments: fromCents(remainingPaymentsCents),
+    confirmedBalance: hasReconciliation ? num(car.loan_current_balance) : null,
+    balanceEffectiveDate: hasReconciliation ? reconciliationDate : null,
+    estimatedPayoffMonth,
   };
 };
 
