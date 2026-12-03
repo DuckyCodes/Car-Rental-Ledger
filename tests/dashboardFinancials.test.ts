@@ -1,0 +1,164 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { calculateDashboardFinancials, type DashboardTransaction } from "../src/dashboardFinancials";
+import type { Car, Expense, Rental } from "../src/model";
+
+const car = (identification = 1): Car => ({
+  identification, name: `Car ${identification}`, make_model: "Test", trim: "", province: "", postal_code: "", year: 2024,
+  purchase_date: "2024-01-01", purchase_price: 30000, current_value: 25000, odometer_km: 0, depreciation_per_km: 0,
+  depreciation_model: "mileage", annual_decline_rate: 0, residual_value: 0, personal_insurance_monthly: 0,
+  commercial_insurance_daily: 0, loan_original_amount: 10000, loan_annual_interest_rate: 0, loan_term_months: 0,
+  loan_start_date: null, loan_current_balance: 7000, loan_balance_effective_date: null, loan_monthly_payment: 500,
+  loan_total_interest: 0, notes: "",
+});
+const rental = (overrides: Partial<Rental> = {}): Rental => ({
+  identification: 1, rental_type: "short_term", vehicle_identification: 1, booking_source: "Direct", renter: "Customer",
+  start_date: "2026-12-15", end_date: "2027-01-14", start_km: 0, end_km: 0, manually_entered_total_kilometres: 0,
+  commercial_insurance_used: 0, daily_rate: 60, direct_total_income: 1800, extra_km_rate: 0, included_km_per_day: 0,
+  extra_km_revenue: 0, turo_gross_income: 0, turo_discount: 0, turo_fee: 0, turo_provincial_sales_tax: 0,
+  turo_goods_services_tax: 0, on_trip_charging_fee: 0, post_trip_charging_fee: 0, ticket_fee: 0, late_fee: 0,
+  add_on_fee: 0, drop_off_fee: 0, other_platform_fee: 0, damage_fee: 0, admin_fee: 0, cleaning_fee: 0,
+  other_revenue: 0, deposit_collected: 0, deposit_returned: 0, notes: "", ...overrides,
+});
+const expense = (overrides: Partial<Expense> = {}): Expense => ({
+  identification: 1, vehicle_identification: 1, rental_identification: null, date: "2026-12-20", incurred_date: "2026-12-20",
+  category: "Repairs", description: "", amount: 100, treatment: "operating", recurring_monthly: 0, receipt_path: "", notes: "", ...overrides,
+});
+const tx = (type: string, amount_cents: number, source_type: "rental" | "expense" | "insurance", source_id: number, extra: Partial<DashboardTransaction> = {}): DashboardTransaction => ({
+  transaction_date: "2026-12-20", type, amount_cents, source_type, source_id, vehicle_identification: 1, status: "posted", ...extra,
+});
+const calc = (options: { rentals?: Rental[]; expenses?: Expense[]; transactions?: DashboardTransaction[]; recognized?: { rental_identification: number; vehicle_identification: number; month: string; revenue_cents: number }[]; otherCashFlows?: { transaction_date: string; vehicle_identification: number | null; amount_cents: number }[]; period?: string; today?: string; cancelled?: number[]; cars?: Car[] } = {}) => calculateDashboardFinancials({
+  cars: options.cars || [car()], rentals: options.rentals || [rental()], expenses: options.expenses || [], transactions: options.transactions || [],
+  recognizedRentalRevenue: options.recognized,
+  otherCashFlows: options.otherCashFlows,
+  period: options.period || "2026-12", today: options.today || "2026-12-31", cancelledRentalIds: options.cancelled,
+  rentalValue: (r) => Number(r.direct_total_income || 0),
+});
+
+test("recognizes only service days in each month, including active rentals", () => {
+  const december = calc({ period: "2026-12", today: "2026-12-31" });
+  assert.equal(december.bookedCents, 102_000);
+  assert.equal(december.earnedCents, 102_000);
+  const january = calc({ period: "2027-01", today: "2027-01-07" });
+  assert.equal(january.bookedCents, 78_000);
+  assert.equal(january.earnedCents, 42_000);
+});
+
+test("same-day rental remains a one-day booking and earns on its service date", () => {
+  const result = calc({ rentals: [rental({ start_date: "2026-12-20", end_date: "2026-12-20", direct_total_income: 100 })], today: "2026-12-20" });
+  assert.equal(result.bookedRentalDays, 1);
+  assert.equal(result.earnedCents, 10_000);
+  assert.equal(result.activeCount, 1);
+});
+
+test("posted rental recognition is authoritative when current contract terms have later adjustments", () => {
+  const result = calc({ rentals: [rental({ direct_total_income: 3000 })], recognized: [
+    { rental_identification: 1, vehicle_identification: 1, month: "2026-12", revenue_cents: 99_000 },
+  ] });
+  assert.equal(result.earnedCents, 99_000);
+  assert.equal(result.activeRentalRows[0].earnedCents, 99_000);
+  assert.equal(result.activeRentalRows[0].remainingCents, 201_000);
+});
+
+test("active and completed rentals share one revenue allocation without future earnings", () => {
+  const active = calc({ today: "2026-12-20" });
+  assert.equal(active.activeCount, 1);
+  assert.equal(active.earnedCents, 36_000);
+  const completed = calc({ today: "2027-02-01", period: "2027-01" });
+  assert.equal(completed.activeCount, 0);
+  assert.equal(completed.earnedCents, 78_000);
+});
+
+test("cash receipts, partial payments, refunds, deposits, and receivables stay distinct", () => {
+  const r = rental({ deposit_collected: 300, direct_total_income: 1800 });
+  const result = calc({ rentals: [r], transactions: [
+    tx("rental_receipt", 50_000, "rental", 1), tx("rental_refund", 5_000, "rental", 1),
+    tx("deposit_receipt", 30_000, "rental", 1),
+  ] });
+  assert.equal(result.rentalCollected, 45_000);
+  assert.equal(result.deposits, 30_000);
+  assert.equal(result.outstandingCents, 135_000);
+  assert.equal(result.earnedUnpaidCents, 57_000);
+});
+
+test("unpaid, fully paid, cancelled and extended records reconcile from booking terms", () => {
+  const unpaid = calc({ transactions: [] });
+  assert.equal(unpaid.rentalCollected, 0);
+  assert.equal(unpaid.outstandingCents, 180_000);
+  const paid = calc({ transactions: [tx("rental_receipt", 180_000, "rental", 1)] });
+  assert.equal(paid.outstandingCents, 0);
+  const cancelled = calc({ cancelled: [1] });
+  assert.equal(cancelled.bookedCents, 0);
+  assert.equal(cancelled.earnedCents, 0);
+  const extended = calc({ rentals: [rental({ end_date: "2027-01-31", direct_total_income: 2820 })], period: "2027-01", today: "2027-01-31" });
+  assert.equal(extended.bookedCents, 180_000);
+  assert.equal(extended.earnedCents, 180_000);
+});
+
+test("multiple vehicles calculate utilization over available fleet-days", () => {
+  const secondCar = car(2);
+  const secondBooking = rental({ identification: 2, vehicle_identification: 2, start_date: "2026-12-01", end_date: "2026-12-11", direct_total_income: 600 });
+  const result = calc({ cars: [car(), secondCar], rentals: [rental(), secondBooking], today: "2026-12-31" });
+  assert.equal(result.bookedRentalDays, 27);
+  assert.equal(result.vehicleDays, 62);
+  assert.equal(result.utilization, 27 / 62);
+});
+
+test("principal reduces cash flow but not operating profit; incurred and payment dates differ", () => {
+  const expenses = [
+    expense({ amount: 100, incurred_date: "2026-12-15", treatment: "operating" }),
+    expense({ identification: 2, amount: 200, category: "Finance payment — principal", treatment: "loan_principal" }),
+    expense({ identification: 3, amount: 30, category: "Finance payment — interest", treatment: "operating" }),
+    expense({ identification: 4, amount: 90, date: "2026-11-30", incurred_date: "2026-12-20", treatment: "operating" }),
+  ];
+  const transactions = [
+    tx("expense_payment", 20_000, "expense", 2, { expense_category: "Finance payment — principal", expense_treatment: "loan_principal" }),
+    tx("expense_payment", 3_000, "expense", 3, { expense_category: "Finance payment — interest", expense_treatment: "operating" }),
+  ];
+  const result = calc({ expenses, transactions });
+  assert.equal(result.principalPaidCents, 20_000);
+  assert.equal(result.operatingExpenseCents, 19_000);
+  assert.equal(result.interestExpenseCents, 3_000);
+  assert.equal(result.operatingProfitCents, 80_000);
+  assert.equal(result.netCashFlowCents, -23_000);
+});
+
+test("empty rental period still reports incurred expenses and finance cash payments", () => {
+  const result = calc({ rentals: [], expenses: [expense({ amount: 80 })], transactions: [tx("expense_payment", 8_000, "expense", 1)], period: "2026-12" });
+  assert.equal(result.earnedCents, 0);
+  assert.equal(result.operatingExpenseCents, 8_000);
+  assert.equal(result.netOperatingResultCents, -8_000);
+  assert.equal(result.operatingPaidCents, 8_000);
+  assert.equal(result.netCashFlowCents, -8_000);
+});
+
+test("shareholder funding is not reported as business cash and insurance reimbursements offset expenses", () => {
+  const result = calc({ rentals: [], expenses: [
+    expense({ amount: 100 }),
+    expense({ identification: 2, amount: 25, category: "Reimbursement — insurance received", treatment: "insurance_reimbursement" }),
+  ], transactions: [
+    tx("expense_payment", 10_000, "expense", 1, { funding_source: "shareholder" }),
+  ] });
+  assert.equal(result.operatingExpenseCents, 7_500);
+  assert.equal(result.otherRentalIncomeCents, 0);
+  assert.equal(result.operatingPaidCents, 0);
+  assert.equal(result.netCashFlowCents, 0);
+});
+
+test("finance payments without a principal and interest split stay out of profit and remain financing cash outflows", () => {
+  const result = calc({ rentals: [], expenses: [expense({ category: "Finance payment — full payment", amount: 500, treatment: "operating" })] });
+  assert.equal(result.unclassifiedFinanceCents, 50_000);
+  assert.equal(result.operatingExpenseCents, 0);
+  assert.equal(result.otherFinancingPaidCents, 50_000);
+  assert.equal(result.netOperatingResultCents, 0);
+  assert.equal(result.netCashFlowCents, -50_000);
+});
+
+test("other posted cash movements are included once as signed cash flow", () => {
+  const result = calc({ rentals: [], otherCashFlows: [
+    { transaction_date: "2026-12-20", vehicle_identification: null, amount_cents: 100_000 },
+    { transaction_date: "2026-11-20", vehicle_identification: null, amount_cents: -25_000 },
+  ] });
+  assert.equal(result.otherCashFlowCents, 100_000);
+  assert.equal(result.netCashFlowCents, 100_000);
+});

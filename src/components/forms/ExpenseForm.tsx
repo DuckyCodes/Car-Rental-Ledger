@@ -64,8 +64,12 @@ export function ExpenseForm({
           if (value !== "" && value != null && (!Number.isFinite(Number(value)) || Number(value) < 0)) { setErr(`${label} amount must be a non-negative number.`); return; }
         }
         setErr("");
+        const editableExpense = { ...d };
+        delete editableExpense.created_at;
+        delete editableExpense.updated_at;
+        delete editableExpense.deleted_at;
         onSave({
-          ...d,
+          ...editableExpense,
           vehicle_identification:
             d.vehicle_identification === ""
               ? null

@@ -29,7 +29,6 @@ import { today, money, num, API } from "../../../../model";
 import type { Car, Rental, Expense, Valuation } from "../../../../model";
 import { getOverviewPeriod, getAvailableExpenseMonths } from "../overviewCalculations";
 import type { PageContext } from '../OverviewTypes';
-import { VehiclePerformanceTable } from "../../../reports/VehiclePerformanceTable";
 
 export function OverviewVisuals({ context }: { context: PageContext }) {
   const {
@@ -38,7 +37,6 @@ export function OverviewVisuals({ context }: { context: PageContext }) {
     setAllTimeBasis,
     monthRentals,
     chartData,
-    setCalculationDetails,
     setMonth,
     cars,
     rentals,
@@ -104,109 +102,10 @@ export function OverviewVisuals({ context }: { context: PageContext }) {
     totalDepreciation,
     depreciationDescription,
     publicEstimates,
-    performanceCars,
-    vehiclePerformanceFor,
   } = context;
-  const showCalculation = (details: {
-    title: string;
-    definition: string;
-    formula: string;
-    items: { label: string; value: string }[];
-  }) => setCalculationDetails(details);
-  const completedRentals = monthRentals.filter((r) => r.end_date <= today());
-  const operatingMargin = revenue > 0 ? (operatingProfit / revenue) * 100 : 0;
-  const cashFlowMargin = revenue > 0 ? (cashFlow / revenue) * 100 : 0;
-  const { periodStart, periodEnd, completedRentalDays, periodDays } = getOverviewPeriod(month, monthRentals);
-  const bookedDaysPercentage = performanceCars.length
-    ? (rentalDays / (periodDays * performanceCars.length)) * 100
-    : 0;
   return (
     <>
-      <div className="note-box metric-explainer">
-        <Activity size={16} />
-        <span>
-          <strong>How to read these amounts:</strong> Booked rental revenue
-          includes every booking in the selected period, even if it is still
-          active. Completed rental income includes completed bookings only.
-          Operating costs are used to estimate profit and exclude loan
-          principal. Cash expenses are allocated to the selected period and
-          include loan principal.
-        </span>
-      </div>
       <div className="dashboard-grid">
-        <section className="panel chart-panel">
-          <div className="panel-heading">
-            <div>
-              <h3>Income vs costs</h3>
-          <p>Daily income and costs for the selected period</p>
-            </div>
-            <span className="legend">
-              <i className="income-dot" /> Income <i className="cost-dot" />{" "}
-              Costs
-            </span>
-          </div>
-          <div className="chart">
-            <ResponsiveContainer width="100%" height="100%">
-              <AreaChart
-                data={chartData}
-                margin={{ top: 8, right: 10, left: 0, bottom: 0 }}
-              >
-                <defs>
-                  <linearGradient id="incomeFill" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor="#20a879" stopOpacity={0.18} />
-                    <stop offset="100%" stopColor="#20a879" stopOpacity={0} />
-                  </linearGradient>
-                  <linearGradient id="costFill" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor="#f59e0b" stopOpacity={0.15} />
-                    <stop offset="100%" stopColor="#f59e0b" stopOpacity={0} />
-                  </linearGradient>
-                </defs>
-                <CartesianGrid
-                  strokeDasharray="3 3"
-                  vertical={false}
-                  stroke="#e8edf2"
-                />
-                <XAxis
-                  dataKey="day"
-                  tickLine={false}
-                  axisLine={false}
-                  tick={{ fontSize: 12, fill: "#8490a0" }}
-                />
-                <YAxis
-                  tickLine={false}
-                  axisLine={false}
-                  tick={{ fontSize: 11, fill: "#8490a0" }}
-                  tickFormatter={(v) => `$${v}`}
-                  width={55}
-                />
-                <Tooltip
-                  formatter={(v: any) => money(v)}
-                  contentStyle={{
-                    borderRadius: 12,
-                    border: "1px solid #e5eaf0",
-                    fontSize: 12,
-                  }}
-                />
-                <Area
-                  type="monotone"
-                  dataKey="income"
-                  name="Income"
-                  stroke="#20a879"
-                  strokeWidth={2.5}
-                  fill="url(#incomeFill)"
-                />
-                <Area
-                  type="monotone"
-                  dataKey="costs"
-                  name="Costs"
-                  stroke="#f59e0b"
-                  strokeWidth={2.5}
-                  fill="url(#costFill)"
-                />
-              </AreaChart>
-            </ResponsiveContainer>
-          </div>
-        </section>
         <section className="panel">
           <div className="panel-heading">
             <div>
@@ -262,22 +161,6 @@ export function OverviewVisuals({ context }: { context: PageContext }) {
           </div>
         </section>
       </div>
-      <section className="panel vehicle-performance-panel">
-        <div className="panel-heading">
-          <div>
-            <h3>Individual vehicle performance</h3>
-            <p>Compare each vehicle's bookings, utilization, revenue, and estimated profit for this period.</p>
-          </div>
-          <button className="text-button" onClick={() => setTab("Reports")}>
-            Open detailed report <ArrowUpRight size={14} />
-          </button>
-        </div>
-        <VehiclePerformanceTable
-          cars={performanceCars}
-          vehiclePerformanceFor={vehiclePerformanceFor}
-          showCalculation={showCalculation}
-        />
-      </section>
       <div className="bottom-grid">
         <section className="panel">
           <div className="panel-heading">
