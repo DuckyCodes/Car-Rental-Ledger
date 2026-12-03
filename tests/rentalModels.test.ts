@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { calculateInsurancePassThroughCents, calculateMonthlyContractTotal, calculateMonthlyMileage, calculateShortTermPrice, monthlyBillingDates } from "../src/rentalModels";
+import { calculateInsurancePassThroughCents, calculateMileageLedger, calculateMonthlyContractTotal, calculateMonthlyMileage, calculateShortTermPrice, monthlyBillingDates } from "../src/rentalModels";
 import { installmentStatus, planInstallmentAllocations } from "../src/rentalReceivables";
 
 test("monthly mileage disables historical carry-forward unless opted in", () => {
@@ -8,6 +8,18 @@ test("monthly mileage disables historical carry-forward unless opted in", () => 
   assert.deepEqual(calculateMonthlyMileage(1000, 800, 300,"unlimited"), { available_km:1300,actual_km:800,remaining_km:500,excess_km:0,carry_forward_km:500 });
   assert.equal(calculateMonthlyMileage(1000,1600,250,"capped",300).excess_km,350);
   assert.equal(calculateMonthlyMileage(1000,400,0,"capped",300).carry_forward_km,300);
+});
+
+test("mileage ledger recalculation carries corrected odometer usage forward by configured policy",()=>{
+  const ledger=calculateMileageLedger([{odometer_km:1200},{odometer_km:2900}],{startingOdometerKm:0,allowanceKm:1500,policy:"unlimited",excessRate:0.5});
+  assert.deepEqual(ledger.map(({actual_km,available_km,excess_km,carry_forward_km,excess_charge_cents})=>({actual_km,available_km,excess_km,carry_forward_km,excess_charge_cents})),[
+    {actual_km:1200,available_km:1500,excess_km:0,carry_forward_km:300,excess_charge_cents:0},
+    {actual_km:1700,available_km:1800,excess_km:0,carry_forward_km:100,excess_charge_cents:0},
+  ]);
+  const capped=calculateMileageLedger([{odometer_km:1200},{odometer_km:2900}],{startingOdometerKm:0,allowanceKm:1500,policy:"capped",capKm:50,excessRate:0.5});
+  assert.equal(capped[1].available_km,1550);
+  assert.equal(capped[1].excess_km,150);
+  assert.equal(capped[1].excess_charge_cents,7500);
 });
 
 test("short-term daily, weekly package, and discount pricing", () => {

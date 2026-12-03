@@ -124,6 +124,7 @@ export const rentalDaysWithinMonth = (
 export const suggestTreatmentForExpenseCategory = (category: string) => {
   const normalized=String(category||"").toLowerCase();
   if(normalized.includes("reimbursement")&&normalized.includes("insurance")) return "insurance_reimbursement";
+  if(normalized.includes("finance payment")&&normalized.includes("full payment")) return "review";
   if(((normalized.includes("finance")||normalized.includes("loan"))&&normalized.includes("principal"))||normalized.includes("extra principal")) return "loan_principal";
   if(normalized.includes("capital")||normalized.includes("improvement")||normalized.includes("asset purchase")||normalized.includes("vehicle purchase")) return "capital";
   return "operating";

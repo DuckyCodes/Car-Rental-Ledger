@@ -6,6 +6,21 @@ export type MileagePeriod = {
   carry_forward_km: number;
 };
 
+/** Rebuild period calculations from dated readings after a correction. */
+export function calculateMileageLedger(readings: { odometer_km: number }[], input: {
+  startingOdometerKm?: number; allowanceKm: number; policy?: "none" | "unlimited" | "capped"; capKm?: number; excessRate?: number;
+}) {
+  let previousOdometer = Math.max(0, Number(input.startingOdometerKm) || 0);
+  let carryForward = 0;
+  return readings.map((reading) => {
+    const actualKm = Math.max(0, Number(reading.odometer_km) - previousOdometer);
+    const result = calculateMonthlyMileage(input.allowanceKm, actualKm, carryForward, input.policy || "none", input.capKm || 0);
+    previousOdometer = Number(reading.odometer_km);
+    carryForward = result.carry_forward_km;
+    return { ...result, excess_charge_cents: Math.round(result.excess_km * Math.max(0, Number(input.excessRate) || 0) * 100) };
+  });
+}
+
 /** Prorate monthly rent by actual calendar days in each service month. */
 export function calculateMonthlyContractTotal(startDate: string, endDate: string, monthlyRate: number) {
   const start=Date.parse(`${startDate}T12:00:00`), end=Date.parse(`${endDate}T12:00:00`);

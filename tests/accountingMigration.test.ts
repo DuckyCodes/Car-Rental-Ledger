@@ -27,3 +27,35 @@ test("accounting migration is additive, versioned, repeat-safe and flags legacy 
   assert.deepEqual(db.prepare("SELECT recurring_start_date,recurring_end_date,input_tax_credit_status,gst_amount_cents,pst_amount_cents FROM expenses WHERE identification=9").get(),{recurring_start_date:"2025-01-01",recurring_end_date:"2025-03-31",input_tax_credit_status:"eligible",gst_amount_cents:500,pst_amount_cents:250});
   db.close();
 });
+
+test("expense field migration upgrades an existing v1 database and is repeat-safe", () => {
+  const db = new Database(":memory:");
+  db.exec(`
+    CREATE TABLE cars (identification INTEGER PRIMARY KEY, name TEXT NOT NULL);
+    CREATE TABLE rentals (identification INTEGER PRIMARY KEY, renter TEXT NOT NULL);
+    CREATE TABLE expenses (identification INTEGER PRIMARY KEY, amount REAL NOT NULL, recurring_monthly INTEGER NOT NULL DEFAULT 0);
+    CREATE TABLE valuations (identification INTEGER PRIMARY KEY, market_value REAL NOT NULL);
+    CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY,name TEXT NOT NULL,applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+    INSERT INTO expenses VALUES (12, 55.25, 1);
+    INSERT INTO schema_migrations(version,name) VALUES (1,'legacy v1');
+    INSERT INTO schema_migrations(version,name) VALUES (2,'insurance schema migration');
+  `);
+  installAccountingSchema(db);
+  installAccountingSchema(db);
+  const columns = (db.prepare("PRAGMA table_info(expenses)").all() as any[]);
+  const names = columns.map((column) => column.name);
+  assert.ok(names.includes("recurring_start_date"));
+  assert.ok(names.includes("recurring_end_date"));
+  assert.equal(columns.find((column) => column.name === "recurring_start_date").notnull, 0);
+  assert.equal(columns.find((column) => column.name === "recurring_end_date").notnull, 0);
+  assert.deepEqual(db.prepare("SELECT amount,recurring_monthly,recurring_start_date,recurring_end_date FROM expenses WHERE identification=12").get(), {
+    amount: 55.25, recurring_monthly: 1, recurring_start_date: null, recurring_end_date: null,
+  });
+  db.prepare("UPDATE expenses SET recurring_start_date=?,recurring_end_date=? WHERE identification=12").run("2026-01-01", "2026-02-01");
+  db.prepare("UPDATE expenses SET recurring_start_date=NULL,recurring_end_date=NULL WHERE identification=12").run();
+  assert.deepEqual(db.prepare("SELECT recurring_start_date,recurring_end_date FROM expenses WHERE identification=12").get(), {
+    recurring_start_date: null, recurring_end_date: null,
+  });
+  assert.equal((db.prepare("SELECT COUNT(*) AS count FROM schema_migrations WHERE version=102").get() as any).count, 1);
+  db.close();
+});
