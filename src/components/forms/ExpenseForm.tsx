@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { NumericInput } from "../NumericInput";
 import { Upload } from "lucide-react";
 import { Field, FormActions } from "../Ui";
 import {
@@ -87,9 +88,8 @@ export function ExpenseForm({
         <input type="date" value={d.incurred_date || d.date} onChange={(e) => set("incurred_date", e.target.value)} />
       </Field>
       <Field label="Amount (CAD)">
-        <input
+        <NumericInput
           required
-          type="number"
           min={isMissedFinancePayment ? "0" : "0.01"}
           step="0.01"
           value={d.amount}
@@ -138,7 +138,7 @@ export function ExpenseForm({
         <input value={d.vendor || ""} onChange={(e) => set("vendor", e.target.value)} placeholder="Supplier / payee" />
       </Field>
       <Field label="Tax amount (CAD)">
-        <input type="number" min="0" step="0.01" value={d.tax_amount_cents == null ? "" : Number(d.tax_amount_cents) / 100} onChange={(e) => set("tax_amount_cents", e.target.value)} />
+        <NumericInput min="0" step="0.01" value={d.tax_amount_cents == null ? "" : Number(d.tax_amount_cents) / 100} onChange={(e) => set("tax_amount_cents", e.target.value)} />
       </Field>
       <Field label="Tax treatment">
         <select value={d.tax_treatment || "review"} onChange={(e) => set("tax_treatment", e.target.value)}>

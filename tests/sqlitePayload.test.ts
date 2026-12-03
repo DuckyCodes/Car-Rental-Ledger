@@ -1,0 +1,45 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import Database from "better-sqlite3";
+import { normalizeSqlitePayload } from "../server/sqlitePayload";
+import { numericInputText } from "../src/components/NumericInput";
+
+test("numeric fields keep editable text, clear zero, and preserve saved values", () => {
+  assert.equal(numericInputText(0), "");
+  assert.equal(numericInputText("0"), "");
+  assert.equal(numericInputText(1800), "1800");
+  assert.equal(numericInputText("1500"), "1500");
+  assert.equal(numericInputText("0.50"), "0.50");
+  assert.equal(numericInputText(""), "");
+  assert.equal(numericInputText(null), "");
+});
+
+test("SQLite payloads coerce valid scalar rental values and preserve nullable fields", () => {
+  const db=new Database(":memory:");
+  db.exec("CREATE TABLE rentals(identification INTEGER PRIMARY KEY, vehicle_identification INTEGER NOT NULL, renter TEXT NOT NULL, rental_type TEXT NOT NULL, monthly_rate REAL NOT NULL, entity_identification INTEGER, notes TEXT NOT NULL DEFAULT '')");
+  const schema=db.prepare("PRAGMA table_info(rentals)").all() as any[];
+  const input=normalizeSqlitePayload("rentals",{vehicle_identification:"4",renter:"Renter",rental_type:"monthly",monthly_rate:"1800.50",entity_identification:null,notes:""},schema,"POST /api/rentals",()=>{});
+  const result=db.prepare("INSERT INTO rentals(vehicle_identification,renter,rental_type,monthly_rate,entity_identification,notes) VALUES (@vehicle_identification,@renter,@rental_type,@monthly_rate,@entity_identification,@notes)").run(input);
+  assert.equal((db.prepare("SELECT monthly_rate FROM rentals WHERE identification=?").get(result.lastInsertRowid) as any).monthly_rate,1800.5);
+  const update=normalizeSqlitePayload("rentals",{monthly_rate:"1500",entity_identification:null},schema,"PUT /api/rentals/1",()=>{});
+  db.prepare("UPDATE rentals SET monthly_rate=@monthly_rate,entity_identification=@entity_identification WHERE identification=1").run(update);
+  assert.deepEqual(db.prepare("SELECT monthly_rate,entity_identification FROM rentals WHERE identification=1").get(),{monthly_rate:1500,entity_identification:null});
+  db.close();
+});
+
+test("monthly and short-term rental payloads bind; object and array fields fail before SQLite", () => {
+  const schema=[{name:"rental_type",type:"TEXT",notnull:1},{name:"monthly_rate",type:"REAL",notnull:1},{name:"daily_rate",type:"REAL",notnull:1},{name:"notes",type:"TEXT",notnull:1}];
+  for(const payload of [{rental_type:"monthly",monthly_rate:"1800",daily_rate:"0",notes:""},{rental_type:"short_term",monthly_rate:"0",daily_rate:"85.50",notes:""}])
+    assert.doesNotThrow(()=>normalizeSqlitePayload("rentals",payload,schema,"POST /api/rentals",()=>{}));
+  for(const invalid of [{notes:{unexpected:true}},{notes:["unexpected"]},{monthly_rate:"NaN"},{monthly_rate:"Infinity"}])
+    assert.throws(()=>normalizeSqlitePayload("rentals",invalid,schema,"POST /api/rentals",()=>{}),/field/);
+  const diagnostics:any[]=[];
+  assert.throws(()=>normalizeSqlitePayload("rentals",{notes:["private"]},schema,"POST /api/rentals",row=>diagnostics.push(row)),/field "notes"/);
+  assert.deepEqual(diagnostics[0],{event:"sqlite_payload_rejected",table:"rentals",endpoint:"POST /api/rentals",field:"notes",valueType:"array",isNull:false,isArray:true,isObject:true});
+});
+
+test("backup JSON round trips scalar database records without changing their types", () => {
+  const row={identification:3,rental_type:"monthly",monthly_rate:1800.5,entity_identification:null};
+  const restored=JSON.parse(JSON.stringify({version:2,tables:{rentals:[row]}}));
+  assert.deepEqual(restored.tables.rentals[0],row);
+});

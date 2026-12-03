@@ -8,6 +8,7 @@ import { adjustRentalContract, ensureRentalBaseContractTerm, getLedgerAccountBal
 import { installInsuranceSchema, insuranceBackupTables } from './insuranceSchema';
 import { allocateCentsByWeights, installmentStatus, planInstallmentAllocations } from '../src/rentalReceivables';
 import { calculateInsurancePassThroughCents } from '../src/rentalModels';
+import { normalizeSqlitePayload } from './sqlitePayload';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(__dirname, '..');
@@ -718,10 +719,10 @@ app.post('/api/rentals/:identification/monthly-ledger/odometer', (req,res) => {
 app.post('/api/:table', (req,res) => {
   const t=req.params.table;
   if(!allowed.has(t)) return res.status(404).json({error:'Not found'});
-  let body=req.body ?? {};
-  try { if(t==='expenses') body=normalizeExpensePayload(body); }
+  let body:any;
+  try { body=normalizeSqlitePayload(t,req.body??{},db.prepare(`PRAGMA table_info(${t})`).all() as any[],`POST /api/${t}`); if(t==='expenses') body=normalizeExpensePayload(body); }
   catch(e:any) { return res.status(400).json({error:e.message}); }
-  const cols=Object.keys(body).filter(k=>/^[a-z_]+$/.test(k));
+  const cols=Object.keys(body);
   if(!cols.length) return res.status(400).json({error:'No fields'});
   try {
     if(t==='expenses') requireRole('manager'); else requireRole('staff');
@@ -773,7 +774,10 @@ app.put('/api/:table/:identification', (req,res) => {
   const t=req.params.table;
   if(!allowed.has(t)) return res.status(404).json({error:'Not found'});
   const identification=Number(req.params.identification);
-  let body=req.body ?? {};
+  let body:any;
+  try { body=normalizeSqlitePayload(t,req.body??{},db.prepare(`PRAGMA table_info(${t})`).all() as any[],`PUT /api/${t}/:identification`); }
+  catch(e:any) { return res.status(400).json({error:e.message}); }
+  const requestColumns=Object.keys(body);
   try {
     if(t==='expenses') requireRole('manager'); else requireRole('staff');
     if(t==='expenses') {
@@ -808,7 +812,7 @@ app.put('/api/:table/:identification', (req,res) => {
       if(termsChanged&&hasPayments) throw new Error('This rental already has payments. Use a dated contract adjustment to preserve the payment and accounting history.');
     }
   } catch(e:any) { return res.status(400).json({error:e.message}); }
-  const cols=Object.keys(req.body ?? {}).filter(k=>/^[a-z_]+$/.test(k));
+  const cols=[...requestColumns];
   if(t==='expenses') for(const key of ['amount','treatment','recurring_monthly']) if(!cols.includes(key)) cols.push(key);
   try {
     const result=db.transaction(() => {
@@ -896,9 +900,10 @@ app.post('/api/restore', (req,res) => {
         for(const table of ['accounting_entities','accounts','financial_accounts','cars','valuations','rentals','expenses','insurance_records','insurance_record_audit','insurance_reimbursements','insurance_reimbursement_audit','vehicle_insurance_premiums','rental_contract_terms','contract_adjustments','monthly_contract_terms','rental_billing_schedule','rental_mileage_ledger','rental_adjustments','rental_payments','rental_installments','rental_installment_adjustments','rental_payment_allocations','rental_insurance_charges','rental_contract_events','rental_authorization_audit','expense_payments','journal_entries','journal_lines','accounting_review_flags','source_record_audit']) {
           const rows=(input.tables[table]||[]) as Record<string,unknown>[];
           for(const row of rows) {
-            const columns=Object.keys(row).filter((column)=>/^[a-z_]+$/.test(column));
+            const safeRow=normalizeSqlitePayload(table,row,db.prepare(`PRAGMA table_info(${table})`).all() as any[],`POST /api/restore tables.${table}`,undefined,true);
+            const columns=Object.keys(safeRow);
             if(!columns.length) continue;
-            db.prepare(`INSERT INTO ${table} (${columns.join(',')}) VALUES (${columns.map((column)=>`@${column}`).join(',')})`).run(row);
+            db.prepare(`INSERT INTO ${table} (${columns.join(',')}) VALUES (${columns.map((column)=>`@${column}`).join(',')})`).run(safeRow);
           }
         }
       } else {
@@ -908,7 +913,7 @@ app.post('/api/restore', (req,res) => {
           expenses:db.prepare('INSERT INTO expenses (identification,vehicle_identification,rental_identification,date,category,description,amount,treatment,receipt_path,notes,recurring_monthly) VALUES (@identification,@vehicle_identification,@rental_identification,@date,@category,@description,@amount,@treatment,@receipt_path,@notes,COALESCE(@recurring_monthly,0))'),
           valuations:db.prepare('INSERT INTO valuations (identification,vehicle_identification,date,odometer_km,market_value,notes) VALUES (@identification,@vehicle_identification,@date,@odometer_km,@market_value,@notes)')
         };
-        for(const table of required) for(const row of input[table]) inserts[table].run(table==='cars'?{...row,loan_current_balance:row.loan_current_balance??0,loan_balance_effective_date:row.loan_balance_effective_date??null}:row);
+        for(const table of required) for(const row of input[table]) { const safeRow=normalizeSqlitePayload(table,row,db.prepare(`PRAGMA table_info(${table})`).all() as any[],`POST /api/restore tables.${table}`,undefined,true); inserts[table].run(table==='cars'?{...safeRow,loan_current_balance:safeRow.loan_current_balance??0,loan_balance_effective_date:safeRow.loan_balance_effective_date??null}:safeRow); }
         for(const table of ['cars','rentals','expenses']) for(const row of db.prepare(`SELECT identification FROM ${table}`).all() as {identification:number}[]) db.prepare('INSERT OR IGNORE INTO accounting_review_flags(source_type,source_identification,reason) VALUES (?,?,?)').run(table==='cars'?'car':table==='rentals'?'rental':'expense',row.identification,'Restored legacy record requires accounting classification');
       }
     });

@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { NumericInput } from "../NumericInput";
 import type { FormEvent } from "react";
 import { api } from "../../api";
 import { money, today } from "../../model";
@@ -67,7 +68,7 @@ export function ExpensePaymentPanel({
       <div><span>Status</span><strong>{summary?.status.replace(/_/g, " ") || "Loading…"}</strong></div>
     </div>
     <form className="form-grid payment-entry-form" onSubmit={submit}>
-      <label className="field"><span>Payment amount (CAD)</span><input required type="number" min="0.01" step="0.01" value={draft.amount} onChange={(e) => set("amount", e.target.value)} /></label>
+      <label className="field"><span>Payment amount (CAD)</span><NumericInput required min="0.01" step="0.01" value={draft.amount} onChange={(e) => set("amount", e.target.value)} /></label>
       <label className="field"><span>Payment date</span><input required type="date" value={draft.transaction_date} onChange={(e) => set("transaction_date", e.target.value)} /></label>
       <label className="field"><span>Method</span><select value={draft.payment_method} onChange={(e) => set("payment_method", e.target.value)}><option>bank transfer</option><option>credit card</option><option>e-transfer</option><option>cash</option><option>cheque</option><option>other</option></select></label>
       <label className="field"><span>Funding source</span><select value={draft.funding_source} onChange={(e) => set("funding_source", e.target.value)}><option value="business_account">Business account</option><option value="shareholder_loan">Paid personally · shareholder loan</option><option value="shareholder_contribution">Paid personally · contribution</option></select></label>

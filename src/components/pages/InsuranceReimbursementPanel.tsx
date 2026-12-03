@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { NumericInput } from "../NumericInput";
 import { api } from "../../api";
 import { money, today } from "../../model";
 
@@ -18,7 +19,7 @@ export function InsuranceReimbursementPanel({ record, onChanged }: { record: any
     {record.reimbursement_expense_identification&&<p>The linked legacy reimbursement of {money(Number(record.legacy_reimbursement_cents||0)/100)} is included in the received total. New receipts will be separately audited.</p>}
     {error&&<p className="negative">{error}</p>}
     {outstanding>0&&<form className="form-grid" onSubmit={submit}>
-      <label>Amount<input required type="number" min="0.01" max={(outstanding/100).toFixed(2)} step="0.01" value={form.amount} onChange={e=>setForm({...form,amount:e.target.value})}/></label>
+      <label>Amount<NumericInput required min="0.01" max={(outstanding/100).toFixed(2)} step="0.01" value={form.amount} onChange={e=>setForm({...form,amount:e.target.value})}/></label>
       <label>Received date<input required type="date" value={form.transaction_date} onChange={e=>setForm({...form,transaction_date:e.target.value})}/></label>
       <label>Payment method<input required value={form.payment_method} onChange={e=>setForm({...form,payment_method:e.target.value})} placeholder="Bank transfer, cash…"/></label>
       <label>Reference<input value={form.transaction_reference} onChange={e=>setForm({...form,transaction_reference:e.target.value})}/></label>
