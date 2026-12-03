@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { NumericInput } from "../../NumericInput";
 import type { FocusEvent } from "react";
 import { Calculator } from "lucide-react";
 import { money, num } from "../../../model";
@@ -33,7 +34,7 @@ function Inputs({ values, update, historicalDeduction }: { values: Record<string
   return <div className="form-grid">{fields.map(([key, label]) => (
     <label className="field" key={key}>
       <span>{label}</span>
-      <input type="number" onFocus={selectOnFocus} step={key === "depreciation" || key === "deductions" ? "0.01" : undefined} min={key === "usage" ? 0 : undefined} value={values[key]} placeholder={key === "deductions" ? historicalDeduction.toFixed(1) : undefined} onChange={(event) => update(key, event.target.value)} />
+      <NumericInput onFocus={selectOnFocus} step={key === "depreciation" || key === "deductions" ? "0.01" : undefined} min={key === "usage" ? 0 : undefined} value={values[key]} placeholder={key === "deductions" ? historicalDeduction.toFixed(1) : undefined} onChange={(event) => update(key, event.target.value)} />
     </label>
   ))}</div>;
 }

@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { NumericInput } from "../NumericInput";
 import { Upload } from "lucide-react";
 import { Field, FormActions } from "../Ui";
 import {
@@ -93,8 +94,7 @@ export function ValuationForm({
         />
       </Field>
       <Field label="Odometer (km)">
-        <input
-          type="number"
+        <NumericInput
           min="0"
           value={d.odometer_km}
           readOnly

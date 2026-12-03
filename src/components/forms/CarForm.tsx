@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { NumericInput } from "../NumericInput";
 import { Upload } from "lucide-react";
 import { Field, FormActions } from "../Ui";
 import {
@@ -91,8 +92,7 @@ export function CarForm({
         />
       </Field>
       <Field label="Model year">
-        <input
-          type="number"
+        <NumericInput
           value={d.year || ""}
           onChange={(e) => set("year", e.target.value)}
         />
@@ -105,8 +105,7 @@ export function CarForm({
         />
       </Field>
       <Field label="Purchase price (CAD)">
-        <input
-          type="number"
+        <NumericInput
           min="0"
           step="0.01"
           value={d.purchase_price}
@@ -133,16 +132,14 @@ export function CarForm({
         </div>
       </div>
       <Field label="Current odometer (km)">
-        <input
-          type="number"
+        <NumericInput
           min="0"
           value={d.odometer_km}
           onChange={(e) => set("odometer_km", e.target.value)}
         />
       </Field>
       <Field label="Personal insurance per month (CAD)">
-        <input
-          type="number"
+        <NumericInput
           min="0"
           step="0.01"
           value={d.personal_insurance_monthly}
@@ -150,8 +147,7 @@ export function CarForm({
         />
       </Field>
       <Field label="Commercial insurance per rental day (CAD)">
-        <input
-          type="number"
+        <NumericInput
           min="0"
           step="0.01"
           value={d.commercial_insurance_daily}
@@ -162,8 +158,7 @@ export function CarForm({
         <div className="section-divider">Vehicle loan details (optional)</div>
       </div>
       <Field label="Original loan amount (CAD)">
-        <input
-          type="number"
+        <NumericInput
           min="0"
           step="0.01"
           value={d.loan_original_amount}
@@ -171,8 +166,7 @@ export function CarForm({
         />
       </Field>
       <Field label="Annual interest rate (%)">
-        <input
-          type="number"
+        <NumericInput
           min="0"
           step="0.01"
           value={d.loan_annual_interest_rate}
@@ -180,8 +174,7 @@ export function CarForm({
         />
       </Field>
       <Field label="Loan term (months)">
-        <input
-          type="number"
+        <NumericInput
           min="0"
           step="1"
           value={d.loan_term_months || ""}
@@ -196,8 +189,7 @@ export function CarForm({
         />
       </Field>
       <Field label="Current outstanding loan balance (CAD)">
-        <input
-          type="number"
+        <NumericInput
           min="0"
           step="0.01"
           value={d.loan_current_balance ?? ""}
@@ -220,8 +212,7 @@ export function CarForm({
         </div>
       </div>
       <Field label="Monthly loan payment (CAD)">
-        <input
-          type="number"
+        <NumericInput
           min="0"
           step="0.01"
           value={d.loan_monthly_payment || ""}
@@ -229,8 +220,7 @@ export function CarForm({
         />
       </Field>
       <Field label="Total loan interest (CAD)">
-        <input
-          type="number"
+        <NumericInput
           min="0"
           step="0.01"
           value={d.loan_total_interest || ""}
@@ -260,8 +250,7 @@ export function CarForm({
       {d.depreciation_model === "declining_balance" ? (
         <>
           <Field label="Annual decline rate">
-            <input
-              type="number"
+            <NumericInput
               min="0"
               max="1"
               step="0.01"
@@ -270,8 +259,7 @@ export function CarForm({
             />
           </Field>
           <Field label="Residual value (CAD)">
-            <input
-              type="number"
+            <NumericInput
               min="0"
               step="0.01"
               value={d.residual_value}
@@ -281,8 +269,7 @@ export function CarForm({
         </>
       ) : (
         <Field label="Estimated depreciation / km (CAD)">
-          <input
-            type="number"
+          <NumericInput
             min="0"
             step="0.01"
             value={d.depreciation_per_km}

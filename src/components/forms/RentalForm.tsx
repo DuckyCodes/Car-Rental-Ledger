@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { NumericInput } from "../NumericInput";
 import { Upload } from "lucide-react";
 import { Field, FormActions } from "../Ui";
 import {
@@ -164,8 +165,7 @@ export function RentalForm({
       {d.rental_type !== "monthly" && d.booking_source === "Turo" && (
         <>
           <Field label="Turo gross trip income (CAD; includes fees, taxes and charging reimbursements)">
-            <input
-              type="number"
+            <NumericInput
               min="0"
               step="0.01"
               value={d.turo_gross_income}
@@ -173,8 +173,7 @@ export function RentalForm({
             />
           </Field>
           <Field label="Turo discounts (reference only; excluded from totals)">
-            <input
-              type="number"
+            <NumericInput
               min="0"
               step="0.01"
               value={d.turo_discount}
@@ -182,8 +181,7 @@ export function RentalForm({
             />
           </Field>
           <Field label="Turo fees (subtracted from trip earnings)">
-            <input
-              type="number"
+            <NumericInput
               min="0"
               step="0.01"
               value={d.turo_fee}
@@ -191,8 +189,7 @@ export function RentalForm({
             />
           </Field>
           <Field label="Provincial sales tax (subtracted from trip earnings)">
-            <input
-              type="number"
+            <NumericInput
               min="0"
               step="0.01"
               value={d.turo_provincial_sales_tax}
@@ -200,8 +197,7 @@ export function RentalForm({
             />
           </Field>
           <Field label="Goods and services tax (subtracted from trip earnings)">
-            <input
-              type="number"
+            <NumericInput
               min="0"
               step="0.01"
               value={d.turo_goods_services_tax}
@@ -209,8 +205,7 @@ export function RentalForm({
             />
           </Field>
           <Field label="On-trip charging reimbursement (subtracted from trip earnings)">
-            <input
-              type="number"
+            <NumericInput
               min="0"
               step="0.01"
               value={d.on_trip_charging_fee}
@@ -218,8 +213,7 @@ export function RentalForm({
             />
           </Field>
           <Field label="Post-trip charging reimbursement (subtracted from trip earnings)">
-            <input
-              type="number"
+            <NumericInput
               min="0"
               step="0.01"
               value={d.post_trip_charging_fee}
@@ -227,8 +221,7 @@ export function RentalForm({
             />
           </Field>
           <Field label="Other Turo fees (reference only; excluded from totals)">
-            <input
-              type="number"
+            <NumericInput
               min="0"
               step="0.01"
               value={d.other_platform_fee}
@@ -241,27 +234,27 @@ export function RentalForm({
         <>
           <div className="field wide"><div className="section-divider">Direct rental income</div></div>
           <Field label="Total direct rental income (CAD; overrides daily income)">
-            <input type="number" min="0" step="0.01" value={d.direct_total_income} onChange={(e) => set("direct_total_income", e.target.value)} />
+            <NumericInput min="0" step="0.01" value={d.direct_total_income} onChange={(e) => set("direct_total_income", e.target.value)} />
           </Field>
           <div className="field wide"><div className="section-divider">Pass-through reimbursements (excluded from profit)</div></div>
           <Field label="On-trip charging fee (CAD; deducted from deposit)">
-            <input type="number" min="0" step="0.01" value={d.on_trip_charging_fee} onChange={(e) => set("on_trip_charging_fee", e.target.value)} />
+            <NumericInput min="0" step="0.01" value={d.on_trip_charging_fee} onChange={(e) => set("on_trip_charging_fee", e.target.value)} />
           </Field>
           <Field label="Post-trip charging fee (CAD; deducted from deposit)">
-            <input type="number" min="0" step="0.01" value={d.post_trip_charging_fee} onChange={(e) => set("post_trip_charging_fee", e.target.value)} />
+            <NumericInput min="0" step="0.01" value={d.post_trip_charging_fee} onChange={(e) => set("post_trip_charging_fee", e.target.value)} />
           </Field>
           <Field label="Tickets (CAD; deducted from deposit)">
-            <input type="number" min="0" step="0.01" value={d.ticket_fee} onChange={(e) => set("ticket_fee", e.target.value)} />
+            <NumericInput min="0" step="0.01" value={d.ticket_fee} onChange={(e) => set("ticket_fee", e.target.value)} />
           </Field>
           <div className="field wide"><div className="section-divider">Income-producing fees (deducted from deposit and included in profit)</div></div>
           <Field label="Late fee (CAD; deducted from deposit)">
-            <input type="number" min="0" step="0.01" value={d.late_fee} onChange={(e) => set("late_fee", e.target.value)} />
+            <NumericInput min="0" step="0.01" value={d.late_fee} onChange={(e) => set("late_fee", e.target.value)} />
           </Field>
           <Field label="Add-on fee (CAD; deducted from deposit)">
-            <input type="number" min="0" step="0.01" value={d.add_on_fee} onChange={(e) => set("add_on_fee", e.target.value)} />
+            <NumericInput min="0" step="0.01" value={d.add_on_fee} onChange={(e) => set("add_on_fee", e.target.value)} />
           </Field>
           <Field label="Drop-off fee (CAD; deducted from deposit)">
-            <input type="number" min="0" step="0.01" value={d.drop_off_fee} onChange={(e) => set("drop_off_fee", e.target.value)} />
+            <NumericInput min="0" step="0.01" value={d.drop_off_fee} onChange={(e) => set("drop_off_fee", e.target.value)} />
           </Field>
         </>
       )}
@@ -293,36 +286,35 @@ export function RentalForm({
       {d.rental_type === "monthly" ? <>
         <div className="field wide"><div className="section-divider">Monthly rental terms</div></div>
         <Field label="Contract status"><input readOnly value={!initial.identification ? "Draft" : d.early_termination_date ? "Terminated" : d.start_date > today() ? "Upcoming" : d.end_date < today() ? "Completed" : "Active"}/></Field>
-        <Field label="Monthly contracted price (CAD)"><input type="number" min="0" step="0.01" value={d.monthly_rate||0} onChange={e=>set("monthly_rate",e.target.value)}/></Field>
-        <Field label="Included kilometres per contract month"><input type="number" min="0" value={d.included_km_per_month||0} onChange={e=>set("included_km_per_month",e.target.value)}/></Field>
+        <Field label="Monthly contracted price (CAD)"><NumericInput min="0" step="0.01" value={d.monthly_rate||0} onChange={e=>set("monthly_rate",e.target.value)}/></Field>
+        <Field label="Included kilometres per contract month"><NumericInput min="0" value={d.included_km_per_month||0} onChange={e=>set("included_km_per_month",e.target.value)}/></Field>
         <Field label="Mileage rollover"><select value={d.carry_forward_policy&&d.carry_forward_policy!=="none"?"enabled":"disabled"} onChange={e=>set("carry_forward_policy",e.target.value==="disabled"?"none":"unlimited")}><option value="disabled">Disabled</option><option value="enabled">Enabled</option></select></Field>
-        <Field label="Excess kilometre rate (CAD/km)"><input type="number" min="0" step="0.01" value={d.excess_km_rate||0} onChange={e=>set("excess_km_rate",e.target.value)}/></Field>
-        <Field label="FSD monthly charge (CAD)"><input type="number" min="0" step="0.01" value={d.fsd_monthly_charge??(Number(d.fsd_monthly_charge_cents||0)/100)} onChange={e=>set("fsd_monthly_charge",e.target.value)}/></Field>
-        <Field label="Premium Connectivity monthly charge (CAD)"><input type="number" min="0" step="0.01" value={d.premium_connectivity_monthly_charge??(Number(d.premium_connectivity_monthly_charge_cents||0)/100)} onChange={e=>set("premium_connectivity_monthly_charge",e.target.value)}/></Field>
-        <Field label="Other recurring monthly charges (CAD)"><input type="number" min="0" step="0.01" value={d.other_recurring_monthly_charge??(Number(d.other_recurring_monthly_charge_cents||0)/100)} onChange={e=>set("other_recurring_monthly_charge",e.target.value)}/></Field>
+        <Field label="Excess kilometre rate (CAD/km)"><NumericInput min="0" step="0.01" value={d.excess_km_rate||0} onChange={e=>set("excess_km_rate",e.target.value)}/></Field>
+        <Field label="FSD monthly charge (CAD)"><NumericInput min="0" step="0.01" value={d.fsd_monthly_charge??(Number(d.fsd_monthly_charge_cents||0)/100)} onChange={e=>set("fsd_monthly_charge",e.target.value)}/></Field>
+        <Field label="Premium Connectivity monthly charge (CAD)"><NumericInput min="0" step="0.01" value={d.premium_connectivity_monthly_charge??(Number(d.premium_connectivity_monthly_charge_cents||0)/100)} onChange={e=>set("premium_connectivity_monthly_charge",e.target.value)}/></Field>
+        <Field label="Other recurring monthly charges (CAD)"><NumericInput min="0" step="0.01" value={d.other_recurring_monthly_charge??(Number(d.other_recurring_monthly_charge_cents||0)/100)} onChange={e=>set("other_recurring_monthly_charge",e.target.value)}/></Field>
         <div className="field wide"><div className="section-divider">Insurance arrangement</div></div>
         <Field label="How insurance is charged"><select value={d.insurance_arrangement||"included"} onChange={e=>{set("insurance_arrangement",e.target.value);set("insurance_included_in_rent",e.target.value==="included"?1:0);set("insurance_actual_cost_passthrough",e.target.value==="actual_cost_pass_through"?1:0);}}><option value="included">Insurance included in rental price</option><option value="fixed_contribution">Fixed monthly renter contribution</option><option value="actual_cost_pass_through">Actual monthly insurance cost passed through</option></select></Field>
-        {d.insurance_arrangement==="fixed_contribution"&&<Field label="Fixed monthly insurance contribution (CAD)"><input type="number" min="0" step="0.01" value={d.insurance_fixed_monthly_contribution??(Number(d.insurance_fixed_monthly_contribution_cents||0)/100)} onChange={e=>set("insurance_fixed_monthly_contribution",e.target.value)}/></Field>}
+        {d.insurance_arrangement==="fixed_contribution"&&<Field label="Fixed monthly insurance contribution (CAD)"><NumericInput min="0" step="0.01" value={d.insurance_fixed_monthly_contribution??(Number(d.insurance_fixed_monthly_contribution_cents||0)/100)} onChange={e=>set("insurance_fixed_monthly_contribution",e.target.value)}/></Field>}
         {d.insurance_arrangement==="actual_cost_pass_through"&&<Field label="Insurance pass-through terms" wide><textarea rows={2} value={d.insurance_terms||""} onChange={e=>set("insurance_terms",e.target.value)} placeholder="Describe how actual monthly premiums are charged under this contract"/></Field>}
         <div className="field wide"><div className="section-divider">Payment terms</div></div>
-        <Field label="Monthly billing date"><input type="number" min="1" max="28" value={d.billing_due_day||1} onChange={e=>set("billing_due_day",e.target.value)}/></Field>
-        <Field label="Security deposit collected (CAD)"><input type="number" min="0" step="0.01" value={d.deposit_collected||0} onChange={e=>set("deposit_collected",e.target.value)}/></Field>
+        <Field label="Monthly billing date"><NumericInput min="1" max="28" value={d.billing_due_day||1} onChange={e=>set("billing_due_day",e.target.value)}/></Field>
+        <Field label="Security deposit collected (CAD)"><NumericInput min="0" step="0.01" value={d.deposit_collected||0} onChange={e=>set("deposit_collected",e.target.value)}/></Field>
         <Field label="Security deposit to return (CAD)"><input readOnly value={depositToReturn.toFixed(2)}/></Field>
-        <Field label="Agreed contract total (CAD)"><input type="number" min="0" step="0.01" value={contractAmount} onChange={e=>{setContractAmount(e.target.value);setContractConfirmed(true);}} placeholder="Agreed total for the service period"/></Field>
+        <Field label="Agreed contract total (CAD)"><NumericInput min="0" step="0.01" value={contractAmount} onChange={e=>{setContractAmount(e.target.value);setContractConfirmed(true);}} placeholder="Agreed total for the service period"/></Field>
         <Field label="Confirm contract amount for accounting"><input type="checkbox" checked={contractConfirmed} onChange={e=>setContractConfirmed(e.target.checked)}/></Field>
         <p className="cell-sub wide">Insurance included in rent is not added as separate income. Enter actual insurance premiums as vehicle expenses. Fixed contributions remain a separate contract term; only confirmed contract totals are recognized by the rental accounting workflow.</p>
       </> : <>
         <div className="field wide"><div className="section-divider">Short-term pricing</div></div>
         <Field label="Pricing method"><select value={d.use_weekly_package?"weekly":"daily"} onChange={e=>set("use_weekly_package",e.target.value==="weekly")}><option value="daily">Daily rate</option><option value="weekly">Weekly package</option></select></Field>
-        <Field label="Weekly package rate (CAD)"><input type="number" min="0" step="0.01" value={d.weekly_rate||0} onChange={e=>set("weekly_rate",e.target.value)}/></Field>
-        <Field label="Multi-day discount (%)"><input type="number" min="0" max="100" step="0.1" value={d.weekly_discount_percent||0} onChange={e=>set("weekly_discount_percent",e.target.value)}/></Field>
+        <Field label="Weekly package rate (CAD)"><NumericInput min="0" step="0.01" value={d.weekly_rate||0} onChange={e=>set("weekly_rate",e.target.value)}/></Field>
+        <Field label="Multi-day discount (%)"><NumericInput min="0" max="100" step="0.1" value={d.weekly_discount_percent||0} onChange={e=>set("weekly_discount_percent",e.target.value)}/></Field>
         <Field label="Start time"><input type="time" value={d.start_time||""} onChange={e=>set("start_time",e.target.value)}/></Field>
         <Field label="End time"><input type="time" value={d.end_time||""} onChange={e=>set("end_time",e.target.value)}/></Field>
       </>}
       {d.rental_type !== "monthly" && <>
       <Field label="Daily rental income (CAD)">
-        <input
-          type="number"
+        <NumericInput
           min="0"
           step="0.01"
           value={d.daily_rate}
@@ -331,16 +323,14 @@ export function RentalForm({
       </Field>
       {d.rental_type !== "monthly" && <div className="field wide hint-box">Estimated base booking price: CAD {calculateShortTermPrice({startDate:d.start_date,endDate:d.end_date,dailyRate:num(d.daily_rate),weeklyRate:num(d.weekly_rate),useWeeklyPackage:Boolean(d.use_weekly_package),weeklyDiscountPercent:num(d.weekly_discount_percent)}).toFixed(2)}. Weekly rates use full seven-day packages and the daily rate for remaining days.</div>}
       <Field label="Included km per rental day">
-        <input
-          type="number"
+        <NumericInput
           min="0"
           value={d.included_km_per_day}
           onChange={(e) => set("included_km_per_day", e.target.value)}
         />
       </Field>
       <Field label="Extra km charge (CAD)">
-        <input
-          type="number"
+        <NumericInput
           min="0"
           step="0.01"
           value={d.extra_km_rate}
@@ -348,8 +338,7 @@ export function RentalForm({
         />
       </Field>
       <Field label="Additional extra-km income (CAD)">
-        <input
-          type="number"
+        <NumericInput
           min="0"
           step="0.01"
           value={d.extra_km_revenue}
@@ -357,8 +346,7 @@ export function RentalForm({
         />
       </Field>
       <Field label="Other vehicle income (CAD)">
-        <input
-          type="number"
+        <NumericInput
           min="0"
           step="0.01"
           value={d.other_revenue}
@@ -368,7 +356,7 @@ export function RentalForm({
       </>}
       {d.rental_type !== "monthly" && <>
       <Field label="Agreed rental contract total (CAD)">
-        <input type="number" min="0" step="0.01" value={contractAmount}
+        <NumericInput min="0" step="0.01" value={contractAmount}
           onChange={(e) => { setContractAmount(e.target.value); setContractConfirmed(true); }}
           placeholder="Enter the agreed amount" />
       </Field>
@@ -382,8 +370,7 @@ export function RentalForm({
       {d.rental_type !== "monthly" && <>
       <div className="field wide"><div className="section-divider">Additional income-producing fees</div></div>
       <Field label="Damage / scratch fees (CAD; deducted from deposit and included in totals)">
-        <input
-          type="number"
+        <NumericInput
           min="0"
           step="0.01"
           value={d.damage_fee}
@@ -391,8 +378,7 @@ export function RentalForm({
         />
       </Field>
       <Field label="Admin fee (CAD; deducted from deposit and included in totals)">
-        <input
-          type="number"
+        <NumericInput
           min="0"
           step="0.01"
           value={d.admin_fee}
@@ -400,8 +386,7 @@ export function RentalForm({
         />
       </Field>
       <Field label="Cleaning fees (CAD)">
-        <input
-          type="number"
+        <NumericInput
           min="0"
           step="0.01"
           value={d.cleaning_fee}
@@ -409,8 +394,7 @@ export function RentalForm({
         />
       </Field>
       <Field label="Security deposit collected (CAD)">
-        <input
-          type="number"
+        <NumericInput
           min="0"
           step="0.01"
           value={d.deposit_collected}
@@ -431,24 +415,21 @@ export function RentalForm({
         </div>
       </div>
       <Field label="Starting odometer (km)">
-        <input
-          type="number"
+        <NumericInput
           min="0"
           value={d.start_km}
           onChange={(e) => set("start_km", e.target.value)}
         />
       </Field>
       <Field label="Ending odometer (km)">
-        <input
-          type="number"
+        <NumericInput
           min="0"
           value={d.end_km}
           onChange={(e) => set("end_km", e.target.value)}
         />
       </Field>
       {d.rental_type !== "monthly" && <Field label="Rental km (manual override)">
-        <input
-          type="number"
+        <NumericInput
           min="0"
           value={d.manually_entered_total_kilometres}
           onChange={(e) =>

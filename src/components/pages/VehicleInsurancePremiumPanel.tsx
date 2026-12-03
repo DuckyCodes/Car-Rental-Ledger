@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { NumericInput } from "../NumericInput";
 import { api } from "../../api";
 import type { Car } from "../../model";
 import { money, today } from "../../model";
@@ -17,7 +18,7 @@ export function VehicleInsurancePremiumPanel({cars}:{cars:Car[]}){
       <label>Policy / reference<input value={draft.policy_reference} onChange={e=>setDraft(p=>({...p,policy_reference:e.target.value}))} /></label>
       <label>Effective from<input type="date" required value={draft.effective_start} onChange={e=>setDraft(p=>({...p,effective_start:e.target.value}))}/></label>
       <label>Effective through (optional)<input type="date" min={draft.effective_start} value={draft.effective_end} onChange={e=>setDraft(p=>({...p,effective_end:e.target.value}))}/></label>
-      <label>Actual monthly premium (CAD)<input type="number" required min="0" step="0.01" value={draft.monthly_premium} onChange={e=>setDraft(p=>({...p,monthly_premium:e.target.value}))}/></label>
+      <label>Actual monthly premium (CAD)<NumericInput required min="0" step="0.01" value={draft.monthly_premium} onChange={e=>setDraft(p=>({...p,monthly_premium:e.target.value}))}/></label>
       <label>Payment frequency<select value={draft.payment_frequency} onChange={e=>setDraft(p=>({...p,payment_frequency:e.target.value}))}><option value="monthly">Monthly</option><option value="quarterly">Quarterly</option><option value="semiannual">Semiannual</option><option value="annual">Annual</option><option value="other">Other</option></select></label>
       <label className="wide">Notes<input value={draft.notes} onChange={e=>setDraft(p=>({...p,notes:e.target.value}))}/></label>
       {error&&<p className="form-error wide">{error}</p>}<div className="wide"><button className="primary" disabled={busy||!cars.length}>{busy?"Saving…":"Add premium history record"}</button></div>
