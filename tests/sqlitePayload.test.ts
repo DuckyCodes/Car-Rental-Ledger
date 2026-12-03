@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import Database from "better-sqlite3";
-import { normalizeSqlitePayload } from "../server/sqlitePayload";
+import { normalizeSqlitePayload, prepareSqliteUpdate } from "../server/sqlitePayload";
 import { numericInputText } from "../src/components/NumericInput";
 
 test("numeric fields keep editable text, clear zero, and preserve saved values", () => {
@@ -42,4 +42,20 @@ test("backup JSON round trips scalar database records without changing their typ
   const row={identification:3,rental_type:"monthly",monthly_rate:1800.5,entity_identification:null};
   const restored=JSON.parse(JSON.stringify({version:2,tables:{rentals:[row]}}));
   assert.deepEqual(restored.tables.rentals[0],row);
+});
+
+test("expense updates strip matching body IDs, reject mismatches, and retain payment and journal rows", () => {
+  const db=new Database(":memory:");
+  db.exec("CREATE TABLE expenses(identification INTEGER PRIMARY KEY,amount REAL NOT NULL,category TEXT NOT NULL,treatment TEXT NOT NULL); CREATE TABLE expense_payments(identification INTEGER PRIMARY KEY,expense_identification INTEGER,amount_cents INTEGER); CREATE TABLE journal_entries(identification INTEGER PRIMARY KEY,source_identification INTEGER,entry_date TEXT); INSERT INTO expenses VALUES(7,100,'Insurance — fixed','operating'); INSERT INTO expense_payments VALUES(1,7,10000); INSERT INTO journal_entries VALUES(1,7,'2026-12-03')");
+  const schema=db.prepare("PRAGMA table_info(expenses)").all() as any[];
+  const prepared=prepareSqliteUpdate("expenses","7",{identification:7,amount:"125",category:"Insurance — fixed",treatment:"operating"},schema,"PUT /api/expenses/7");
+  assert.equal(prepared.identification,7);
+  assert.equal(prepared.columns.includes("identification"),false);
+  db.prepare(`UPDATE expenses SET ${prepared.columns.map(c=>`${c}=@${c}`).join(",")} WHERE identification=@identification`).run({...prepared.body,identification:prepared.identification});
+  assert.equal((db.prepare("SELECT amount FROM expenses WHERE identification=7").get() as any).amount,125);
+  assert.throws(()=>prepareSqliteUpdate("expenses","7",{identification:8,amount:"130"},schema,"PUT /api/expenses/7"),/must match the URL/);
+  assert.throws(()=>prepareSqliteUpdate("expenses","1.5",{amount:"130"},schema,"PUT /api/expenses/1.5"),/positive safe integer/);
+  assert.equal((db.prepare("SELECT COUNT(*) AS n FROM expense_payments WHERE expense_identification=7").get() as any).n,1);
+  assert.equal((db.prepare("SELECT COUNT(*) AS n FROM journal_entries WHERE source_identification=7").get() as any).n,1);
+  db.close();
 });

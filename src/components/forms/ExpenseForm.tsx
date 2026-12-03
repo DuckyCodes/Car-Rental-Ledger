@@ -12,7 +12,7 @@ import {
 } from "../../model";
 import type { Car, Rental, Expense, Valuation } from "../../model";
 import type { AccountingEntity } from "../../model";
-import { treatmentForExpenseCategory } from "../../financialCalculations";
+import { expenseTreatmentIsConsistent, suggestTreatmentForExpenseCategory } from "../../financialCalculations";
 
 export function ExpenseForm({
   initial,
@@ -34,6 +34,7 @@ export function ExpenseForm({
   const [d, setD] = useState({
     ...blankExpense,
     ...initial,
+    treatment: initial.identification ? initial.treatment : suggestTreatmentForExpenseCategory(initial.category || blankExpense.category),
     amount: Math.abs(num(initial.amount)),
     vehicle_identification: initial.vehicle_identification ?? "",
     rental_identification: initial.rental_identification ?? "",
@@ -41,15 +42,21 @@ export function ExpenseForm({
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   const [accountingConfirmed, setAccountingConfirmed] = useState(initial.accounting_review_status === "confirmed");
+  const [classificationConfirmed, setClassificationConfirmed] = useState(false);
   const isInsuranceReimbursement =
     d.category === "Reimbursement — insurance received";
   const isMissedFinancePayment = d.category.toLowerCase().includes("finance payment") && d.category.toLowerCase().includes("missed");
+  const suggestedTreatment=suggestTreatmentForExpenseCategory(d.category);
+  const classificationMismatch=!expenseTreatmentIsConsistent(d.category,d.treatment);
   const set = (k: string, v: any) => setD((p: any) => ({ ...p, [k]: v }));
   return (
     <form
       className="form-grid"
       onSubmit={(e) => {
         e.preventDefault();
+        if(classificationMismatch&&!classificationConfirmed){setErr(`This category suggests ${suggestedTreatment.replace(/_/g," ")}. Correct the treatment or confirm that the current classification is intentional.`);return;}
+        if(d.recurring_monthly&&d.recurring_start_date&&d.recurring_end_date&&d.recurring_end_date<d.recurring_start_date){setErr("Recurring end date cannot be earlier than its start date.");return;}
+        setErr("");
         onSave({
           ...d,
           vehicle_identification:
@@ -62,21 +69,22 @@ export function ExpenseForm({
               : num(d.rental_identification),
           amount: isInsuranceReimbursement ? -Math.abs(num(d.amount)) : Math.abs(num(d.amount)),
           recurring_monthly: isInsuranceReimbursement ? 0 : d.recurring_monthly ? 1 : 0,
-          treatment: treatmentForExpenseCategory(
-            d.category,
-            d.category,
-            d.treatment,
-          ),
+          treatment: d.treatment,
           entity_identification: d.entity_identification ? num(d.entity_identification) : null,
           vendor: String(d.vendor || ""),
           incurred_date: d.incurred_date || d.date,
           tax_amount_cents: d.tax_amount_cents === "" || d.tax_amount_cents == null ? null : Math.round(Number(d.tax_amount_cents) * 100),
           tax_treatment: d.tax_treatment || "review",
+          input_tax_credit_status:d.input_tax_credit_status||"pending_review",
+          gst_amount_cents:d.gst_amount_cents===""||d.gst_amount_cents==null?null:Math.round(Number(d.gst_amount_cents)*100),
+          pst_amount_cents:d.pst_amount_cents===""||d.pst_amount_cents==null?null:Math.round(Number(d.pst_amount_cents)*100),
+          recurring_start_date:d.recurring_monthly?(d.recurring_start_date||d.date):null,
+          recurring_end_date:d.recurring_monthly?(d.recurring_end_date||null):null,
           accounting_review_status: accountingConfirmed && d.entity_identification ? "confirmed" : "unassigned",
         });
       }}
     >
-      <Field label="Date">
+      <Field label="Payment / transaction date">
         <input
           type="date"
           required
@@ -102,10 +110,8 @@ export function ExpenseForm({
           onChange={(e) => {
             const category = e.target.value;
             set("category", category);
-            set(
-              "treatment",
-              treatmentForExpenseCategory(category, d.category, d.treatment),
-            );
+            if(d.treatment!=="shareholder_advance")set("treatment",suggestTreatmentForExpenseCategory(category));
+            setClassificationConfirmed(false);
           }}
         >
           {categories.map((c) => (
@@ -117,7 +123,7 @@ export function ExpenseForm({
       <Field label="Accounting treatment">
         <select
           value={d.treatment}
-          onChange={(e) => set("treatment", e.target.value)}
+          onChange={(e) => {set("treatment", e.target.value);setClassificationConfirmed(false);}}
         >
           <option value="operating">Operating expense / interest</option>
           <option value="loan_principal">Loan principal (cash only)</option>
@@ -128,6 +134,7 @@ export function ExpenseForm({
           )}
         </select>
       </Field>
+      {classificationMismatch&&<div className="field wide"><div className="hint-box"><strong>Classification needs review.</strong> Category “{d.category}” suggests “{suggestedTreatment.replace(/_/g," ") }”. The current “{String(d.treatment||"").replace(/_/g," ") }” classification is preserved. Correct it or explicitly confirm the current treatment before saving.</div><label><input type="checkbox" checked={classificationConfirmed} onChange={e=>setClassificationConfirmed(e.target.checked)}/> I confirm this different accounting treatment is intentional.</label></div>}
       <Field label="Business entity">
         <select value={d.entity_identification || ""} onChange={(e) => set("entity_identification", e.target.value)}>
           <option value="">Unassigned / needs review</option>
@@ -140,6 +147,8 @@ export function ExpenseForm({
       <Field label="Tax amount (CAD)">
         <NumericInput min="0" step="0.01" value={d.tax_amount_cents == null ? "" : Number(d.tax_amount_cents) / 100} onChange={(e) => set("tax_amount_cents", e.target.value)} />
       </Field>
+      <Field label="GST amount (CAD)"><NumericInput min="0" step="0.01" value={d.gst_amount_cents==null?"":Number(d.gst_amount_cents)/100} onChange={e=>set("gst_amount_cents",e.target.value)}/></Field>
+      <Field label="PST amount (CAD)"><NumericInput min="0" step="0.01" value={d.pst_amount_cents==null?"":Number(d.pst_amount_cents)/100} onChange={e=>set("pst_amount_cents",e.target.value)}/></Field>
       <Field label="Tax treatment">
         <select value={d.tax_treatment || "review"} onChange={(e) => set("tax_treatment", e.target.value)}>
           <option value="review">Needs accountant review</option>
@@ -150,6 +159,7 @@ export function ExpenseForm({
           <option value="input_tax_credit_review">Potential input tax credit — review</option>
         </select>
       </Field>
+      <Field label="Input tax credit status"><select value={d.input_tax_credit_status||"pending_review"} onChange={e=>set("input_tax_credit_status",e.target.value)}><option value="pending_review">Pending review</option><option value="eligible">Eligible</option><option value="not_eligible">Not eligible</option><option value="not_applicable">Not applicable</option></select><small>Tax credit eligibility requires review. The app does not automatically claim credits.</small></Field>
       <Field label="Confirm entity and accounting classification">
         <input type="checkbox" checked={accountingConfirmed} onChange={(e) => setAccountingConfirmed(e.target.checked)} />
       </Field>
@@ -161,6 +171,7 @@ export function ExpenseForm({
           onChange={(e) => set("recurring_monthly", e.target.checked ? 1 : 0)}
         />
       </Field>
+      {Boolean(d.recurring_monthly)&&<><div className="field wide"><div className="hint-box">This is a monthly forecast template. It does not create duplicate expense or payment records. The date range controls the months included in forecasts.</div></div><Field label="Recurring start date"><input type="date" required value={d.recurring_start_date||d.date} onChange={e=>set("recurring_start_date",e.target.value)}/></Field><Field label="Recurring end date (optional)"><input type="date" min={d.recurring_start_date||d.date} value={d.recurring_end_date||""} onChange={e=>set("recurring_end_date",e.target.value||null)}/></Field></>}
       <Field label="Vehicle">
         <select
           value={d.vehicle_identification}
@@ -260,6 +271,7 @@ export function ExpenseForm({
         />
       </Field>
       <div className="wide">
+        {err&&<p className="form-error">{err}</p>}
         <div className="hint-box">
           Loan principal reduces a loan liability, interest is an expense, and
           capital purchases are assets. If the corporation pays a personal

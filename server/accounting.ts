@@ -200,6 +200,11 @@ export function installAccountingSchema(db: Database.Database) {
       ["expenses", "incurred_date", "TEXT"],
       ["expenses", "tax_amount_cents", "INTEGER"],
       ["expenses", "tax_treatment", "TEXT NOT NULL DEFAULT 'review'"],
+      ["expenses", "recurring_start_date", "TEXT"],
+      ["expenses", "recurring_end_date", "TEXT"],
+      ["expenses", "input_tax_credit_status", "TEXT NOT NULL DEFAULT 'pending_review'"],
+      ["expenses", "gst_amount_cents", "INTEGER"],
+      ["expenses", "pst_amount_cents", "INTEGER"],
       ["expenses", "accounting_review_status", "TEXT NOT NULL DEFAULT 'unassigned'"],
       ["expenses", "deleted_at", "TEXT"],
     ] as const) addColumn(db, table, column, definition);

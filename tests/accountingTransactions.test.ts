@@ -58,6 +58,25 @@ test("expense accrual creates AP; multiple dated payments reduce AP and sharehol
   db.close();
 });
 
+test("editing an accrued expense reverses and reposts it without deleting payment history",()=>{
+  const {db}=setup();
+  let expense=db.prepare("SELECT * FROM expenses WHERE identification=1").get() as any;
+  postExpenseAccrual(db,expense);
+  recordExpensePayment(db,{expense_identification:1,entity_identification:1,amount_cents:2500,transaction_date:"2027-01-10",payment_method:"bank transfer",funding_source:"business_account",idempotency_key:"expense-edit-history"});
+  const originalAccrual=db.prepare("SELECT identification FROM journal_entries WHERE source_type='expense' AND source_identification=1 AND status='posted'").get() as any;
+  reverseActiveSourceJournals(db,"expense",1,"2027-01-12","Expense edited");
+  db.prepare("UPDATE expenses SET amount=125,accounting_version=2 WHERE identification=1").run();
+  expense=db.prepare("SELECT * FROM expenses WHERE identification=1").get() as any;
+  postExpenseAccrual(db,expense,"2027-01-12");
+  const payment=(db.prepare("SELECT * FROM expense_payments WHERE expense_identification=1 AND status='posted'").get() as any);
+  assert.equal(payment.amount_cents,2500);
+  assert.equal((db.prepare("SELECT status FROM journal_entries WHERE identification=?").get(originalAccrual.identification) as any).status,"posted");
+  assert.equal((db.prepare("SELECT COUNT(*) AS n FROM journal_entries WHERE reverses_entry_identification=? AND status='reversal'").get(originalAccrual.identification) as any).n,1);
+  assert.equal((db.prepare("SELECT COUNT(*) AS n FROM journal_entries WHERE source_type='expense' AND source_identification=1 AND source_version=2 AND status='posted'").get() as any).n,1);
+  assert.equal((db.prepare("SELECT COUNT(*) AS n FROM journal_entries WHERE source_type='expense_payment'").get() as any).n,1);
+  db.close();
+});
+
 test("pending payments are stored without changing cash or revenue", () => {
   const {db}=setup();
   const payment=recordRentalPayment(db,{rental_identification:1,entity_identification:1,payment_type:"rental_receipt",amount_cents:10000,transaction_date:"2026-12-20",payment_method:"credit card",idempotency_key:"pending1",status:"pending"}) as any;
