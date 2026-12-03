@@ -4,14 +4,18 @@ import Database from 'better-sqlite3';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { adjustRentalContract, ensureRentalBaseContractTerm, getLedgerAccountBalanceCents, installAccountingSchema, postExpenseAccrual, postJournal, postRentalRecognitionThrough, recordExpensePayment, recordRentalPayment, reverseActiveSourceJournals } from './accounting';
+import { adjustRentalContract, ensureRentalBaseContractTerm, getLedgerAccountBalanceCents, installAccountingSchema, postExpenseAccrual, postJournal, postRentalRecognitionThrough, recordExpensePayment, recordRentalPayment, recordInsuranceReimbursement, voidInsuranceReimbursement, reverseActiveSourceJournals } from './accounting';
+import { installInsuranceSchema, insuranceBackupTables } from './insuranceSchema';
+import { allocateCentsByWeights, installmentStatus, planInstallmentAllocations } from '../src/rentalReceivables';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(__dirname, '..');
 const dataDir = path.join(root, 'data');
 const receiptDir = path.join(dataDir, 'receipts');
 fs.mkdirSync(receiptDir, { recursive: true });
-const db = new Database(path.join(dataDir, 'rental-ledger.sqlite'));
+const databasePath=process.env.RENTAL_LEDGER_DB_PATH||path.join(dataDir,'rental-ledger.sqlite');
+fs.mkdirSync(path.dirname(databasePath),{recursive:true});
+const db = new Database(databasePath);
 db.pragma('journal_mode = WAL');
 db.pragma('foreign_keys = ON');
 db.exec(`
@@ -27,6 +31,61 @@ if (!rentalColumns.some(column => column.name === 'commercial_insurance_used')) 
   if (!rentalColumns.some(column => column.name === name)) db.exec(`ALTER TABLE rentals ADD COLUMN ${name} ${definition}`);
 }
 if (!(db.prepare('PRAGMA table_info(rentals)').all() as {name:string}[]).some(column => column.name === 'drop_off_fee')) db.exec('ALTER TABLE rentals ADD COLUMN drop_off_fee REAL NOT NULL DEFAULT 0');
+for (const [name, definition] of [['rental_type',"TEXT NOT NULL DEFAULT 'short_term' CHECK(rental_type IN ('monthly','short_term'))"],['weekly_rate','REAL NOT NULL DEFAULT 0'],['monthly_rate','REAL NOT NULL DEFAULT 0'],['included_km_per_month','REAL NOT NULL DEFAULT 0'],['carry_forward_policy',"TEXT NOT NULL DEFAULT 'none' CHECK(carry_forward_policy IN ('none','unlimited','capped'))"],['carry_forward_cap_km','REAL NOT NULL DEFAULT 0'],['excess_km_rate','REAL NOT NULL DEFAULT 0'],['billing_frequency',"TEXT NOT NULL DEFAULT 'monthly' CHECK(billing_frequency IN ('monthly','weekly','one_time'))"],['billing_due_day','INTEGER NOT NULL DEFAULT 1'],['insurance_responsibility',"TEXT NOT NULL DEFAULT 'owner' CHECK(insurance_responsibility IN ('owner','renter','shared'))"],['start_time',"TEXT NOT NULL DEFAULT ''"],['end_time',"TEXT NOT NULL DEFAULT ''"],['weekly_discount_percent','REAL NOT NULL DEFAULT 0'],['use_weekly_package','INTEGER NOT NULL DEFAULT 0'],['early_termination_date','TEXT'],['availability_override_reason',"TEXT NOT NULL DEFAULT ''"]] as const) {
+  if (!(db.prepare('PRAGMA table_info(rentals)').all() as {name:string}[]).some(column => column.name === name)) db.exec(`ALTER TABLE rentals ADD COLUMN ${name} ${definition}`);
+}
+db.exec(`CREATE TABLE IF NOT EXISTS monthly_contract_terms (
+  identification INTEGER PRIMARY KEY, rental_identification INTEGER NOT NULL REFERENCES rentals(identification) ON DELETE CASCADE,
+  effective_date TEXT NOT NULL, contract_start TEXT NOT NULL, contract_end TEXT NOT NULL, monthly_rate_cents INTEGER NOT NULL,
+  included_km_per_month REAL NOT NULL DEFAULT 0, carry_forward_policy TEXT NOT NULL DEFAULT 'none', carry_forward_cap_km REAL NOT NULL DEFAULT 0,
+  excess_km_rate_cents INTEGER NOT NULL DEFAULT 0, billing_frequency TEXT NOT NULL DEFAULT 'monthly', insurance_responsibility TEXT NOT NULL DEFAULT 'owner', reason TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS rental_billing_schedule (
+  identification INTEGER PRIMARY KEY, rental_identification INTEGER NOT NULL REFERENCES rentals(identification) ON DELETE CASCADE,
+  service_start TEXT NOT NULL, service_end TEXT NOT NULL, due_date TEXT NOT NULL, amount_cents INTEGER NOT NULL,
+  status TEXT NOT NULL DEFAULT 'scheduled' CHECK(status IN ('scheduled','invoiced','paid','void')), created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE(rental_identification,service_start,service_end));
+CREATE TABLE IF NOT EXISTS rental_mileage_ledger (
+  identification INTEGER PRIMARY KEY, rental_identification INTEGER NOT NULL REFERENCES rentals(identification) ON DELETE CASCADE,
+  period_start TEXT NOT NULL, period_end TEXT NOT NULL, reading_date TEXT NOT NULL, odometer_km REAL NOT NULL,
+  actual_km REAL NOT NULL DEFAULT 0, available_km REAL NOT NULL DEFAULT 0, excess_km REAL NOT NULL DEFAULT 0,
+  carry_forward_km REAL NOT NULL DEFAULT 0, excess_charge_cents INTEGER NOT NULL DEFAULT 0,
+  adjustment_reason TEXT NOT NULL DEFAULT '', previous_payload TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE(rental_identification,period_start,period_end));
+CREATE TABLE IF NOT EXISTS rental_adjustments (
+  identification INTEGER PRIMARY KEY, rental_identification INTEGER NOT NULL REFERENCES rentals(identification) ON DELETE CASCADE,
+  effective_date TEXT NOT NULL, adjustment_type TEXT NOT NULL, amount_cents INTEGER NOT NULL DEFAULT 0,
+  details TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS rental_installments (
+  identification INTEGER PRIMARY KEY, rental_identification INTEGER NOT NULL REFERENCES rentals(identification) ON DELETE CASCADE,
+  installment_number INTEGER NOT NULL, service_start TEXT NOT NULL, service_end TEXT NOT NULL, issue_date TEXT NOT NULL, due_date TEXT NOT NULL,
+  original_amount_cents INTEGER NOT NULL CHECK(original_amount_cents>=0), status_override TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE(rental_identification,installment_number));
+CREATE TABLE IF NOT EXISTS rental_installment_adjustments (
+  identification INTEGER PRIMARY KEY, installment_identification INTEGER NOT NULL REFERENCES rental_installments(identification),
+  effective_date TEXT NOT NULL, amount_cents INTEGER NOT NULL CHECK(amount_cents!=0), reason TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS rental_payment_allocations (
+  identification INTEGER PRIMARY KEY, payment_identification INTEGER REFERENCES rental_payments(identification),
+  installment_identification INTEGER NOT NULL REFERENCES rental_installments(identification), amount_cents INTEGER NOT NULL CHECK(amount_cents!=0),
+  allocation_type TEXT NOT NULL DEFAULT 'payment' CHECK(allocation_type IN ('payment','refund','reversal','manual_adjustment')),
+  reverses_allocation_identification INTEGER REFERENCES rental_payment_allocations(identification), reason TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS rental_contract_events (
+  identification INTEGER PRIMARY KEY, rental_identification INTEGER NOT NULL REFERENCES rentals(identification) ON DELETE CASCADE,
+  event_type TEXT NOT NULL, effective_date TEXT NOT NULL, previous_payload TEXT, new_payload TEXT, reason TEXT NOT NULL DEFAULT '',
+  actor_name TEXT NOT NULL DEFAULT 'Local operator', actor_role TEXT NOT NULL DEFAULT 'administrator', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS rental_authorization_audit (
+  identification INTEGER PRIMARY KEY, actor_name TEXT NOT NULL, actor_role TEXT NOT NULL, action TEXT NOT NULL,
+  rental_identification INTEGER, previous_payload TEXT, new_payload TEXT, reason TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE INDEX IF NOT EXISTS rental_installments_due_idx ON rental_installments(due_date,status_override);
+CREATE INDEX IF NOT EXISTS rental_allocations_installment_idx ON rental_payment_allocations(installment_identification);
+CREATE INDEX IF NOT EXISTS rental_schedule_due_idx ON rental_billing_schedule(due_date,status);`);
+db.exec(`INSERT OR IGNORE INTO rental_installments(rental_identification,installment_number,service_start,service_end,issue_date,due_date,original_amount_cents)
+ SELECT s.rental_identification,(SELECT COUNT(*) FROM rental_billing_schedule p WHERE p.rental_identification=s.rental_identification AND (p.due_date<s.due_date OR (p.due_date=s.due_date AND p.identification<=s.identification))),s.service_start,s.service_end,s.service_start,s.due_date,s.amount_cents
+ FROM rental_billing_schedule s`);
+for (const [table,column,definition] of [['rental_adjustments','actor_name',"TEXT NOT NULL DEFAULT 'Local operator'"],['rental_adjustments','actor_role',"TEXT NOT NULL DEFAULT 'administrator'"]] as const) {
+  if (!(db.prepare(`PRAGMA table_info(${table})`).all() as {name:string}[]).some((item)=>item.name===column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+}
 const expenseColumns = db.prepare('PRAGMA table_info(expenses)').all() as {name:string}[];
 if (!expenseColumns.some(column => column.name === 'recurring_monthly')) db.exec('ALTER TABLE expenses ADD COLUMN recurring_monthly INTEGER NOT NULL DEFAULT 0');
 const carColumns = db.prepare('PRAGMA table_info(cars)').all() as {name:string}[];
@@ -55,54 +114,17 @@ for (const [table, columnsToRename] of Object.entries(legacyColumns)) {
   }
 }
 installAccountingSchema(db);
-// Version 2 adds a period-level insurance register. Existing expenses and journals
-// remain the accounting source of truth; links below prevent duplicate postings.
-db.transaction(() => {
-  db.exec(`CREATE TABLE IF NOT EXISTS insurance_records (
-    identification INTEGER PRIMARY KEY,
-    vehicle_identification INTEGER NOT NULL REFERENCES cars(identification),
-    rental_identification INTEGER REFERENCES rentals(identification) ON DELETE SET NULL,
-    period_start TEXT NOT NULL,
-    period_end TEXT NOT NULL,
-    coverage_start TEXT NOT NULL,
-    coverage_end TEXT NOT NULL,
-    provider TEXT NOT NULL DEFAULT '',
-    policy_reference TEXT NOT NULL DEFAULT '',
-    amount_cents INTEGER NOT NULL CHECK(amount_cents >= 0),
-    currency TEXT NOT NULL DEFAULT 'CAD',
-    responsibility TEXT NOT NULL CHECK(responsibility IN ('company','renter','shareholder')),
-    actual_payer TEXT NOT NULL DEFAULT '',
-    recipient TEXT NOT NULL DEFAULT '',
-    payment_date TEXT,
-    payment_status TEXT NOT NULL DEFAULT 'unpaid' CHECK(payment_status IN ('unpaid','partial','paid','direct','not_applicable')),
-    payment_method TEXT NOT NULL DEFAULT '',
-    reimbursement_expected_cents INTEGER NOT NULL DEFAULT 0 CHECK(reimbursement_expected_cents >= 0),
-    expense_identification INTEGER REFERENCES expenses(identification) ON DELETE SET NULL,
-    reimbursement_expense_identification INTEGER REFERENCES expenses(identification) ON DELETE SET NULL,
-    receipt_path TEXT NOT NULL DEFAULT '',
-    notes TEXT NOT NULL DEFAULT '',
-    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    CHECK(period_end >= period_start), CHECK(coverage_end >= coverage_start)
-  );
-  CREATE INDEX IF NOT EXISTS insurance_records_vehicle_period_idx ON insurance_records(vehicle_identification,period_start,period_end);
-  CREATE INDEX IF NOT EXISTS insurance_records_rental_idx ON insurance_records(rental_identification);
-  CREATE TABLE IF NOT EXISTS insurance_record_audit (
-    identification INTEGER PRIMARY KEY,
-    insurance_identification INTEGER NOT NULL REFERENCES insurance_records(identification),
-    action TEXT NOT NULL CHECK(action IN ('created','updated')),
-    previous_payload TEXT,
-    new_payload TEXT NOT NULL,
-    recorded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-  );
-  INSERT OR IGNORE INTO schema_migrations(version,name) VALUES (2,'monthly insurance records and audit');`);
-})();
+installInsuranceSchema(db);
 db.transaction(() => {
   const throughDate = new Date().toISOString().slice(0,10);
   const rentals = db.prepare("SELECT * FROM rentals WHERE deleted_at IS NULL AND entity_identification IS NOT NULL AND contract_amount_cents IS NOT NULL").all() as any[];
   for (const rental of rentals) postRentalRecognitionThrough(db,rental,throughDate);
 })();
 const app = express(); app.use(cors({ origin: 'http://127.0.0.1:5173' })); app.use(express.json({ limit: '15mb' }));
+const actorName=String(process.env.RENTAL_LEDGER_ACTOR||'Local operator').slice(0,120);
+const actorRole=String(process.env.RENTAL_LEDGER_ROLE||'administrator');
+const roleRank:Record<string,number>={ 'read-only':0, staff:1, manager:2, administrator:3 };
+const requireRole=(minimum:'staff'|'manager'|'administrator')=>{ if((roleRank[actorRole]??-1)<roleRank[minimum]) throw new Error(`This action requires ${minimum} access; server role is ${actorRole}`); };
 const autoTraderProvinceCode:Record<string,string> = { BC: 'bc', AB: 'ab', SK: 'sk', MB: 'mb', ON: 'on', QC: 'qc', NB: 'nb', NS: 'ns', PE: 'pe', NL: 'nl' };
 const publicMarketSources = {
   listings: 'https://www.autotrader.ca/valuations/',
@@ -263,6 +285,9 @@ const rentalPaymentSummary = (rentalId:number) => {
   const received = Number(totals.received_cents), refunded = Number(totals.refunded_cents);
   const net = received - refunded;
   const contract = rental?.contract_amount_cents == null ? null : Number(rental.contract_amount_cents);
+  const installments=installmentsForRental(rentalId);
+  const installmentOutstanding=installments.reduce((sum:any,row:any)=>sum+(row.status==='cancelled'?0:Math.max(0,row.outstanding_cents)),0);
+  const installmentPaid=installments.reduce((sum:any,row:any)=>sum+row.paid_cents,0);
   const status = contract === null ? 'needs_review' : net <= 0 && refunded > 0 ? 'refunded' : refunded > 0 && net < contract ? 'partially_refunded' : net === 0 ? 'unpaid' : net < contract ? 'partially_paid' : net === contract ? 'paid' : 'overpaid';
   return {
     contract_amount_cents: contract,
@@ -271,12 +296,37 @@ const rentalPaymentSummary = (rentalId:number) => {
     net_received_cents: net,
     remaining_balance_cents: contract === null ? null : Math.max(0, contract - net),
     overpaid_cents: contract === null ? null : Math.max(0, net - contract),
+    installment_paid_cents: installmentPaid,
+    installment_outstanding_cents: installmentOutstanding,
+    unallocated_credit_cents:Math.max(0,net-installmentPaid),
+    installment_count:installments.length,
     payment_status: status,
     deposit_received_cents: Number(totals.deposit_received_cents),
     deposit_refunded_cents: Number(totals.deposit_refunded_cents),
     deposit_retained_cents: Number(totals.deposit_retained_cents),
     deposit_held_cents: Math.max(0, Number(totals.deposit_received_cents) - Number(totals.deposit_refunded_cents) - Number(totals.deposit_retained_cents)),
   };
+};
+const installmentsForRental=(rentalId:number) => {
+  const todayDate=new Date().toISOString().slice(0,10);
+  const rows=db.prepare(`SELECT i.*,i.original_amount_cents+COALESCE((SELECT SUM(a.amount_cents) FROM rental_installment_adjustments a WHERE a.installment_identification=i.identification),0) AS amount_cents,
+    COALESCE((SELECT SUM(a.amount_cents) FROM rental_payment_allocations a JOIN rental_payments p ON p.identification=a.payment_identification WHERE a.installment_identification=i.identification AND p.status='posted'),0)+
+    COALESCE((SELECT SUM(a.amount_cents) FROM rental_payment_allocations a WHERE a.installment_identification=i.identification AND a.payment_identification IS NULL),0) AS paid_cents
+    FROM rental_installments i WHERE i.rental_identification=? ORDER BY i.installment_number`).all(rentalId) as any[];
+  return rows.map((row:any)=>{
+    const amount=Math.max(0,Number(row.amount_cents)),paid=Number(row.paid_cents),balance=Math.max(0,amount-paid);
+    const status=installmentStatus({amountCents:amount,paidCents:paid,dueDate:row.due_date,issueDate:row.issue_date,today:todayDate,cancelled:row.status_override==='cancelled',adjusted:Number(row.original_amount_cents)!==amount});
+    return {...row,amount_cents:amount,paid_cents:paid,outstanding_cents:balance,status};
+  });
+};
+const allocateReceipt=(paymentId:number,rentalId:number) => {
+  const payment:any=db.prepare("SELECT * FROM rental_payments WHERE identification=? AND status='posted' AND payment_type IN ('rental_receipt','rental_refund')").get(paymentId);
+  if(!payment) return;
+  const direction=payment.payment_type==='rental_refund'?-1:1;
+  const already=Number((db.prepare('SELECT COALESCE(SUM(amount_cents),0) AS amount FROM rental_payment_allocations WHERE payment_identification=?').get(paymentId) as any).amount);
+  let remaining=Math.max(0,Number(payment.amount_cents)-Math.abs(already));
+  const plan=planInstallmentAllocations(installmentsForRental(rentalId),remaining,direction as 1|-1);
+  for(const allocation of plan.allocations) db.prepare('INSERT INTO rental_payment_allocations(payment_identification,installment_identification,amount_cents,allocation_type,reason) VALUES (?,?,?,?,?)').run(paymentId,allocation.installment_identification,allocation.amount_cents,direction>0?'payment':'refund','Automatic oldest-due installment allocation');
 };
 app.get('/api/accounting/entities', (_req,res) => {
   res.json(db.prepare('SELECT identification,name,entity_type,active FROM accounting_entities WHERE active=1 ORDER BY identification').all());
@@ -365,19 +415,97 @@ app.get('/api/accounting/payment-history', (req,res) => {
     FROM rental_payments rp JOIN rentals r ON r.identification=rp.rental_identification WHERE rp.entity_identification=? AND rp.transaction_date BETWEEN ? AND ?
     UNION ALL SELECT ep.identification,ep.transaction_date,'expense_payment',ep.amount_cents,ep.payment_method,ep.transaction_reference,ep.status,e.vendor,'expense' AS source_type,ep.expense_identification
     FROM expense_payments ep JOIN expenses e ON e.identification=ep.expense_identification WHERE ep.entity_identification=? AND ep.transaction_date BETWEEN ? AND ?
-    ORDER BY transaction_date DESC,identification DESC`).all(entityId,from,to,entityId,from,to);
+    UNION ALL SELECT ir.identification,ir.transaction_date,'insurance_reimbursement',ir.amount_cents,ir.payment_method,ir.transaction_reference,ir.status,'Insurance reimbursement' AS counterparty,'insurance' AS source_type,ir.insurance_identification AS source_id
+    FROM insurance_reimbursements ir WHERE ir.entity_identification=? AND ir.transaction_date BETWEEN ? AND ?
+    ORDER BY transaction_date DESC,identification DESC`).all(entityId,from,to,entityId,from,to,entityId,from,to);
   res.json(rows);
 });
 app.get('/api/rentals/:identification/payments', (req,res) => {
   const rentalId=Number(req.params.identification);
   const payments=db.prepare('SELECT * FROM rental_payments WHERE rental_identification=? ORDER BY transaction_date DESC,identification DESC').all(rentalId);
   const rental=db.prepare('SELECT identification,start_date,end_date,contract_amount_cents FROM rentals WHERE identification=?').get(rentalId);
-  res.json({payments,summary:rentalPaymentSummary(rentalId),rental});
+  res.json({payments,summary:rentalPaymentSummary(rentalId),rental,installments:installmentsForRental(rentalId),allocations:db.prepare(`SELECT a.* FROM rental_payment_allocations a JOIN rental_installments i ON i.identification=a.installment_identification WHERE i.rental_identification=? ORDER BY a.created_at,a.identification`).all(rentalId)});
+});
+app.get('/api/monthly-contracts', (_req,res) => {
+  const todayDate=new Date().toISOString().slice(0,10), soon=new Date();soon.setDate(soon.getDate()+30);const soonDate=soon.toISOString().slice(0,10);
+  const rows=db.prepare("SELECT * FROM rentals WHERE rental_type='monthly' AND deleted_at IS NULL ORDER BY start_date DESC,identification DESC").all() as any[];
+  res.json(rows.map((rental:any)=>{const event=db.prepare('SELECT event_type FROM rental_contract_events WHERE rental_identification=? ORDER BY effective_date DESC,identification DESC LIMIT 1').get(rental.identification) as any;const status=event?.event_type==='early_termination'?'terminated':event?.event_type==='cancelled'?'cancelled':rental.accounting_review_status!=='confirmed'?'draft':rental.start_date>todayDate?'upcoming':rental.end_date<todayDate?'completed':rental.end_date<=soonDate?'expiring_soon':'active';const installments=installmentsForRental(rental.identification);const summary=rentalPaymentSummary(rental.identification);return {...rental,contract_status:status,total_paid_cents:summary.installment_paid_cents,outstanding_cents:summary.installment_outstanding_cents,overdue_cents:installments.filter((i:any)=>i.status==='overdue').reduce((sum:number,i:any)=>sum+i.outstanding_cents,0),partially_paid_count:installments.filter((i:any)=>i.status==='partially_paid').length,due_next_7_days_cents:installments.filter((i:any)=>i.due_date>=todayDate&&i.due_date<=new Date(Date.now()+7*86400000).toISOString().slice(0,10)).reduce((sum:number,i:any)=>sum+i.outstanding_cents,0),next_due_date:installments.find((i:any)=>['scheduled','unpaid','partially_paid','overdue'].includes(i.status))?.due_date||null};}));
+});
+app.post('/api/rentals/:identification/installment-allocations', (req,res) => {
+  const rentalId=Number(req.params.identification), b=req.body||{};
+  try { const result=db.transaction(()=>{
+    requireRole('manager');
+    const payment:any=db.prepare("SELECT * FROM rental_payments WHERE identification=? AND rental_identification=? AND status='posted' AND payment_type IN ('rental_receipt','rental_refund')").get(Number(b.payment_identification),rentalId);
+    if(!payment) throw new Error('Choose a posted rental receipt or refund');
+    if(!Array.isArray(b.allocations)||!b.allocations.length) throw new Error('Add at least one installment allocation');
+    if(b.replace_existing) {
+      const active=db.prepare('SELECT installment_identification,SUM(amount_cents) AS amount FROM rental_payment_allocations WHERE payment_identification=? GROUP BY installment_identification HAVING amount!=0').all(payment.identification) as any[];
+      for(const row of active) db.prepare('INSERT INTO rental_payment_allocations(payment_identification,installment_identification,amount_cents,allocation_type,reverses_allocation_identification,reason) VALUES (?,?,?,\'reversal\',NULL,?)').run(payment.identification,row.installment_identification,-Number(row.amount),'Reallocated by authorized operator');
+    }
+    const signed=payment.payment_type==='rental_refund'?-1:1;
+    const prior=Math.abs(Number((db.prepare('SELECT COALESCE(SUM(amount_cents),0) AS amount FROM rental_payment_allocations WHERE payment_identification=?').get(payment.identification) as any).amount));
+    const requested=b.allocations.reduce((sum:number,item:any)=>sum+Number(item.amount_cents||0),0);
+    if(!Number.isSafeInteger(requested)||requested<=0||prior+requested>Number(payment.amount_cents)) throw new Error('Allocation exceeds the unallocated payment amount');
+    for(const item of b.allocations) {
+      const installment=installmentsForRental(rentalId).find((row:any)=>row.identification===Number(item.installment_identification));
+      const amount=Number(item.amount_cents);
+      if(!installment||installment.status==='cancelled'||!Number.isSafeInteger(amount)||amount<=0) throw new Error('Choose a valid active installment and positive cent amount');
+      if(amount>(signed>0?installment.outstanding_cents:installment.paid_cents)) throw new Error('Allocation exceeds the installment balance available');
+      db.prepare('INSERT INTO rental_payment_allocations(payment_identification,installment_identification,amount_cents,allocation_type,reason) VALUES (?,?,?,?,?)').run(payment.identification,installment.identification,signed*amount,signed>0?'payment':'refund',String(b.reason||'Manual installment allocation').slice(0,500));
+    }
+    return {installments:installmentsForRental(rentalId),summary:rentalPaymentSummary(rentalId)};
+  })(); res.json(result); } catch(e:any) {res.status(400).json({error:e.message});}
+});
+app.post('/api/rentals/:identification/installments/:installmentId/adjustments', (req,res) => {
+  const rentalId=Number(req.params.identification),installmentId=Number(req.params.installmentId),b=req.body||{};
+  try {const result=db.transaction(()=>{requireRole('manager');const current=installmentsForRental(rentalId).find((row:any)=>row.identification===installmentId);if(!current)throw new Error('Installment not found');const delta=Number(b.amount_cents),reason=String(b.reason||'').trim(),date=String(b.effective_date||'');if(!Number.isSafeInteger(delta)||delta===0||reason.length<5||!/^\d{4}-\d{2}-\d{2}$/.test(date))throw new Error('Enter a non-zero cent adjustment, effective date and reason');if(Number(current.amount_cents)+delta<0)throw new Error('Adjustment cannot reduce the installment below zero');adjustRentalContract(db,{rental_identification:rentalId,effective_date:date,delta_cents:delta,reason:`Installment #${current.installment_number}: ${reason}`});db.prepare('INSERT INTO rental_installment_adjustments(installment_identification,effective_date,amount_cents,reason) VALUES (?,?,?,?)').run(installmentId,date,delta,reason);db.prepare('INSERT INTO rental_adjustments(rental_identification,effective_date,adjustment_type,amount_cents,details,actor_name,actor_role) VALUES (?,? ,\'installment_adjustment\',?,?,?,?)').run(rentalId,date,delta,JSON.stringify({installmentId,reason}),actorName,actorRole);db.prepare('INSERT INTO rental_authorization_audit(actor_name,actor_role,action,rental_identification,previous_payload,new_payload,reason) VALUES (?,?,\'installment_adjustment\',?,?,?,?)').run(actorName,actorRole,rentalId,JSON.stringify(current),JSON.stringify({delta,date}),reason);return installmentsForRental(rentalId);})();res.json({installments:result,summary:rentalPaymentSummary(rentalId)});}catch(e:any){res.status(400).json({error:e.message});}
 });
 app.post('/api/rentals/:identification/contract-adjustments', (req,res) => {
   const rentalId=Number(req.params.identification);
   try {
-    const result=db.transaction(()=>adjustRentalContract(db,{...req.body,rental_identification:rentalId}))();
+    const result=db.transaction(()=>{
+      requireRole('manager');
+      const before:any=db.prepare("SELECT * FROM rentals WHERE identification=? AND rental_type='monthly'").get(rentalId);
+      const adjusted=adjustRentalContract(db,{...req.body,rental_identification:rentalId});
+      if(before) {
+        const after:any=adjusted.rental, reason=String(req.body?.reason||'');
+        const type=after.end_date<before.end_date?'early_termination':after.end_date>before.end_date?'extension':'renewal_or_price_adjustment';
+        if(after.end_date>before.end_date) {
+          const overlap=db.prepare("SELECT identification FROM rentals WHERE vehicle_identification=? AND identification!=? AND deleted_at IS NULL AND start_date<=? AND end_date>=?").get(before.vehicle_identification,rentalId,after.end_date,before.end_date);
+          if(overlap) throw new Error(`Extension overlaps rental #${(overlap as any).identification}`);
+        }
+        db.prepare(`INSERT INTO monthly_contract_terms(rental_identification,effective_date,contract_start,contract_end,monthly_rate_cents,included_km_per_month,carry_forward_policy,carry_forward_cap_km,excess_km_rate_cents,billing_frequency,insurance_responsibility,reason)
+          VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`).run(rentalId,req.body.effective_date,req.body.effective_date,after.end_date,Math.round(Number(after.monthly_rate||0)*100),Number(after.included_km_per_month||0),after.carry_forward_policy||'none',Number(after.carry_forward_cap_km||0),Math.round(Number(after.excess_km_rate||0)*100),after.billing_frequency||'monthly',after.insurance_responsibility||'owner',reason);
+        const actualDelta=Number(after.contract_amount_cents)-Number(before.contract_amount_cents);
+        db.prepare('INSERT INTO rental_adjustments(rental_identification,effective_date,adjustment_type,amount_cents,details,actor_name,actor_role) VALUES (?,?,?,?,?,?,?)').run(rentalId,req.body.effective_date,type,actualDelta,reason,actorName,actorRole);
+        db.prepare('INSERT INTO rental_contract_events(rental_identification,event_type,effective_date,previous_payload,new_payload,reason,actor_name,actor_role) VALUES (?,?,?,?,?,?,?,?)').run(rentalId,type,req.body.effective_date,JSON.stringify(before),JSON.stringify(after),reason,actorName,actorRole);
+        db.prepare('INSERT INTO rental_authorization_audit(actor_name,actor_role,action,rental_identification,previous_payload,new_payload,reason) VALUES (?,?,?, ?,?,?,?)').run(actorName,actorRole,type,rentalId,JSON.stringify(before),JSON.stringify(after),reason);
+        if(after.end_date<before.end_date) {
+          const cancelled=db.prepare("SELECT i.*,i.original_amount_cents+COALESCE((SELECT SUM(a.amount_cents) FROM rental_installment_adjustments a WHERE a.installment_identification=i.identification),0) AS effective_amount FROM rental_installments i WHERE i.rental_identification=? AND i.service_start>=? AND i.status_override!='cancelled'").all(rentalId,req.body.effective_date) as any[];
+          for(const installment of cancelled) { db.prepare("UPDATE rental_installments SET status_override='cancelled' WHERE identification=?").run(installment.identification); if(Number(installment.effective_amount)) db.prepare("INSERT INTO rental_installment_adjustments(installment_identification,effective_date,amount_cents,reason) VALUES (?,?,?,?)").run(installment.identification,req.body.effective_date,-Number(installment.effective_amount),'Future installment cancelled by early termination'); }
+          db.prepare("UPDATE rental_billing_schedule SET status='void' WHERE rental_identification=? AND service_start>? AND status='scheduled'").run(rentalId,req.body.effective_date);
+        }
+        if(after.end_date>before.end_date&&after.billing_frequency!=='one_time') {
+          const statement=db.prepare('INSERT OR IGNORE INTO rental_billing_schedule(rental_identification,service_start,service_end,due_date,amount_cents) VALUES (?,?,?,?,?)');
+          let cursor=new Date(`${before.end_date}T12:00:00`), end=new Date(`${after.end_date}T12:00:00`);
+          while(cursor<end) { const start=cursor.toISOString().slice(0,10), monthEnd=new Date(cursor.getFullYear(),cursor.getMonth()+1,1,12), serviceEnd=monthEnd<end?monthEnd:end; const dueDay=Math.min(28,Math.max(1,Number(after.billing_due_day||1))), due=new Date(cursor.getFullYear(),cursor.getMonth(),dueDay,12); const days=Math.floor((serviceEnd.getTime()-cursor.getTime())/86400000), totalDays=new Date(cursor.getFullYear(),cursor.getMonth()+1,0).getDate(); statement.run(rentalId,start,serviceEnd.toISOString().slice(0,10),(due<cursor?start:due.toISOString().slice(0,10)),Math.round(Number(after.monthly_rate||0)*100*days/totalDays)); cursor=new Date(serviceEnd.toISOString().slice(0,10)+"T12:00:00"); }
+        }
+        const missingInstallments=db.prepare(`SELECT s.* FROM rental_billing_schedule s WHERE s.rental_identification=? AND NOT EXISTS(SELECT 1 FROM rental_installments i WHERE i.rental_identification=s.rental_identification AND i.service_start=s.service_start AND i.service_end=s.service_end) ORDER BY s.due_date,s.identification`).all(rentalId) as any[];
+        if(type==='extension'&&missingInstallments.length&&Number.isSafeInteger(Number(req.body.delta_cents))) { const amounts=allocateCentsByWeights(missingInstallments.map((item:any)=>Number(item.amount_cents)),Number(req.body.delta_cents)); for(let index=0;index<missingInstallments.length;index++){db.prepare('UPDATE rental_billing_schedule SET amount_cents=? WHERE identification=?').run(amounts[index],missingInstallments[index].identification);missingInstallments[index].amount_cents=amounts[index];} }
+        const insertNewInstallment=db.prepare('INSERT INTO rental_installments(rental_identification,installment_number,service_start,service_end,issue_date,due_date,original_amount_cents) VALUES (?,?,?,?,?,?,?)');
+        let nextNumber=Number((db.prepare('SELECT COALESCE(MAX(installment_number),0)+1 AS n FROM rental_installments WHERE rental_identification=?').get(rentalId) as any).n);
+        for(const item of missingInstallments) insertNewInstallment.run(rentalId,nextNumber++,item.service_start,item.service_end,item.service_start,item.due_date,item.amount_cents);
+        if(type==='extension'&&!missingInstallments.length&&Number(req.body.delta_cents)) { const target:any=db.prepare('SELECT identification FROM rental_installments WHERE rental_identification=? AND status_override!=\'cancelled\' ORDER BY installment_number DESC LIMIT 1').get(rentalId);if(target)db.prepare('INSERT INTO rental_installment_adjustments(installment_identification,effective_date,amount_cents,reason) VALUES (?,?,?,?)').run(target.identification,req.body.effective_date,Number(req.body.delta_cents),reason); }
+        if(type==='early_termination'||type==='renewal_or_price_adjustment') {
+          const current=installmentsForRental(rentalId).filter((item:any)=>item.status!=='cancelled');
+          let difference=Number(after.contract_amount_cents)-current.reduce((sum:number,item:any)=>sum+Number(item.amount_cents),0);
+          const targets=type==='early_termination'?current.slice().reverse():current.filter((item:any)=>item.service_end>=req.body.effective_date);
+          for(const item of targets) { if(!difference) break; const currentAmount=Number(item.amount_cents); const change=difference<0?Math.max(difference,-currentAmount):difference; if(change) { db.prepare('INSERT INTO rental_installment_adjustments(installment_identification,effective_date,amount_cents,reason) VALUES (?,?,?,?)').run(item.identification,req.body.effective_date,change,`${type}: ${reason}`); difference-=change; } }
+          if(difference!==0) throw new Error('Could not reconcile installment totals with the adjusted contract value');
+        }
+      }
+      return adjusted;
+    })();
     res.json({...result,summary:rentalPaymentSummary(rentalId)});
   } catch(e:any) { res.status(400).json({error:e.message}); }
 });
@@ -385,8 +513,9 @@ app.post('/api/rentals/:identification/payments', (req,res) => {
   const rentalId=Number(req.params.identification);
   const body={...req.body,rental_identification:rentalId};
   try {
-    const saved=db.transaction(() => recordRentalPayment(db,body))();
-    res.json({payment:saved,summary:rentalPaymentSummary(rentalId)});
+    requireRole('manager');
+    const saved=db.transaction(() => {const payment:any=recordRentalPayment(db,body);const rental:any=db.prepare('SELECT rental_type FROM rentals WHERE identification=?').get(rentalId);if(rental?.rental_type==='monthly'&&body.status!=='pending')allocateReceipt(Number(payment.identification),rentalId);return payment;})();
+    res.json({payment:saved,summary:rentalPaymentSummary(rentalId),installments:installmentsForRental(rentalId)});
   } catch(e:any) { res.status(400).json({error:e.message}); }
 });
 app.post('/api/rentals/:rentalId/payments/:paymentId/void', (req,res) => {
@@ -397,8 +526,10 @@ app.post('/api/rentals/:rentalId/payments/:paymentId/void', (req,res) => {
   if(!reason) return res.status(400).json({error:'Enter a reason for voiding this payment'});
   try {
     db.transaction(() => {
+      requireRole('manager');
       reverseActiveSourceJournals(db,'rental_payment',paymentId,new Date().toISOString().slice(0,10),reason);
       db.prepare("UPDATE rental_payments SET status='void' WHERE identification=?").run(paymentId);
+      db.prepare('INSERT INTO rental_authorization_audit(actor_name,actor_role,action,rental_identification,previous_payload,new_payload,reason) VALUES (?,?,\'payment_void\',?,?,?,?)').run(actorName,actorRole,rentalId,JSON.stringify(payment),JSON.stringify({...payment,status:'void'}),reason);
     })();
     res.json({ok:true,summary:rentalPaymentSummary(rentalId)});
   } catch(e:any) { res.status(400).json({error:e.message}); }
@@ -420,6 +551,7 @@ app.get('/api/expenses/:identification/payments', (req,res) => {
 app.post('/api/expenses/:identification/payments', (req,res) => {
   const expenseId=Number(req.params.identification);
   try {
+    requireRole('manager');
     const result=db.transaction(()=>recordExpensePayment(db,{...req.body,expense_identification:expenseId}))();
     res.json({payment:result,summary:expensePaymentSummary(expenseId)});
   } catch(e:any) { res.status(400).json({error:e.message}); }
@@ -431,6 +563,7 @@ app.post('/api/expenses/:expenseId/payments/:paymentId/void', (req,res) => {
   const reason=String(req.body?.reason||'').trim();
   if(!reason) return res.status(400).json({error:'Enter a reason for voiding this payment'});
   try {
+    requireRole('manager');
     db.transaction(()=>{
       reverseActiveSourceJournals(db,'expense_payment',paymentId,new Date().toISOString().slice(0,10),reason);
       db.prepare("UPDATE expense_payments SET status='void',void_reason=? WHERE identification=?").run(reason,paymentId);
@@ -439,14 +572,45 @@ app.post('/api/expenses/:expenseId/payments/:paymentId/void', (req,res) => {
   } catch(e:any) { res.status(400).json({error:e.message}); }
 });
 app.get('/api/insurance-records', (_req,res) => {
-  const rows=db.prepare(`SELECT i.*, COALESCE((SELECT SUM(ABS(e.amount)*100) FROM expenses e WHERE e.identification=i.reimbursement_expense_identification AND e.deleted_at IS NULL),0) AS reimbursement_recorded_cents FROM insurance_records i ORDER BY i.period_start DESC,i.identification DESC`).all();
+  const rows=db.prepare(`SELECT i.*,
+    CASE WHEN i.responsibility='renter' THEN 'direct' WHEN i.expense_identification IS NULL THEN 'not_applicable'
+      WHEN COALESCE((SELECT SUM(ep.amount_cents) FROM expense_payments ep WHERE ep.expense_identification=i.expense_identification AND ep.status='posted'),0)=0 THEN 'unpaid'
+      WHEN COALESCE((SELECT SUM(ep.amount_cents) FROM expense_payments ep WHERE ep.expense_identification=i.expense_identification AND ep.status='posted'),0)>=ABS(e.amount)*100 THEN 'paid' ELSE 'partial' END AS derived_payment_status,
+    COALESCE((SELECT SUM(ep.amount_cents) FROM expense_payments ep WHERE ep.expense_identification=i.expense_identification AND ep.status='posted'),0) AS insurance_paid_cents,
+    CASE WHEN i.expense_identification IS NULL THEN 0 ELSE MAX(0,ABS(e.amount)*100-COALESCE((SELECT SUM(ep.amount_cents) FROM expense_payments ep WHERE ep.expense_identification=i.expense_identification AND ep.status='posted'),0)) END AS insurance_outstanding_cents,
+    COALESCE((SELECT SUM(ir.amount_cents) FROM insurance_reimbursements ir WHERE ir.insurance_identification=i.identification AND ir.status='posted'),0)+
+    COALESCE((SELECT SUM(ABS(e.amount)*100) FROM expenses e WHERE e.identification=i.reimbursement_expense_identification AND e.deleted_at IS NULL),0) AS reimbursement_recorded_cents,
+    COALESCE((SELECT SUM(ABS(e.amount)*100) FROM expenses e WHERE e.identification=i.reimbursement_expense_identification AND e.deleted_at IS NULL),0) AS legacy_reimbursement_cents,
+    (SELECT COUNT(*) FROM insurance_reimbursements ir WHERE ir.insurance_identification=i.identification) AS reimbursement_count
+    FROM insurance_records i LEFT JOIN expenses e ON e.identification=i.expense_identification ORDER BY i.period_start DESC,i.identification DESC`).all();
   res.json(rows);
+});
+app.get('/api/insurance-records/:identification/reimbursements', (req,res) => {
+  const id=Number(req.params.identification);
+  const record=db.prepare('SELECT * FROM insurance_records WHERE identification=?').get(id);
+  if(!record) return res.status(404).json({error:'Insurance record not found'});
+  res.json(db.prepare('SELECT * FROM insurance_reimbursements WHERE insurance_identification=? ORDER BY transaction_date DESC,identification DESC').all(id));
+});
+app.get('/api/insurance-reimbursement-transactions', (_req,res) => res.json(db.prepare(`SELECT ir.*,i.vehicle_identification,i.rental_identification,i.period_start,i.period_end FROM insurance_reimbursements ir JOIN insurance_records i ON i.identification=ir.insurance_identification ORDER BY ir.transaction_date,ir.identification`).all()));
+app.get('/api/insurance-cash-payments', (_req,res) => res.json(db.prepare(`SELECT ep.*,i.identification AS insurance_identification,i.vehicle_identification,i.rental_identification,i.period_start FROM expense_payments ep JOIN insurance_records i ON i.expense_identification=ep.expense_identification WHERE ep.status='posted' AND ep.funding_source='business_account' ORDER BY ep.transaction_date,ep.identification`).all()));
+app.post('/api/insurance-records/:identification/reimbursements', (req,res) => {
+  try { requireRole('manager'); const result=db.transaction(()=>recordInsuranceReimbursement(db,{...req.body,insurance_identification:Number(req.params.identification)}))(); res.json(result); }
+  catch(e:any) { res.status(400).json({error:e.message}); }
+});
+app.post('/api/insurance-records/:identification/reimbursements/:reimbursementId/void', (req,res) => {
+  const recordId=Number(req.params.identification),id=Number(req.params.reimbursementId);
+  const payment=db.prepare('SELECT * FROM insurance_reimbursements WHERE identification=? AND insurance_identification=?').get(id,recordId) as any;
+  if(!payment) return res.status(404).json({error:'Reimbursement not found'});
+  const reason=String(req.body?.reason||'').trim(); if(!reason) return res.status(400).json({error:'Enter a reason for voiding this reimbursement'});
+  try { requireRole('manager'); db.transaction(()=>voidInsuranceReimbursement(db,id,reason,new Date().toISOString().slice(0,10)))(); res.json({ok:true}); }
+  catch(e:any) { res.status(400).json({error:e.message}); }
 });
 app.post('/api/insurance-records', (req,res) => saveInsuranceRecord(req,res));
 app.put('/api/insurance-records/:identification', (req,res) => saveInsuranceRecord(req,res,Number(req.params.identification)));
 function saveInsuranceRecord(req:any,res:any,id?:number) {
   const b=req.body||{};
   try {
+    requireRole('manager');
     const vehicle=Number(b.vehicle_identification), rentalId=b.rental_identification?Number(b.rental_identification):null;
     if(!Number.isInteger(vehicle)||!db.prepare('SELECT 1 FROM cars WHERE identification=?').get(vehicle)) throw new Error('Choose a valid vehicle');
     if(rentalId) { const rental:any=db.prepare('SELECT vehicle_identification FROM rentals WHERE identification=?').get(rentalId); if(!rental||Number(rental.vehicle_identification)!==vehicle) throw new Error('Rental must belong to the selected vehicle'); }
@@ -457,14 +621,14 @@ function saveInsuranceRecord(req:any,res:any,id?:number) {
     const amount=Math.round(Number(b.amount_cents ?? Number(b.amount||0)*100));
     const reimbursement=Math.round(Number(b.reimbursement_expected_cents||0));
     if(!Number.isSafeInteger(amount)||amount<0||!Number.isSafeInteger(reimbursement)||reimbursement<0||reimbursement>amount) throw new Error('Insurance and reimbursement amounts must be valid; reimbursement cannot exceed the insurance amount');
-    const status=String(b.payment_status||(responsibility==='renter'?'direct':'unpaid'));
-    if(!['unpaid','partial','paid','direct','not_applicable'].includes(status)) throw new Error('Choose a valid payment status');
-    if(responsibility==='renter'&&status!=='direct') throw new Error('Renter-direct insurance does not create a company payment status');
-    if(responsibility==='company'&&!b.expense_identification) throw new Error('Link company-responsible insurance to its expense so accounting is recorded only once');
-    if(b.expense_identification) { const exp:any=db.prepare('SELECT vehicle_identification,rental_identification,treatment,category FROM expenses WHERE identification=? AND deleted_at IS NULL').get(Number(b.expense_identification)); if(!exp||Number(exp.vehicle_identification)!==vehicle) throw new Error('Linked expense must belong to this vehicle'); if(String(exp.category).toLowerCase().includes('reimbursement')) throw new Error('Link the original insurance expense here, not its reimbursement'); }
+    const status=responsibility==='renter'?'direct':b.expense_identification?'unpaid':'not_applicable';
+    if(responsibility!=='renter'&&!b.expense_identification) throw new Error('Company or shareholder-responsible insurance must link to its original expense');
+    if(responsibility==='renter'&&(b.expense_identification||b.reimbursement_expense_identification)) throw new Error('Renter-direct insurance cannot link company expenses or reimbursements');
+    if(b.expense_identification) { const exp:any=db.prepare('SELECT vehicle_identification,rental_identification,treatment,category,amount FROM expenses WHERE identification=? AND deleted_at IS NULL').get(Number(b.expense_identification)); if(!exp||Number(exp.vehicle_identification)!==vehicle) throw new Error('Linked expense must belong to this vehicle'); if(!String(exp.category).toLowerCase().includes('insurance')||String(exp.category).toLowerCase().includes('reimbursement')) throw new Error('Link an original insurance expense, not a reimbursement or unrelated expense'); if(Math.round(Math.abs(Number(exp.amount))*100)!==amount) throw new Error('Insurance record amount must match its original expense amount'); const duplicate=db.prepare('SELECT identification FROM insurance_records WHERE expense_identification=? AND identification!=COALESCE(?,0)').get(Number(b.expense_identification),id||0); if(duplicate) throw new Error('An insurance expense can only be linked to one insurance period'); }
     if(b.reimbursement_expense_identification) { const exp:any=db.prepare('SELECT vehicle_identification,treatment,category FROM expenses WHERE identification=? AND deleted_at IS NULL').get(Number(b.reimbursement_expense_identification)); if(!exp||Number(exp.vehicle_identification)!==vehicle||!(String(exp.treatment)==='insurance_reimbursement'||String(exp.category).toLowerCase().includes('insurance reimbursement'))) throw new Error('Link a matching insurance reimbursement entry'); }
     const data={vehicle_identification:vehicle,rental_identification:rentalId,period_start:start,period_end:end,coverage_start:covStart,coverage_end:covEnd,provider:String(b.provider||'').slice(0,200),policy_reference:String(b.policy_reference||'').slice(0,120),amount_cents:amount,currency:String(b.currency||'CAD').slice(0,3),responsibility,actual_payer:String(b.actual_payer||(responsibility==='company'?'Corporation':responsibility==='renter'?'Renter':'Shareholder')).slice(0,120),recipient:String(b.recipient||'').slice(0,200),payment_date:b.payment_date||null,payment_status:status,payment_method:String(b.payment_method||'').slice(0,80),reimbursement_expected_cents:reimbursement,expense_identification:b.expense_identification?Number(b.expense_identification):null,reimbursement_expense_identification:b.reimbursement_expense_identification?Number(b.reimbursement_expense_identification):null,receipt_path:String(b.receipt_path||'').slice(0,500),notes:String(b.notes||'').slice(0,2000)};
     const saved=db.transaction(()=>{ const before=id?db.prepare('SELECT * FROM insurance_records WHERE identification=?').get(id) as any:null; if(id&&!before) throw new Error('Insurance record not found');
+      if(before) { const hasReimbursements=Number((db.prepare("SELECT COUNT(*) AS n FROM insurance_reimbursements WHERE insurance_identification=?").get(id) as any).n)>0; const hasPostedExpense=before.expense_identification&&db.prepare("SELECT 1 FROM journal_entries WHERE source_type='expense' AND source_identification=? LIMIT 1").get(before.expense_identification); const immutable=['vehicle_identification','rental_identification','period_start','period_end','coverage_start','coverage_end','amount_cents','responsibility','expense_identification','reimbursement_expense_identification','reimbursement_expected_cents']; if((hasReimbursements||hasPostedExpense)&&immutable.some(key=>String((data as any)[key]??'')!==String(before[key]??''))) throw new Error('This insurance period has posted accounting activity. Use a dated adjustment; historical accounting fields cannot be rewritten.'); }
       if(id&&before.expense_identification&&Number(before.expense_identification)!==Number(data.expense_identification)) throw new Error('Do not unlink a posted expense from a historical insurance period');
       if(id) db.prepare(`UPDATE insurance_records SET vehicle_identification=@vehicle_identification,rental_identification=@rental_identification,period_start=@period_start,period_end=@period_end,coverage_start=@coverage_start,coverage_end=@coverage_end,provider=@provider,policy_reference=@policy_reference,amount_cents=@amount_cents,currency=@currency,responsibility=@responsibility,actual_payer=@actual_payer,recipient=@recipient,payment_date=@payment_date,payment_status=@payment_status,payment_method=@payment_method,reimbursement_expected_cents=@reimbursement_expected_cents,expense_identification=@expense_identification,reimbursement_expense_identification=@reimbursement_expense_identification,receipt_path=@receipt_path,notes=@notes,updated_at=CURRENT_TIMESTAMP WHERE identification=@id`).run({...data,id});
       else id=Number(db.prepare(`INSERT INTO insurance_records(vehicle_identification,rental_identification,period_start,period_end,coverage_start,coverage_end,provider,policy_reference,amount_cents,currency,responsibility,actual_payer,recipient,payment_date,payment_status,payment_method,reimbursement_expected_cents,expense_identification,reimbursement_expense_identification,receipt_path,notes) VALUES (@vehicle_identification,@rental_identification,@period_start,@period_end,@coverage_start,@coverage_end,@provider,@policy_reference,@amount_cents,@currency,@responsibility,@actual_payer,@recipient,@payment_date,@payment_status,@payment_method,@reimbursement_expected_cents,@expense_identification,@reimbursement_expense_identification,@receipt_path,@notes)`).run(data).lastInsertRowid);
@@ -473,6 +637,39 @@ function saveInsuranceRecord(req:any,res:any,id?:number) {
   } catch(e:any) {res.status(400).json({error:e.message});}
 }
 app.get('/api/:table', (req,res) => { const t=req.params.table; if(!allowed.has(t)) return res.status(404).json({error:'Not found'}); const where=['cars','rentals','expenses'].includes(t)?'WHERE deleted_at IS NULL':''; const rows=db.prepare(`SELECT * FROM ${t} ${where} ORDER BY identification DESC`).all(); res.json(rows); });
+app.get('/api/rentals/:identification/monthly-ledger', (req,res) => {
+  const id=Number(req.params.identification);
+  if(!db.prepare("SELECT 1 FROM rentals WHERE identification=? AND rental_type='monthly'").get(id)) return res.status(404).json({error:'Monthly contract not found'});
+  res.json({schedule:db.prepare('SELECT * FROM rental_billing_schedule WHERE rental_identification=? ORDER BY due_date,identification').all(id), mileage:db.prepare('SELECT * FROM rental_mileage_ledger WHERE rental_identification=? ORDER BY period_start,identification').all(id), history:db.prepare('SELECT * FROM monthly_contract_terms WHERE rental_identification=? ORDER BY effective_date,identification').all(id), adjustments:db.prepare('SELECT * FROM rental_adjustments WHERE rental_identification=? ORDER BY effective_date,identification').all(id)});
+});
+app.post('/api/rentals/:identification/monthly-ledger/odometer', (req,res) => {
+  try {
+    const id=Number(req.params.identification), b=req.body||{};
+    const saved=db.transaction(()=>{
+      const rental:any=db.prepare("SELECT * FROM rentals WHERE identification=? AND rental_type='monthly' AND deleted_at IS NULL").get(id);
+      if(!rental) throw new Error('Monthly contract not found');
+      const periodStart=String(b.period_start||''), periodEnd=String(b.period_end||''), readingDate=String(b.reading_date||'');
+      const odometer=Number(b.odometer_km), reason=String(b.adjustment_reason||'').trim();
+      if(!/^\d{4}-\d{2}-\d{2}$/.test(periodStart)||!/^\d{4}-\d{2}-\d{2}$/.test(periodEnd)||!/^\d{4}-\d{2}-\d{2}$/.test(readingDate)||periodStart>periodEnd||readingDate<periodStart||readingDate>periodEnd||!Number.isFinite(odometer)||odometer<0) throw new Error('Enter a valid dated period and odometer reading');
+      const prior:any=db.prepare('SELECT * FROM rental_mileage_ledger WHERE rental_identification=? ORDER BY reading_date DESC,identification DESC LIMIT 1').get(id);
+      const existing:any=db.prepare('SELECT * FROM rental_mileage_ledger WHERE rental_identification=? AND period_start=? AND period_end=?').get(id,periodStart,periodEnd);
+      if((existing||(prior&&readingDate<=String(prior.reading_date)))&&!reason) throw new Error('Enter an adjustment reason to correct an existing or prior odometer reading');
+      if(existing||prior) requireRole('manager');
+      if(prior&&odometer<Number(prior.odometer_km)&&!reason) throw new Error('Odometer reading cannot move backwards without an audited adjustment reason');
+      const actual=prior?Math.max(0,odometer-Number(prior.odometer_km)):Math.max(0,odometer-Number(rental.start_km||0));
+      const allowance=Number(rental.included_km_per_month||0), carryPolicy=String(rental.carry_forward_policy||'none');
+      const available=allowance+(carryPolicy==='none'?0:Number(prior?.carry_forward_km||0));
+      const excess=Math.max(0,actual-available), remaining=Math.max(0,available-actual);
+      const carry=carryPolicy==='none'?0:carryPolicy==='capped'?Math.min(remaining,Number(rental.carry_forward_cap_km||0)):remaining;
+      const amount={rental_identification:id,period_start:periodStart,period_end:periodEnd,reading_date:readingDate,odometer_km:odometer,actual_km:actual,available_km:available,excess_km:excess,carry_forward_km:carry,excess_charge_cents:Math.round(excess*Number(rental.excess_km_rate||0)*100),adjustment_reason:reason,previous_payload:existing?JSON.stringify(existing):null};
+      if(existing) db.prepare('UPDATE rental_mileage_ledger SET reading_date=@reading_date,odometer_km=@odometer_km,actual_km=@actual_km,available_km=@available_km,excess_km=@excess_km,carry_forward_km=@carry_forward_km,excess_charge_cents=@excess_charge_cents,adjustment_reason=@adjustment_reason,previous_payload=@previous_payload WHERE identification=@identification').run({...amount,identification:existing.identification});
+      else db.prepare('INSERT INTO rental_mileage_ledger(rental_identification,period_start,period_end,reading_date,odometer_km,actual_km,available_km,excess_km,carry_forward_km,excess_charge_cents,adjustment_reason,previous_payload) VALUES (@rental_identification,@period_start,@period_end,@reading_date,@odometer_km,@actual_km,@available_km,@excess_km,@carry_forward_km,@excess_charge_cents,@adjustment_reason,@previous_payload)').run(amount);
+      db.prepare("INSERT INTO rental_adjustments(rental_identification,effective_date,adjustment_type,details) VALUES (?,?,'odometer_correction',?)").run(id,readingDate,JSON.stringify(amount));
+      db.prepare('INSERT INTO rental_authorization_audit(actor_name,actor_role,action,rental_identification,previous_payload,new_payload,reason) VALUES (?,?,\'odometer_correction\',?,?,?,?)').run(actorName,actorRole,id,existing?JSON.stringify(existing):JSON.stringify(prior||{}),JSON.stringify(amount),reason);
+      return db.prepare('SELECT * FROM rental_mileage_ledger WHERE rental_identification=? AND period_start=? AND period_end=?').get(id,periodStart,periodEnd);
+    })(); res.json(saved);
+  } catch(e:any) {res.status(400).json({error:e.message});}
+});
 app.post('/api/:table', (req,res) => {
   const t=req.params.table;
   if(!allowed.has(t)) return res.status(404).json({error:'Not found'});
@@ -482,10 +679,41 @@ app.post('/api/:table', (req,res) => {
   const cols=Object.keys(body).filter(k=>/^[a-z_]+$/.test(k));
   if(!cols.length) return res.status(400).json({error:'No fields'});
   try {
+    if(t==='expenses') requireRole('manager'); else requireRole('staff');
     const stmt=db.prepare(`INSERT INTO ${t} (${cols.join(',')}) VALUES (${cols.map(c=>`@${c}`).join(',')})`);
     const result=db.transaction(() => {
+      if(t==='rentals') {
+        const type=body.rental_type||'short_term';
+        if(!['monthly','short_term'].includes(type)) throw new Error('Choose a valid rental type');
+        body.rental_type=type;
+        if(!body.availability_override_reason) {
+          const overlap=db.prepare("SELECT identification FROM rentals WHERE vehicle_identification=? AND deleted_at IS NULL AND start_date<=? AND end_date>=?").get(Number(body.vehicle_identification),String(body.end_date),String(body.start_date));
+          if(overlap) throw new Error(`Vehicle is already reserved by rental #${(overlap as any).identification} during these dates`);
+        } else { if(!String(body.availability_override_reason).trim()) throw new Error('Availability override requires a reason'); requireRole('administrator'); }
+      }
       const inserted=stmt.run(body);
       const row:any=db.prepare(`SELECT * FROM ${t} WHERE identification=?`).get(inserted.lastInsertRowid);
+      if(t==='rentals'&&body.availability_override_reason) db.prepare('INSERT INTO rental_authorization_audit(actor_name,actor_role,action,rental_identification,new_payload,reason) VALUES (?,?,\'availability_override\',?,?,?)').run(actorName,actorRole,row.identification,JSON.stringify(row),String(body.availability_override_reason));
+      if(t==='rentals') db.prepare('INSERT INTO rental_authorization_audit(actor_name,actor_role,action,rental_identification,new_payload,reason) VALUES (?,?,\'rental_created\',?,?,?)').run(actorName,actorRole,row.identification,JSON.stringify(row),'Rental record created');
+      if(t==='rentals'&&row.rental_type==='monthly') {
+        db.prepare(`INSERT INTO monthly_contract_terms(rental_identification,effective_date,contract_start,contract_end,monthly_rate_cents,included_km_per_month,carry_forward_policy,carry_forward_cap_km,excess_km_rate_cents,billing_frequency,insurance_responsibility,reason) VALUES (?,?,?,?,?,?,?,?,?,?,?,'Initial contract')`).run(row.identification,row.start_date,row.start_date,row.end_date,Math.round(Number(row.monthly_rate||0)*100),Number(row.included_km_per_month||0),row.carry_forward_policy||'none',Number(row.carry_forward_cap_km||0),Math.round(Number(row.excess_km_rate||0)*100),row.billing_frequency||'monthly',row.insurance_responsibility||'owner');
+        const insertBilling=db.prepare('INSERT OR IGNORE INTO rental_billing_schedule(rental_identification,service_start,service_end,due_date,amount_cents) VALUES (?,?,?,?,?)');
+        if(row.billing_frequency==='one_time') insertBilling.run(row.identification,row.start_date,row.end_date,row.start_date,Number(row.contract_amount_cents??Math.round(Number(row.monthly_rate||0)*100)));
+        else {
+          let cursor=new Date(`${row.start_date}T12:00:00`), end=new Date(`${row.end_date}T12:00:00`);
+          while(cursor<end) {
+            const serviceStart=cursor.toISOString().slice(0,10), next=new Date(cursor.getFullYear(),cursor.getMonth()+1,1,12); const serviceEnd=next<end?next:end;
+            const dueDay=Math.min(28,Math.max(1,Number(row.billing_due_day||1))); const due=new Date(cursor.getFullYear(),cursor.getMonth(),dueDay,12); const dueDate=due<cursor?serviceStart:due.toISOString().slice(0,10);
+            const daysInMonth=new Date(cursor.getFullYear(),cursor.getMonth()+1,0).getDate(); const serviceDays=Math.floor((serviceEnd.getTime()-cursor.getTime())/86400000);
+            const amount=Math.round(Number(row.monthly_rate||0)*100*serviceDays/daysInMonth);
+            const serviceEndDate=serviceEnd.toISOString().slice(0,10); insertBilling.run(row.identification,serviceStart,serviceEndDate,dueDate,amount); cursor=new Date(serviceEndDate+"T12:00:00");
+          }
+        }
+        const scheduled=db.prepare('SELECT * FROM rental_billing_schedule WHERE rental_identification=? ORDER BY due_date,identification').all(row.identification) as any[];
+        if(row.contract_amount_cents!=null&&scheduled.length) { const currentTotal=scheduled.reduce((sum:number,period:any)=>sum+Number(period.amount_cents),0); if(currentTotal!==Number(row.contract_amount_cents)) { const amounts=allocateCentsByWeights(scheduled.map((period:any)=>Number(period.amount_cents)),Number(row.contract_amount_cents)); scheduled.forEach((period:any,index:number)=>db.prepare('UPDATE rental_billing_schedule SET amount_cents=? WHERE identification=?').run(amounts[index],period.identification)); scheduled.forEach((period:any,index:number)=>period.amount_cents=amounts[index]); } }
+        const insertInstallment=db.prepare('INSERT OR IGNORE INTO rental_installments(rental_identification,installment_number,service_start,service_end,issue_date,due_date,original_amount_cents) VALUES (?,?,?,?,?,?,?)');
+        scheduled.forEach((period:any,index:number)=>insertInstallment.run(row.identification,index+1,period.service_start,period.service_end,period.service_start,period.due_date,period.amount_cents));
+      }
       if(t==='expenses') postExpenseAccrual(db,row);
       if(t==='rentals'&&row.accounting_review_status==='confirmed'&&row.entity_identification&&row.contract_amount_cents!==null) { ensureRentalBaseContractTerm(db,row); postRentalRecognitionThrough(db,row,new Date().toISOString().slice(0,10)); }
       db.prepare('INSERT INTO source_record_audit(source_type,source_identification,action,new_payload,reason) VALUES (?,?,?,?,?)').run(t,row.identification,'created',JSON.stringify(row),'Record created');
@@ -501,6 +729,7 @@ app.put('/api/:table/:identification', (req,res) => {
   const identification=Number(req.params.identification);
   let body=req.body ?? {};
   try {
+    if(t==='expenses') requireRole('manager'); else requireRole('staff');
     if(t==='expenses') {
       const existing:any=db.prepare('SELECT * FROM expenses WHERE identification=?').get(identification);
       if(!existing) return res.status(404).json({error:'Expense not found'});
@@ -510,12 +739,20 @@ app.put('/api/:table/:identification', (req,res) => {
       if(paidCents>editedAmountCents) throw new Error('The revised expense cannot be lower than payments already recorded. Add a traceable refund or correction first.');
       const oldIsReimbursement=String(existing.treatment)==='insurance_reimbursement'||String(existing.category).toLowerCase().includes('insurance reimbursement');
       const newIsReimbursement=String(body.treatment)==='insurance_reimbursement'||String(body.category).toLowerCase().includes('insurance reimbursement');
+      const linkedInsurance=db.prepare('SELECT * FROM insurance_records WHERE expense_identification=? OR reimbursement_expense_identification=?').get(identification,identification) as any;
+      if(linkedInsurance) {
+        const protectedFields=['amount','date','category','treatment','vehicle_identification','rental_identification','entity_identification'];
+        if(protectedFields.some(key=>String(body[key]??existing[key]??'')!==String(existing[key]??''))) throw new Error('This expense is linked to a monthly insurance record. Preserve its posted history and use a dated adjustment for accounting corrections.');
+      }
       if(paidCents>0&&Number(existing.entity_identification||0)!==Number(body.entity_identification||0)) throw new Error('The expense entity cannot change after payments have been posted.');
       if(paidCents>0&&(oldIsReimbursement!==newIsReimbursement||String(existing.treatment)!==String(body.treatment)||String(existing.category).toLowerCase().includes('finance payment')!==String(body.category).toLowerCase().includes('finance payment'))) throw new Error('The accounting type or entity cannot change after payments have been posted. Record a traceable correction instead.');
     }
     if(t==='rentals') {
       const existing:any=db.prepare('SELECT * FROM rentals WHERE identification=? AND deleted_at IS NULL').get(identification);
       if(!existing) return res.status(404).json({error:'Rental not found'});
+      const proposedStart=String(body.start_date??existing.start_date), proposedEnd=String(body.end_date??existing.end_date), proposedVehicle=Number(body.vehicle_identification??existing.vehicle_identification);
+      if(!body.availability_override_reason) { const overlap=db.prepare("SELECT identification FROM rentals WHERE vehicle_identification=? AND identification!=? AND deleted_at IS NULL AND start_date<=? AND end_date>=?").get(proposedVehicle,identification,proposedEnd,proposedStart); if(overlap) throw new Error(`Vehicle is already reserved by rental #${(overlap as any).identification} during these dates`); }
+      else { requireRole('administrator'); if(!String(body.availability_override_reason).trim()) throw new Error('Availability override requires a reason'); }
       const termsChanged=['start_date','end_date','contract_amount_cents','entity_identification'].some((key)=>Object.prototype.hasOwnProperty.call(body,key)&&String(body[key]??'')!==String(existing[key]??''));
       const posted=db.prepare("SELECT 1 FROM journal_entries WHERE source_type='rental_recognition' AND source_identification=? LIMIT 1").get(identification);
       const hasPayments=db.prepare("SELECT 1 FROM rental_payments WHERE rental_identification=? AND status='posted' LIMIT 1").get(identification);
@@ -539,6 +776,8 @@ app.put('/api/:table/:identification', (req,res) => {
       }
       db.prepare(`UPDATE ${t} SET ${cols.map(c=>`${c}=@${c}`).join(',')} WHERE identification=@identification`).run({...body,identification});
       const row:any=db.prepare(`SELECT * FROM ${t} WHERE identification=?`).get(identification);
+      if(t==='rentals'&&body.availability_override_reason) db.prepare('INSERT INTO rental_authorization_audit(actor_name,actor_role,action,rental_identification,previous_payload,new_payload,reason) VALUES (?,?,\'availability_override\',?,?,?,?)').run(actorName,actorRole,identification,JSON.stringify(before),JSON.stringify(row),String(body.availability_override_reason));
+      if(t==='rentals') db.prepare('INSERT INTO rental_authorization_audit(actor_name,actor_role,action,rental_identification,previous_payload,new_payload,reason) VALUES (?,?,\'rental_updated\',?,?,?,?)').run(actorName,actorRole,identification,JSON.stringify(before),JSON.stringify(row),'Rental record updated');
       if(t==='expenses') postExpenseAccrual(db,row,new Date().toISOString().slice(0,10));
       if(t==='rentals'&&row.accounting_review_status==='confirmed'&&row.entity_identification&&row.contract_amount_cents!==null) { ensureRentalBaseContractTerm(db,row); postRentalRecognitionThrough(db,row,new Date().toISOString().slice(0,10)); }
       db.prepare('INSERT INTO source_record_audit(source_type,source_identification,action,previous_payload,new_payload,reason) VALUES (?,?,?,?,?,?)').run(t,identification,'updated',JSON.stringify(before),JSON.stringify(row),'Record updated through application');
@@ -555,6 +794,7 @@ app.delete('/api/:table/:identification', (req,res) => {
   const row:any=db.prepare(`SELECT * FROM ${t} WHERE identification=?`).get(id);
   if(!row) return res.status(404).json({error:'Record not found'});
   try {
+    requireRole('manager');
     db.transaction(() => {
       const date=new Date().toISOString().slice(0,10);
       if(t==='expenses') {
@@ -568,6 +808,7 @@ app.delete('/api/:table/:identification', (req,res) => {
         for(const payment of payments) reverseActiveSourceJournals(db,'rental_payment',payment.identification,date,'Parent rental deleted by user');
       }
       db.prepare(`UPDATE ${t} SET deleted_at=?,accounting_review_status='archived' WHERE identification=?`).run(date,id);
+      if(t==='rentals') db.prepare('INSERT INTO rental_authorization_audit(actor_name,actor_role,action,rental_identification,previous_payload,new_payload,reason) VALUES (?,?,\'rental_archived\',?,?,?,?)').run(actorName,actorRole,id,JSON.stringify(row),JSON.stringify({deleted_at:date,accounting_review_status:'archived'}),'Rental archived');
       if(t==='rentals') db.prepare("UPDATE rental_payments SET status='void',void_reason='Parent rental deleted by user' WHERE rental_identification=? AND status='posted'").run(id);
       if(t==='expenses') db.prepare("UPDATE expense_payments SET status='void',void_reason='Parent expense deleted by user' WHERE expense_identification=? AND status='posted'").run(id);
       db.prepare('INSERT INTO source_record_audit(source_type,source_identification,action,previous_payload,reason) VALUES (?,?,?,?,?)').run(t,id,'deleted',JSON.stringify(row),'Record archived by user; related journals reversed');
@@ -577,7 +818,7 @@ app.delete('/api/:table/:identification', (req,res) => {
 });
 app.post('/api/receipt', (req,res) => { const {name,data}=req.body ?? {}; if(typeof data!=='string'||!data.startsWith('data:')) return res.status(400).json({error:'Invalid receipt'}); const match=data.match(/^data:([^;]+);base64,(.+)$/); if(!match) return res.status(400).json({error:'Invalid file data'}); const ext=({ 'application/pdf':'pdf','image/jpeg':'jpg','image/png':'png','image/webp':'webp' } as Record<string,string>)[match[1]]; if(!ext) return res.status(400).json({error:'Use PDF, JPG, PNG, or WEBP receipts'}); const safe=String(name||'receipt').replace(/[^a-zA-Z0-9._-]/g,'_').slice(0,80); const filename=`${Date.now()}-${safe}.${ext}`; fs.writeFileSync(path.join(receiptDir,filename),Buffer.from(match[2],'base64')); res.json({path:`data/receipts/${filename}`}); });
 app.get('/api/receipt/:filename', (req,res) => { const f=path.basename(req.params.filename); const full=path.join(receiptDir,f); if(!fs.existsSync(full)) return res.sendStatus(404); res.sendFile(full); });
-const backupTables=['accounting_entities','accounts','financial_accounts','cars','valuations','rentals','expenses','insurance_records','insurance_record_audit','rental_contract_terms','contract_adjustments','rental_payments','expense_payments','journal_entries','journal_lines','accounting_review_flags','source_record_audit'];
+const backupTables=['accounting_entities','accounts','financial_accounts','cars','valuations','rentals','expenses',...insuranceBackupTables,'rental_contract_terms','contract_adjustments','monthly_contract_terms','rental_billing_schedule','rental_mileage_ledger','rental_adjustments','rental_payments','rental_installments','rental_installment_adjustments','rental_payment_allocations','rental_contract_events','rental_authorization_audit','expense_payments','journal_entries','journal_lines','accounting_review_flags','source_record_audit'];
 app.get('/api/backup', (_req,res) => {
   const out:any={exportedAt:new Date().toISOString(),version:2,tables:{}};
   for(const table of backupTables) out.tables[table]=db.prepare(`SELECT * FROM ${table}`).all();
@@ -585,6 +826,7 @@ app.get('/api/backup', (_req,res) => {
   res.setHeader('Content-Disposition','attachment; filename="rental-ledger-backup.json"'); res.json(out);
 });
 app.post('/api/restore', (req,res) => {
+  try { requireRole('manager'); } catch(e:any) { return res.status(403).json({error:e.message}); }
   const input=req.body;
   const required=['cars','rentals','expenses','valuations'];
   if(!input||required.some((table)=>!Array.isArray(input[table]))) return res.status(400).json({error:'Invalid backup file'});
@@ -592,7 +834,8 @@ app.post('/api/restore', (req,res) => {
     (SELECT COUNT(*) FROM journal_entries)+(SELECT COUNT(*) FROM rental_payments)+(SELECT COUNT(*) FROM expense_payments)+
     (SELECT COUNT(*) FROM contract_adjustments)+(SELECT COUNT(*) FROM rental_contract_terms)+(SELECT COUNT(*) FROM source_record_audit) AS count`).get() as any).count)>0;
   if(input.version!==2&&hasAccounting) return res.status(409).json({error:'This legacy backup does not contain accounting journals or payment history. Export a version 2 backup before restoring.'});
-  if(input.version===2&&(!input.tables||backupTables.some((table)=>!Array.isArray(input.tables[table])&&table!=='insurance_records'&&table!=='insurance_record_audit'))) return res.status(400).json({error:'Accounting backup is incomplete'});
+  const optionalBackupTables=['insurance_records','insurance_record_audit','insurance_reimbursements','insurance_reimbursement_audit','monthly_contract_terms','rental_billing_schedule','rental_mileage_ledger','rental_adjustments','rental_installments','rental_installment_adjustments','rental_payment_allocations','rental_contract_events','rental_authorization_audit'];
+  if(input.version===2&&(!input.tables||backupTables.some((table)=>!Array.isArray(input.tables[table])&&!optionalBackupTables.includes(table)))) return res.status(400).json({error:'Accounting backup is incomplete'});
   const backupDir=path.join(dataDir,'backups'); fs.mkdirSync(backupDir,{recursive:true});
   const before:any={exportedAt:new Date().toISOString(),version:2,tables:{}};
   for(const table of backupTables) before.tables[table]=db.prepare(`SELECT * FROM ${table}`).all();
@@ -600,11 +843,11 @@ app.post('/api/restore', (req,res) => {
   const safetyFile=path.join(backupDir,`pre-restore-${Date.now()}.json`); fs.writeFileSync(safetyFile,JSON.stringify(before));
   try {
     const restore=db.transaction(()=>{
-      const tablesToClear=['journal_lines','journal_entries','rental_payments','expense_payments','contract_adjustments','rental_contract_terms','insurance_record_audit','insurance_records','source_record_audit','accounting_review_flags','financial_accounts','expenses','rentals','valuations','cars'];
+    const tablesToClear=['journal_lines','journal_entries','rental_payment_allocations','rental_installment_adjustments','rental_installments','rental_contract_events','rental_authorization_audit','rental_payments','expense_payments','rental_adjustments','rental_mileage_ledger','rental_billing_schedule','monthly_contract_terms','insurance_reimbursement_audit','insurance_reimbursements','contract_adjustments','rental_contract_terms','insurance_record_audit','insurance_records','source_record_audit','accounting_review_flags','financial_accounts','expenses','rentals','valuations','cars'];
       if(input.version===2) tablesToClear.push('accounts','accounting_entities');
       for(const table of tablesToClear) db.prepare(`DELETE FROM ${table}`).run();
       if(input.version===2) {
-        for(const table of ['accounting_entities','accounts','financial_accounts','cars','valuations','rentals','expenses','rental_contract_terms','contract_adjustments','rental_payments','expense_payments','journal_entries','journal_lines','accounting_review_flags','source_record_audit']) {
+        for(const table of ['accounting_entities','accounts','financial_accounts','cars','valuations','rentals','expenses','insurance_records','insurance_record_audit','insurance_reimbursements','insurance_reimbursement_audit','rental_contract_terms','contract_adjustments','monthly_contract_terms','rental_billing_schedule','rental_mileage_ledger','rental_adjustments','rental_payments','rental_installments','rental_installment_adjustments','rental_payment_allocations','rental_contract_events','rental_authorization_audit','expense_payments','journal_entries','journal_lines','accounting_review_flags','source_record_audit']) {
           const rows=(input.tables[table]||[]) as Record<string,unknown>[];
           for(const row of rows) {
             const columns=Object.keys(row).filter((column)=>/^[a-z_]+$/.test(column));

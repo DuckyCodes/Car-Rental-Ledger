@@ -56,6 +56,8 @@ function App() {
   const [rentals, setRentals] = useState<Rental[]>([]);
   const [expenses, setExpenses] = useState<Expense[]>([]);
   const [insuranceRecords, setInsuranceRecords] = useState<any[]>([]);
+  const [insuranceReimbursementTransactions, setInsuranceReimbursementTransactions] = useState<any[]>([]);
+  const [insuranceCashPayments, setInsuranceCashPayments] = useState<any[]>([]);
   const [valuations, setValuations] = useState<Valuation[]>([]);
   const [entities, setEntities] = useState<AccountingEntity[]>([]);
   const [publicEstimates, setPublicEstimates] = useState<Record<number, PublicMarketEstimate | null>>({});
@@ -165,6 +167,9 @@ function App() {
     cars,
     rentals,
     expenses,
+    insuranceRecords,
+    insuranceReimbursementTransactions,
+    insuranceCashPayments,
     valuations,
     month,
     allTimeBasis,
@@ -176,13 +181,15 @@ function App() {
   const refresh = async () => {
     setLoading(true);
     try {
-      const [c, r, e, v, entityRows, insuranceRows] = await Promise.all([
+      const [c, r, e, v, entityRows, insuranceRows, insuranceReimbursements, insurancePayments] = await Promise.all([
         api<Car[]>("/cars"),
         api<Rental[]>("/rentals"),
         api<Expense[]>("/expenses"),
         api<Valuation[]>("/valuations"),
         api<AccountingEntity[]>("/accounting/entities"),
         api<any[]>("/insurance-records"),
+        api<any[]>("/insurance-reimbursement-transactions"),
+        api<any[]>("/insurance-cash-payments"),
       ]);
       setCars(c);
       setRentals(r);
@@ -190,6 +197,8 @@ function App() {
       setValuations(v);
       setEntities(entityRows);
       setInsuranceRecords(insuranceRows);
+      setInsuranceReimbursementTransactions(insuranceReimbursements);
+      setInsuranceCashPayments(insurancePayments);
       const estimates = await Promise.all(
         c.map(async (car) => {
           try {
@@ -332,6 +341,8 @@ function App() {
     rentals,
     expenses,
     insuranceRecords,
+    insuranceReimbursementTransactions,
+    insuranceCashPayments,
     valuations,
     entities,
     publicEstimates,

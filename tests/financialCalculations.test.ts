@@ -4,6 +4,9 @@ import type { Car, Expense } from "../src/model";
 import {
   allocateAmountByDays,
   insuranceCostForPeriod,
+  monthlyInsuranceCompanyCost,
+  insuranceReimbursementsForCoverageMonth,
+  insuranceReceiptsForCashMonth,
   insuranceReimbursementsForPeriod,
   isInsuranceReimbursement,
   loanBreakdownThroughMonth,
@@ -341,6 +344,26 @@ test("insurance reimbursements offset cost but remain separate from rental reven
   assert.equal(netInsuranceCost(1000, 600), 400);
   assert.equal(netInsuranceCost(1000, 1000), 0);
   assert.equal(netInsuranceCost(1000, 1200), -200);
+});
+
+test("monthly insurance periods use their own amount and exclude renter-direct coverage from company cost",()=>{
+  const rows=[
+    {vehicle_identification:1,period_start:"2027-01-15",amount_cents:150000,responsibility:"company"},
+    {vehicle_identification:1,period_start:"2027-02-15",amount_cents:165000,responsibility:"renter"},
+  ];
+  assert.equal(monthlyInsuranceCompanyCost(rows,1,"2027-01",1200),1500);
+  assert.equal(monthlyInsuranceCompanyCost(rows,1,"2027-02",1200),0);
+  assert.equal(monthlyInsuranceCompanyCost(rows,2,"2027-02",700),700);
+});
+
+test("late reimbursement offsets its coverage month while cash flow records its receipt month",()=>{
+  const receipt={vehicle_identification:1,period_start:"2027-01-15",transaction_date:"2027-03-08",amount_cents:75000,status:"posted"};
+  assert.equal(insuranceReimbursementsForCoverageMonth([receipt],[1],"2027-01","2027-03-31"),750);
+  assert.equal(insuranceReceiptsForCashMonth([receipt],[1],"2027-01","2027-03-31"),0);
+  assert.equal(insuranceReceiptsForCashMonth([receipt],[1],"2027-03","2027-03-31"),750);
+  assert.equal(insuranceReimbursementsForCoverageMonth([{...receipt,status:"void"}],[1],"2027-01","2027-03-31"),0);
+  const cashFlow=3000+insuranceReceiptsForCashMonth([receipt],[1],"2027-03","2027-03-31")-1500;
+  assert.equal(cashFlow,2250);
 });
 
 test("recorded insurance replaces configured automatic cost for that month", () => {

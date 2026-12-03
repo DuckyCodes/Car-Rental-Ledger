@@ -12,6 +12,7 @@ import {
 import type { Car, Rental, Expense, Valuation } from "../../model";
 import type { AccountingEntity } from "../../model";
 import { calculateRentalContractCents } from "../../accountingCore";
+import { calculateShortTermPrice } from "../../rentalModels";
 
 export function RentalForm({
   initial,
@@ -81,6 +82,14 @@ export function RentalForm({
           ),
           commercial_insurance_used: d.commercial_insurance_used ? 1 : 0,
           daily_rate: num(d.daily_rate),
+          weekly_rate: num(d.weekly_rate),
+          monthly_rate: num(d.monthly_rate),
+          included_km_per_month: num(d.included_km_per_month),
+          carry_forward_cap_km: num(d.carry_forward_cap_km),
+          excess_km_rate: num(d.excess_km_rate),
+          billing_due_day: Math.min(28,Math.max(1,num(d.billing_due_day)||1)),
+          weekly_discount_percent: num(d.weekly_discount_percent),
+          use_weekly_package: Boolean(d.use_weekly_package),
           direct_total_income: num(d.direct_total_income),
           extra_km_rate: num(d.extra_km_rate),
           included_km_per_day: num(d.included_km_per_day),
@@ -132,6 +141,7 @@ export function RentalForm({
           <option>Other platform</option>
         </select>
       </Field>
+      <Field label="Rental type"><select value={d.rental_type || "short_term"} onChange={e=>set("rental_type",e.target.value)}><option value="short_term">Daily / weekly booking</option><option value="monthly">Monthly contract</option></select></Field>
       <Field label="Operating entity">
         <select value={d.entity_identification || ""} onChange={(e) => set("entity_identification", e.target.value)}>
           <option value="">Unassigned / needs review</option>
@@ -271,6 +281,23 @@ export function RentalForm({
           onChange={(e) => set("end_date", e.target.value)}
         />
       </Field>
+      <Field label="Availability override reason (authorized override)"><input value={d.availability_override_reason||""} onChange={e=>set("availability_override_reason",e.target.value)} placeholder="Leave blank to prevent overlapping reservations"/></Field>
+      {d.rental_type === "monthly" ? <>
+        <Field label="Monthly contracted price (CAD)"><input type="number" min="0" step="0.01" value={d.monthly_rate||0} onChange={e=>set("monthly_rate",e.target.value)}/></Field>
+        <Field label="Billing frequency"><select value={d.billing_frequency||"monthly"} onChange={e=>set("billing_frequency",e.target.value)}><option value="monthly">Monthly installments</option><option value="one_time">One-time billing</option></select></Field>
+        <Field label="Billing due day of month"><input type="number" min="1" max="28" value={d.billing_due_day||1} onChange={e=>set("billing_due_day",e.target.value)}/></Field>
+        <Field label="Included kilometres per contract month"><input type="number" min="0" value={d.included_km_per_month||0} onChange={e=>set("included_km_per_month",e.target.value)}/></Field>
+        <Field label="Unused kilometre carry-forward"><select value={d.carry_forward_policy||"none"} onChange={e=>set("carry_forward_policy",e.target.value)}><option value="none">No carry-forward (default)</option><option value="unlimited">Unlimited</option><option value="capped">Capped</option></select></Field>
+        {d.carry_forward_policy === "capped" && <Field label="Carry-forward cap (km)"><input type="number" min="0" value={d.carry_forward_cap_km||0} onChange={e=>set("carry_forward_cap_km",e.target.value)}/></Field>}
+        <Field label="Excess kilometre rate (CAD/km)"><input type="number" min="0" step="0.01" value={d.excess_km_rate||0} onChange={e=>set("excess_km_rate",e.target.value)}/></Field>
+        <Field label="Insurance responsibility"><select value={d.insurance_responsibility||"owner"} onChange={e=>set("insurance_responsibility",e.target.value)}><option value="owner">Owner</option><option value="renter">Renter</option><option value="shared">Shared</option></select></Field>
+      </> : <>
+        <Field label="Pricing method"><select value={d.use_weekly_package?"weekly":"daily"} onChange={e=>set("use_weekly_package",e.target.value==="weekly")}><option value="daily">Daily rate</option><option value="weekly">Weekly package</option></select></Field>
+        <Field label="Weekly package rate (CAD)"><input type="number" min="0" step="0.01" value={d.weekly_rate||0} onChange={e=>set("weekly_rate",e.target.value)}/></Field>
+        <Field label="Multi-day discount (%)"><input type="number" min="0" max="100" step="0.1" value={d.weekly_discount_percent||0} onChange={e=>set("weekly_discount_percent",e.target.value)}/></Field>
+        <Field label="Start time"><input type="time" value={d.start_time||""} onChange={e=>set("start_time",e.target.value)}/></Field>
+        <Field label="End time"><input type="time" value={d.end_time||""} onChange={e=>set("end_time",e.target.value)}/></Field>
+      </>}
       <Field label="Daily rental income (CAD)">
         <input
           type="number"
@@ -280,6 +307,7 @@ export function RentalForm({
           onChange={(e) => set("daily_rate", e.target.value)}
         />
       </Field>
+      {d.rental_type !== "monthly" && <div className="field wide hint-box">Estimated base booking price: CAD {calculateShortTermPrice({startDate:d.start_date,endDate:d.end_date,dailyRate:num(d.daily_rate),weeklyRate:num(d.weekly_rate),useWeeklyPackage:Boolean(d.use_weekly_package),weeklyDiscountPercent:num(d.weekly_discount_percent)}).toFixed(2)}. Weekly rates use full seven-day packages and the daily rate for remaining days.</div>}
       <Field label="Included km per rental day">
         <input
           type="number"
