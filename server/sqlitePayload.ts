@@ -44,6 +44,9 @@ export function prepareSqliteUpdate(table:string,urlIdValue:unknown,input:unknow
   }
   const editable={...source};
   delete editable.identification;
+  delete editable.created_at;
+  delete editable.updated_at;
+  delete editable.deleted_at;
   const body=normalizeSqlitePayload(table,editable,schema,endpoint);
   return {identification,body,columns:Object.keys(body)};
 }

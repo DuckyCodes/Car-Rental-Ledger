@@ -428,6 +428,44 @@ app.get('/api/accounting/payment-history', (req,res) => {
     ORDER BY transaction_date DESC,identification DESC`).all(entityId,from,to,entityId,from,to,entityId,from,to);
   res.json(rows);
 });
+// Minimal posted transaction feed for the Overview dashboard. Keep cash activity
+// sourced from payment records; rental values and expense dates are not cash.
+app.get('/api/dashboard/cash-transactions', (_req,res) => {
+  const rows=db.prepare(`SELECT rp.identification,rp.transaction_date,rp.payment_type AS type,rp.amount_cents,
+      'rental' AS source_type,rp.rental_identification AS source_id,r.vehicle_identification,
+      rp.status,'' AS expense_category,'' AS expense_treatment,'' AS funding_source
+    FROM rental_payments rp JOIN rentals r ON r.identification=rp.rental_identification
+    UNION ALL
+    SELECT ep.identification,ep.transaction_date,'expense_payment',ep.amount_cents,
+      'expense' AS source_type,ep.expense_identification AS source_id,e.vehicle_identification,
+      ep.status,e.category AS expense_category,e.treatment AS expense_treatment,ep.funding_source
+    FROM expense_payments ep JOIN expenses e ON e.identification=ep.expense_identification
+    UNION ALL
+    SELECT ir.identification,ir.transaction_date,'insurance_reimbursement',ir.amount_cents,
+      'insurance' AS source_type,ir.insurance_identification AS source_id,ins.vehicle_identification,
+      ir.status,'' AS expense_category,'insurance_reimbursement' AS expense_treatment,'' AS funding_source
+    FROM insurance_reimbursements ir JOIN insurance_records ins ON ins.identification=ir.insurance_identification
+    ORDER BY transaction_date,identification`).all();
+  const cancelled=db.prepare(`SELECT e.rental_identification FROM rental_contract_events e
+    WHERE e.identification=(SELECT MAX(x.identification) FROM rental_contract_events x WHERE x.rental_identification=e.rental_identification)
+      AND e.event_type='cancelled'`).all().map((row:any)=>Number(row.rental_identification));
+  const recognizedRentalRevenue=db.prepare(`SELECT jl.rental_identification,r.vehicle_identification,substr(je.entry_date,1,7) AS month,
+      SUM(jl.credit_cents-jl.debit_cents) AS revenue_cents
+    FROM journal_lines jl JOIN journal_entries je ON je.identification=jl.journal_entry_identification
+    JOIN accounts a ON a.identification=jl.account_identification
+    JOIN rentals r ON r.identification=jl.rental_identification
+    WHERE a.code='4000' AND jl.rental_identification IS NOT NULL
+    GROUP BY jl.rental_identification,r.vehicle_identification,substr(je.entry_date,1,7)`).all();
+  const otherCashFlows=db.prepare(`SELECT je.entry_date AS transaction_date,jl.vehicle_identification,
+      SUM(jl.debit_cents-jl.credit_cents) AS amount_cents
+    FROM journal_lines jl JOIN journal_entries je ON je.identification=jl.journal_entry_identification
+    JOIN accounts a ON a.identification=jl.account_identification
+    WHERE a.account_type='asset' AND a.code LIKE '10%' AND je.source_type NOT LIKE '%rental_payment%'
+      AND je.source_type NOT LIKE '%expense_payment%' AND je.source_type NOT LIKE '%insurance_reimbursement%'
+      AND je.source_type NOT LIKE '%expense%' AND je.status IN ('posted','reversal')
+    GROUP BY je.entry_date,jl.vehicle_identification`).all();
+  res.json({transactions:rows,cancelledRentalIds:cancelled,recognizedRentalRevenue,otherCashFlows});
+});
 app.get('/api/rentals/:identification/payments', (req,res) => {
   const rentalId=Number(req.params.identification);
   const payments=db.prepare('SELECT * FROM rental_payments WHERE rental_identification=? ORDER BY transaction_date DESC,identification DESC').all(rentalId);

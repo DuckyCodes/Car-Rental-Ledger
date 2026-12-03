@@ -23,6 +23,9 @@ export function OverviewControls({ context }: { context: PageContext }) {
       return result;
     }),
   ])).sort().reverse();
+  const currentMonth = today().slice(0, 7);
+  const [year, monthNumber] = currentMonth.split("-").map(Number);
+  const previousMonth = new Date(Date.UTC(year, monthNumber - 2, 1)).toISOString().slice(0, 7);
   return <div className="toolbar">
     <div><h2>At a glance</h2><p>Track revenue, spending and vehicle economics.</p></div>
     <div className="period-controls">
@@ -32,7 +35,7 @@ export function OverviewControls({ context }: { context: PageContext }) {
       </select>
       <select value={month} onChange={(event) => setMonth(event.target.value)}>
         <option value={today().slice(0, 7)}>This month</option>
-        <option value={new Date(Date.now() - 86400000 * 30).toISOString().slice(0, 7)}>Previous month</option>
+        <option value={previousMonth}>Previous month</option>
         {availableMonths.map((availableMonth) => <option key={availableMonth} value={availableMonth}>{availableMonth}</option>)}
         <option value="all">All time</option>
       </select>

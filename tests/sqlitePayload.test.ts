@@ -104,3 +104,20 @@ test("expense updates strip matching body IDs, reject mismatches, and retain pay
   assert.equal((db.prepare("SELECT COUNT(*) AS n FROM journal_entries WHERE source_identification=7").get() as any).n,1);
   db.close();
 });
+
+test("expense PUT drops system timestamps while saving recurring dates enabled or disabled",()=>{
+  const db=new Database(":memory:");
+  db.exec(`CREATE TABLE expenses(identification INTEGER PRIMARY KEY,recurring_monthly INTEGER NOT NULL DEFAULT 0,recurring_start_date TEXT,recurring_end_date TEXT,created_at TEXT NOT NULL,updated_at TEXT,deleted_at TEXT);
+    INSERT INTO expenses(identification,recurring_monthly,created_at) VALUES (4,0,'2025-07-01 10:11:12');`);
+  const schema=db.prepare("PRAGMA table_info(expenses)").all() as any[];
+  const apply=(payload:Record<string,unknown>)=>{
+    const prepared=prepareSqliteUpdate("expenses",4,payload,schema,"PUT /api/expenses/4");
+    assert.ok(!prepared.columns.some((column)=>["identification","created_at","updated_at","deleted_at"].includes(column)));
+    db.prepare(`UPDATE expenses SET ${prepared.columns.map((column)=>`${column}=@${column}`).join(",")} WHERE identification=@identification`).run({...prepared.body,identification:prepared.identification});
+  };
+  apply({identification:4,created_at:"2026-12-03 00:00:00",updated_at:"2026-12-03 00:00:00",deleted_at:null,recurring_monthly:true,recurring_start_date:"2026-01-01",recurring_end_date:"2026-12-31"});
+  assert.deepEqual(db.prepare("SELECT recurring_monthly,recurring_start_date,recurring_end_date,created_at FROM expenses WHERE identification=4").get(),{recurring_monthly:1,recurring_start_date:"2026-01-01",recurring_end_date:"2026-12-31",created_at:"2025-07-01 10:11:12"});
+  apply({identification:4,created_at:"2026-12-04 00:00:00",recurring_monthly:false,recurring_start_date:null,recurring_end_date:null});
+  assert.deepEqual(db.prepare("SELECT recurring_monthly,recurring_start_date,recurring_end_date,created_at FROM expenses WHERE identification=4").get(),{recurring_monthly:0,recurring_start_date:null,recurring_end_date:null,created_at:"2025-07-01 10:11:12"});
+  db.close();
+});

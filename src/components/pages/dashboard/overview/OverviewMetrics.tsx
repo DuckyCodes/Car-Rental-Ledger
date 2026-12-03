@@ -1,547 +1,84 @@
-import { Metric, Empty } from "../../../Ui";
-import {
-  Activity,
-  ArrowDownToLine,
-  ArrowUpRight,
-  CarFront,
-  ChartNoAxesCombined,
-  CircleDollarSign,
-  FileText,
-  Gauge,
-  Plus,
-  Receipt,
-  Settings2,
-  Trash2,
-  Upload,
-  Wallet,
-  Wrench,
-} from "lucide-react";
-import {
-  Area,
-  AreaChart,
-  CartesianGrid,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from "recharts";
-import { today, money, num, API } from "../../../../model";
-import type { Car, Rental, Expense, Valuation } from "../../../../model";
-import { getOverviewPeriod, getAvailableExpenseMonths } from "../overviewCalculations";
-import type { PageContext } from '../OverviewTypes';
-import { cashFlowMetricDetails } from '../../../financialMetricDefinitions';
+import { calculateDashboardFinancials } from "../../../../dashboardFinancials";
+import type { PageContext } from "../OverviewTypes";
+
+const dollars = (cents: number) => `$${(cents / 100).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+const dateLabel = (value: string) => value ? new Date(`${value}T12:00:00`).toLocaleDateString() : "—";
+const value = (n: number) => Number.isFinite(n) ? n.toLocaleString(undefined, { maximumFractionDigits: 1 }) : "0";
+
+function Metric({ label, amount, note }: { label: string; amount: string; note?: string }) {
+  return <article className="metric-card financial-metric"><span className="metric-top">{label}</span><strong className="metric-value">{amount}</strong>{note && <small className="metric-hint">{note}</small>}</article>;
+}
 
 export function OverviewMetrics({ context }: { context: PageContext }) {
-  const {
-    month,
-    allTimeBasis,
-    setAllTimeBasis,
-    monthRentals,
-    chartData,
-    setCalculationDetails,
-    setMonth,
-    cars,
-    rentals,
-    expenses,
-    valuations,
-    setTab,
-    openNew,
-    openEdit,
-    remove,
-    carName,
-    depreciationCar,
-    depreciationChartData,
-    setDepreciationCarIdentification,
-    money,
-    num,
-    today,
-    rentalRevenueForSelectedPeriod,
-    rentalDistance,
-    rentalDepreciation,
-    expensesFor,
-    rentalPlatformCosts,
-    search,
-    setSearch,
-    carFilter,
-    setCarFilter,
-    visibleExpenses,
-    exportCsv,
-    backup,
-    restore,
-    editing,
-    setEditing,
-    setModal,
-    save,
-    refresh,
-    API,
-    revenue,
-    completedRevenue,
-    monthExpenses,
-    cashExpenses,
-    cashExpenseBreakdown,
-    completedInsuranceReimbursementsReceived,
-    averageRentalRevenue,
-    averageKilometres,
-    averageDailyKilometres,
-    operatingProfit,
-    cashProfitBeforePrincipal,
-    profit,
-    cashFlow,
-    principal,
-    totalLoanBalance,
-    totalOriginalLoan,
-    totalLoanPrincipalPaid,
-    totalLoanRemainingPayments,
-    monthKm,
-    estimatedDep,
-    averageRevenuePerRentalDay,
-    averageBookingLength,
-    revenuePerKilometre,
-    rentalDays,
-    loanBreakdownForMonth,
-    loanBreakdownThroughMonth,
-    expenseAppliesToMonth,
-    expenseAmountForPeriod,
-    isManualFinanceEntry,
-    insuranceCostForMonth,
-    insuranceConfigured,
-    totalVehicleKilometres,
-    totalDepreciation,
-    depreciationDescription,
-    publicEstimates,
-    performanceCars,
-  } = context;
-  const showCalculation = (details: {
-    title: string;
-    definition: string;
-    formula: string;
-    items: { label: string; value: string }[];
-  }) => setCalculationDetails(details);
-  const completedRentals = monthRentals.filter((r) => r.end_date <= today());
-  const operatingMargin = revenue > 0 ? (operatingProfit / revenue) * 100 : 0;
-  const cashFlowMargin = revenue > 0 ? (cashFlow / revenue) * 100 : 0;
-  const completedOperatingMargin = completedRevenue > 0 ? ((completedRevenue - monthExpenses) / completedRevenue) * 100 : 0;
-  const completedOperatingProfit = completedRevenue - monthExpenses;
-  const completedDepreciation = completedRentals.reduce((sum, rental) => sum + rentalDepreciation(rental), 0);
-  const completedNetIncome = completedOperatingProfit - completedDepreciation;
-  const completedCashFlow =
-    completedRevenue + completedInsuranceReimbursementsReceived - cashExpenses;
-  const completedCashFlowMargin = completedRevenue > 0 ? (completedCashFlow / completedRevenue) * 100 : 0;
-  const principalPaid = totalLoanPrincipalPaid;
-  const cashFlowDetails = cashFlowMetricDetails({ revenue, cashExpenses, cashFlow, principal, insuranceReimbursements: cashExpenseBreakdown.insuranceReimbursements });
-  const { periodStart, periodEnd, completedRentalDays, periodDays } = getOverviewPeriod(month, monthRentals);
-  const bookedDaysPercentage = performanceCars.length
-    ? (rentalDays / (periodDays * performanceCars.length)) * 100
-    : 0;
-  return (
+  const cashData = context.dashboardCashData || { transactions: [], cancelledRentalIds: [] };
+  const report = calculateDashboardFinancials({
+    cars: context.cars, rentals: context.rentals, expenses: context.expenses,
+    transactions: cashData.transactions, cancelledRentalIds: cashData.cancelledRentalIds,
+    recognizedRentalRevenue: cashData.recognizedRentalRevenue,
+    otherCashFlows: cashData.otherCashFlows,
+    period: context.month, today: context.today(), allThroughToday: context.allTimeBasis === "through-today",
+    vehicleId: context.vehicleFilter, rentalValue: (r) => Math.max(0,
+      Number(context.rentalRevenue(r) || 0) - (r.rental_type === "monthly" ? 0 : Math.max(0, Number(r.deposit_collected || 0) - Number(r.deposit_returned || 0)))),
+  });
+  const selectedLabel = context.month === "all" ? "All time" : context.month;
+  return <div className="financial-dashboard">
+    <section className="panel financial-section">
+      <div className="panel-heading"><div><h3>Business overview</h3><p>{selectedLabel} · contract value is not the same as earned revenue or cash collected</p></div></div>
       <div className="metrics">
-        <div className="metric-section-heading">
-          <strong>Profit & loss</strong>
-          <span>Revenue and costs used to estimate profitability</span>
-        </div>
-        <Metric
-          label="Booked rental revenue"
-          value={money(revenue)}
-          hint="Includes active and completed bookings"
-          icon={<CircleDollarSign />}
-          tone="green"
-          onInfo={() =>
-            showCalculation({
-              title: "Booked rental revenue",
-              definition:
-                "Revenue from every booking overlapping the selected period, including active bookings.",
-              formula: "Sum of rental revenue for selected bookings",
-              items: [
-                ...monthRentals.map((r) => ({
-                  label: `Booking #${r.identification}${r.renter ? ` — ${r.renter}` : ""}`,
-                  value: money(rentalRevenueForSelectedPeriod(r)),
-                })),
-                { label: "Booked revenue", value: money(revenue) },
-              ],
-            })
-          }
-        />
-        <Metric
-          label="Completed rental income"
-          value={money(completedRevenue)}
-          hint={`${completedOperatingMargin.toFixed(1)}% operating margin · ${completedCashFlowMargin.toFixed(1)}% cash-flow margin`}
-          icon={<CircleDollarSign />}
-          tone="green"
-          onInfo={() =>
-            showCalculation({
-              title: "Completed rental income",
-              definition:
-                "Revenue from selected bookings whose end date has passed or is today.",
-              formula: "Sum of rental revenue where end date ≤ today",
-              items: [
-                ...completedRentals.map((r) => ({
-                  label: `Booking #${r.identification}${r.renter ? ` — ${r.renter}` : ""}`,
-                  value: money(rentalRevenueForSelectedPeriod(r)),
-                })),
-                { label: "Completed income", value: money(completedRevenue) },
-                { label: "Completed rental days", value: `${completedRentalDays}` },
-                { label: "Booked rental days", value: `${bookedDaysPercentage.toFixed(1)}% of fleet capacity` },
-              ],
-            })
-          }
-        />
-        <Metric
-          label="Operating costs (excluding principal)"
-          value={money(monthExpenses)}
-          hint="Used for profit; excludes loan principal"
-          icon={<Receipt />}
-          tone="orange"
-          onInfo={() =>
-            showCalculation({
-              title: "Operating costs",
-              definition:
-                "Costs used in the profit estimate. Loan principal is excluded because it reduces the loan balance rather than being an operating cost.",
-              formula: "Insurance + interest + other operating costs",
-              items: [
-                { label: "Booked revenue", value: money(revenue) },
-                { label: "Operating costs", value: money(monthExpenses) },
-              ],
-            })
-          }
-        />
-        <div className="metric-section-heading">
-          <strong>Cash flow costs</strong>
-          <span>Recorded cash outflows, including loan principal</span>
-        </div>
-        <Metric
-          label="Cash expenses (including principal)"
-          value={money(cashExpenses)}
-          hint={`Insurance ${money(cashExpenseBreakdown.insurance)} + finance ${money(cashExpenseBreakdown.finance)} + other ${money(cashExpenseBreakdown.other)}`}
-          icon={<Receipt />}
-          tone="orange"
-          onInfo={() =>
-            setCalculationDetails({
-              title: "Cash expenses",
-              definition:
-                "Actual cash outflows for the selected period. This includes insurance, recorded finance payments, automatically calculated finance payments when no manual payment exists, and other expense records. It does not include depreciation.",
-              formula: "Insurance + finance payments + other cash expenses",
-              items: [
-                {
-                  label: "Insurance",
-                  value: money(cashExpenseBreakdown.insurance),
-                },
-                {
-                  label: "Insurance reimbursements received",
-                  value: money(cashExpenseBreakdown.insuranceReimbursements),
-                },
-                {
-                  label: "Finance payments",
-                  value: money(cashExpenseBreakdown.finance),
-                },
-                ...cashExpenseBreakdown.otherItems.map((item: { label: string; value: number }) => ({
-                  label: item.label,
-                  value: money(item.value),
-                })),
-                {
-                  label: "Other cash expenses total",
-                  value: money(cashExpenseBreakdown.other),
-                },
-                {
-                  label: "Cash expenses total",
-                  value: money(cashExpenses),
-                },
-              ],
-            })
-          }
-        />
-        <Metric
-          label="Amount owed to bank (principal)"
-          value={money(totalLoanBalance)}
-          hint="Estimated principal still owed across financed vehicles"
-          icon={<Wallet />}
-          tone="red"
-          onInfo={() => setCalculationDetails({
-            title: "Loan balance remaining",
-            definition: "Estimated principal still owed across financed vehicles as of today.",
-            formula: "Original loan amount − scheduled principal paid",
-            items: [
-              { label: "Original loan amount", value: money(totalOriginalLoan) },
-              { label: "Scheduled principal paid", value: money(principalPaid) },
-              { label: "Remaining balance", value: money(totalLoanBalance) },
-            ],
-          })}
-        />
-        <Metric
-          label="Loan principal paid off"
-          value={money(principalPaid)}
-          hint="Principal repaid so far; excludes interest"
-          icon={<Wallet />}
-          tone="green"
-        />
-        <Metric
-          label="Remaining loan payments incl. interest"
-          value={money(totalLoanRemainingPayments)}
-          hint="Estimated total future payments under the loan schedule"
-          icon={<Wallet />}
-          tone="orange"
-        />
-        <div className="metric-section-heading">
-          <strong>Vehicle market value</strong>
-          <span>Automatically refreshed public-market estimate in CAD</span>
-        </div>
-        {performanceCars.map((car: Car) => {
-          const estimate = publicEstimates?.[car.identification];
-          return (
-            <Metric
-              key={`market-${car.identification}`}
-              label={`${car.name || `${car.make_model} ${car.year || ""}`}`.trim()}
-              value={estimate ? money(estimate.marketValue) : "Unavailable"}
-              hint={estimate
-                ? `${estimate.comparableCount} exact public comparable${estimate.comparableCount === 1 ? "" : "s"} · ${(estimate.annualDepreciationRate * 100).toFixed(1)}% annual trend`
-                : "Public match not available yet"}
-              icon={<CarFront />}
-              tone="blue"
-              onInfo={estimate ? () => showCalculation({
-                title: `${car.name || car.make_model} market estimate`,
-                definition: "A rough estimate refreshed from public Canadian asking-price comparables matched to the vehicle year, trim, and province. It is not a completed-sale price or a lender payoff quote.",
-                formula: "Current estimate = median exact public asking prices; future value = estimate × (1 − public annual trend)^years",
-                items: [
-                  { label: "Estimated market value", value: money(estimate.marketValue) },
-                  { label: "Exact public comparables", value: String(estimate.comparableCount) },
-                  { label: "Estimate date", value: new Date(estimate.asOf).toLocaleDateString("en-CA") },
-                  { label: "Future trend", value: `${(estimate.annualDepreciationRate * 100).toFixed(1)}% annually` },
-                ],
-              }) : undefined}
-            />
-          );
-        })}
-        <div className="metric-section-heading">
-          <strong>Booking performance</strong>
-          <span>Revenue, distance, and rental-day averages</span>
-        </div>
-        <Metric
-          label="Average rental revenue"
-          value={money(averageRentalRevenue)}
-          hint={`${monthRentals.length} bookings`}
-          icon={<Wallet />}
-          tone="blue"
-          onInfo={() =>
-            showCalculation({
-              title: "Average rental revenue",
-              definition: "Average revenue per selected booking.",
-              formula: "Booked revenue ÷ selected bookings with revenue",
-              items: [
-                {
-                  label: "Revenue used",
-                  value: money(context.revenueTrackedTotal ?? 0),
-                },
-                {
-                  label: "Bookings used",
-                  value: `${context.revenueTrackedRentals?.length ?? 0}`,
-                },
-                { label: "Average", value: money(averageRentalRevenue) },
-              ],
-            })
-          }
-        />
-        <Metric
-          label="Total rental days"
-          value={`${rentalDays}`}
-          hint="Days vehicles were rented"
-          icon={<Wallet />}
-          tone="blue"
-          onInfo={() =>
-            showCalculation({
-              title: "Total rental days",
-              definition: "Total calendar days covered by the selected rental bookings.",
-              formula: "Sum of rental days across selected bookings",
-              items: [{ label: "Rental days", value: `${rentalDays}` }],
-            })
-          }
-        />
-        <Metric
-          label="Booked rental days"
-          value={`${bookedDaysPercentage.toFixed(1)}%`}
-          hint={`${rentalDays} of ${periodDays * performanceCars.length} available vehicle days`}
-          icon={<Gauge />}
-          tone="purple"
-          onInfo={() =>
-            showCalculation({
-              title: "Booked rental days",
-              definition: "The share of available vehicle-days covered by bookings in the selected period.",
-              formula: "Booked rental days ÷ (period days × vehicles) × 100",
-              items: [
-                { label: "Booked rental days", value: `${rentalDays}` },
-                { label: "Available vehicle days", value: `${periodDays * performanceCars.length}` },
-                { label: "Booked rental days", value: `${bookedDaysPercentage.toFixed(1)}%` },
-              ],
-            })
-          }
-        />
-        <Metric
-          label="Average kilometres"
-          value={`${Math.round(averageKilometres).toLocaleString()} km`}
-          hint="Per booking"
-          icon={<Gauge />}
-          tone="purple"
-          onInfo={() =>
-            showCalculation({
-              title: "Average kilometres",
-              definition: "Average distance driven per booking with recorded distance.",
-              formula: "Recorded rental km ÷ bookings with recorded distance",
-              items: [
-                {
-                  label: "Kilometres used",
-                  value: `${context.distanceTrackedKilometres ?? monthKm} km`,
-                },
-                {
-                  label: "Bookings used",
-                  value: `${context.distanceTrackedRentals?.length ?? 0}`,
-                },
-                { label: "Average", value: `${Math.round(averageKilometres).toLocaleString()} km` },
-              ],
-            })
-          }
-        />
-        <Metric
-          label="Daily average kilometres"
-          value={`${Math.round(averageDailyKilometres).toLocaleString()} km`}
-          hint="Per rental day"
-          icon={<Gauge />}
-          tone="purple"
-          onInfo={() =>
-            showCalculation({
-              title: "Daily average kilometres",
-              definition: "Average distance driven per rental day.",
-              formula: "Recorded rental km ÷ recorded rental days",
-              items: [
-                {
-                  label: "Kilometres used",
-                  value: `${context.distanceTrackedKilometres ?? monthKm} km`,
-                },
-                {
-                  label: "Rental days used",
-                  value: `${context.distanceTrackedRentalDays ?? rentalDays}`,
-                },
-                { label: "Average per day", value: `${Math.round(averageDailyKilometres).toLocaleString()} km` },
-              ],
-            })
-          }
-        />
-        <div className="metric-section-heading">
-          <strong>Operating result and cash remaining</strong>
-          <span>Operating profit excludes loan principal; cash flow includes payments</span>
-        </div>
-        <Metric
-          label="Completed operating profit (before depreciation)"
-          value={money(completedOperatingProfit)}
-          hint={`${completedOperatingMargin.toFixed(1)}% of completed rental income; before depreciation and principal`}
-          icon={<ChartNoAxesCombined />}
-          tone={operatingProfit >= 0 ? "blue" : "red"}
-          onInfo={() =>
-            showCalculation({
-              title: "Operating profit",
-              definition: "Estimated profit before depreciation and loan principal.",
-              formula: "Booked rental revenue − operating costs",
-              items: [
-                { label: "Booked revenue", value: money(revenue) },
-                { label: "Operating costs", value: money(monthExpenses) },
-                { label: "Operating profit", value: money(operatingProfit) },
-              ],
-            })
-          }
-        />
-        <Metric
-          label="Booked operating margin"
-          value={`${operatingMargin.toFixed(1)}%`}
-          hint="Operating profit as a share of booked revenue"
-          icon={<ChartNoAxesCombined />}
-          tone={operatingMargin >= 0 ? "blue" : "red"}
-          onInfo={() =>
-            showCalculation({
-              title: "Operating margin",
-              definition: "Estimated operating profit as a percentage of booked rental revenue, before depreciation and loan principal.",
-              formula: "Operating profit ÷ booked rental revenue × 100",
-              items: [
-                { label: "Operating profit", value: money(operatingProfit) },
-                { label: "Booked revenue", value: money(revenue) },
-                { label: "Operating margin", value: `${operatingMargin.toFixed(1)}%` },
-              ],
-            })
-          }
-        />
-        <Metric
-          label="Completed cash remaining before loan principal"
-          value={money(cashProfitBeforePrincipal)}
-          hint="Completed income − cash operating costs"
-          icon={<Wallet />}
-          tone={cashProfitBeforePrincipal >= 0 ? "purple" : "red"}
-          onInfo={() =>
-            showCalculation({
-              title: "Cash profit before principal",
-              definition: "Completed income after cash operating costs, before loan principal.",
-              formula: "Completed income − (cash expenses − loan principal)",
-              items: [
-                { label: "Completed income", value: money(completedRevenue) },
-                { label: "Cash expenses", value: money(cashExpenses) },
-                { label: "Loan principal", value: money(principal) },
-                { label: "Cash profit before principal", value: money(cashProfitBeforePrincipal) },
-              ],
-            })
-          }
-        />
-        <Metric
-          label="Completed net income (after depreciation)"
-          value={money(completedNetIncome)}
-          hint={`${completedRevenue > 0 ? ((completedNetIncome / completedRevenue) * 100).toFixed(1) : "0.0"}% of completed rental income after completed-trip depreciation`}
-          icon={<ChartNoAxesCombined />}
-          tone={profit >= 0 ? "blue" : "red"}
-          onInfo={() =>
-            showCalculation({
-              title: "Net income (estimated)",
-              definition: "Operating profit after estimated vehicle depreciation.",
-              formula: "Operating profit − estimated depreciation",
-              items: [
-                { label: "Operating profit", value: money(operatingProfit) },
-                { label: "Estimated depreciation", value: money(estimatedDep) },
-                { label: "Estimated net income", value: money(profit) },
-              ],
-            })
-          }
-        />
-        <Metric
-          label="Completed cash flow after loan payments"
-          value={money(completedCashFlow)}
-          hint={`${completedCashFlowMargin.toFixed(1)}% of completed rental income; includes received insurance reimbursements and principal`}
-          icon={<Activity />}
-          tone={completedCashFlow >= 0 ? "purple" : "red"}
-        />
-        <Metric
-          label="Booked cash-flow forecast after loan payments"
-          value={money(cashFlow)}
-          hint={`${revenue > 0 ? ((cashFlow / revenue) * 100).toFixed(1) : "0.0"}% forecast margin; includes ${money(principal)} loan principal`}
-          icon={<Activity />}
-          tone={cashFlow >= 0 ? "purple" : "red"}
-          onInfo={() =>
-            showCalculation({
-              ...cashFlowDetails,
-            })
-          }
-        />
-        <Metric
-          label="Cash-flow margin"
-          value={`${cashFlowMargin.toFixed(1)}%`}
-          hint="Cash flow as a share of booked rental income"
-          icon={<Activity />}
-          tone={cashFlowMargin >= 0 ? "purple" : "red"}
-          onInfo={() =>
-            showCalculation({
-              title: "Cash-flow margin",
-              definition: "Cash remaining after cash expenses, including loan principal, as a percentage of booked rental income.",
-              formula: "Cash flow ÷ booked rental income × 100",
-              items: [
-                { label: "Cash flow", value: money(cashFlow) },
-                { label: "Booked rental income", value: money(revenue) },
-                { label: "Cash-flow margin", value: `${cashFlowMargin.toFixed(1)}%` },
-              ],
-            })
-          }
-        />
+        <Metric label="Earned rental revenue" amount={dollars(report.earnedCents)} note="Service days elapsed in this period" />
+        <Metric label="Booked revenue" amount={dollars(report.bookedCents)} note="Confirmed booking value overlapping this period; includes future service days" />
+        <Metric label="Rental cash collected" amount={dollars(report.rentalCollected)} note="Posted rental receipts, less refunds" />
+        <Metric label="Outstanding rental revenue" amount={dollars(report.outstandingCents)} note={`Earned and unpaid ${dollars(report.earnedUnpaidCents)} · future service ${dollars(report.futureCents)}`} />
       </div>
-  );
+    </section>
+
+    <section className="panel financial-section">
+      <div className="panel-heading"><div><h3>Active rentals</h3><p>Current bookings with earnings recognized only through today</p></div></div>
+      <div className="metrics">
+        <Metric label="Active rentals" amount={String(report.activeCount)} />
+        <Metric label="Active rental revenue earned this period" amount={dollars(report.activeRevenueEarnedCents)} />
+        <Metric label="Remaining contracted revenue" amount={dollars(report.activeRemainingCents)} />
+        <Metric label="Active rental days this period" amount={value(report.activeRentalDays)} />
+        <Metric label="Current vehicle utilization" amount={`${(report.utilization * 100).toFixed(1)}%`} note="Occupied days through today ÷ available fleet days" />
+      </div>
+      {report.activeRentalRows.length ? <div className="table-wrap"><table><thead><tr><th>Vehicle / renter</th><th>Rental dates</th><th>Contract</th><th>Earned to date</th><th>Remaining</th><th>Collected</th><th>Outstanding</th><th>Days elapsed / left</th></tr></thead><tbody>
+        {report.activeRentalRows.map(({ rental, totalCents, earnedCents, remainingCents, collectedCents, outstandingCents, daysElapsed, daysRemaining }: any) => {
+          const car = context.cars.find((item: any) => item.identification === rental.vehicle_identification);
+          return <tr key={rental.identification}><td>{car?.name || car?.make_model || `Vehicle ${rental.vehicle_identification}`}<small>{rental.renter || `Booking #${rental.identification}`}</small></td><td>{dateLabel(rental.start_date)} – {dateLabel(rental.end_date)}</td><td>{dollars(totalCents)}</td><td>{dollars(earnedCents)}</td><td>{dollars(remainingCents)}</td><td>{dollars(collectedCents)}</td><td>{dollars(outstandingCents)}</td><td>{daysElapsed} / {daysRemaining}</td></tr>;
+        })}
+      </tbody></table></div> : <p className="empty-inline">No active rentals for this vehicle selection.</p>}
+    </section>
+
+    <section className="panel financial-section">
+      <div className="panel-heading"><div><h3>Profit &amp; loss</h3><p>Accrual view by service / incurred date · loan principal is excluded from profit</p></div></div>
+      <div className="financial-lines">
+        <div><strong>Revenue</strong><span>Earned rental revenue</span><b>{dollars(report.earnedCents)}</b><span>Other rental income</span><b>{dollars(report.otherRentalIncomeCents)}</b><span>Total earned revenue</span><b>{dollars(report.earnedCents + report.otherRentalIncomeCents)}</b></div>
+        <div><strong>Operating expenses</strong><span>Insurance</span><b>{dollars(report.expenseGroupsCents.insurance)}</b><span>Insurance reimbursements (credit)</span><b>−{dollars(report.insuranceReimbursementsCents)}</b><span>Maintenance and repairs</span><b>{dollars(report.expenseGroupsCents.maintenance)}</b><span>Cleaning</span><b>{dollars(report.expenseGroupsCents.cleaning)}</b><span>Charging</span><b>{dollars(report.expenseGroupsCents.charging)}</b><span>Licensing and registration</span><b>{dollars(report.expenseGroupsCents.licensing)}</b><span>Other operating expenses</span><b>{dollars(Math.max(0, report.operatingExpensesGrossCents - Object.values(report.expenseGroupsCents).reduce((a: number, b: number) => a + b, 0)))}</b><span>Total operating expenses (net of reimbursements)</span><b>{dollars(report.operatingExpenseCents)}</b></div>
+        <div><strong>Financing and result</strong><span>Loan interest expense</span><b>{dollars(report.interestExpenseCents)}</b><span>Loan principal repayments (excluded from profit)</span><b>{dollars(report.principalPaidCents)}</b><span>Finance payments awaiting principal / interest breakdown</span><b>{dollars(report.unclassifiedFinanceCents)}</b><span>Operating profit before depreciation</span><b>{dollars(report.operatingProfitCents)}</b><span>Depreciation expense (estimated)</span><b>{dollars(report.depreciationCents)}</b><span>Net operating result after depreciation</span><b>{dollars(report.netOperatingResultCents)}</b></div>
+      </div>
+    </section>
+
+    <section className="panel financial-section">
+      <div className="panel-heading"><div><h3>Cash flow · actual posted transactions</h3><p>Deposits are shown as cash received but excluded from earned rental revenue</p></div></div>
+      <div className="financial-lines"><div><strong>Inflows</strong><span>Rental payments received (net refunds)</span><b>{dollars(report.rentalCollected)}</b><span>Insurance reimbursements received</span><b>{dollars(report.insuranceReceipts)}</b><span>Security deposits received (net refunds)</span><b>{dollars(report.deposits)}</b><span>Other journaled cash inflows / (outflows)</span><b>{dollars(report.otherCashFlowCents)}</b></div><div><strong>Outflows</strong><span>Operating expense payments</span><b>{dollars(report.operatingPaidCents)}</b><span>Loan interest paid</span><b>{dollars(report.interestPaidCents)}</b><span>Loan principal paid</span><b>{dollars(report.principalPaidCents)}</b><span>Other financing payments</span><b>{dollars(report.otherFinancingPaidCents)}</b><span>Capital purchases</span><b>{dollars(report.capitalPaidCents)}</b><span>Net cash flow</span><b>{dollars(report.netCashFlowCents)}</b></div></div>
+    </section>
+
+    <section className="panel financial-section">
+      <div className="panel-heading"><div><h3>Vehicle economics</h3><p>Current balance and lifetime-to-date principal reduction, with period depreciation above</p></div></div>
+      <div className="table-wrap"><table><thead><tr><th>Vehicle</th><th>Market value</th><th>Loan principal outstanding</th><th>Principal repaid</th><th>Monthly earned</th><th>Daily / weekly earned</th><th>Net operating result (estimate)</th></tr></thead><tbody>
+        {report.vehicleEconomics.map(({ car, vehicleValueCents, loanBalanceCents, principalRepaidCents, monthlyRevenueCents, shortTermRevenueCents, operatingProfitCents }: any) => <tr key={car.identification}><td>{car.name || car.make_model}</td><td>{dollars(vehicleValueCents)}</td><td>{dollars(loanBalanceCents)}</td><td>{dollars(principalRepaidCents)}</td><td>{dollars(monthlyRevenueCents)}</td><td>{dollars(shortTermRevenueCents)}</td><td>{dollars(operatingProfitCents)}</td></tr>)}
+      </tbody></table></div>
+    </section>
+
+    <section className="panel financial-section">
+      <div className="panel-heading"><div><h3>Booking performance</h3><p>Service-period measures include active rentals; future days are booked, not occupied</p></div></div>
+      <div className="metrics"><Metric label="Booked rental days" amount={value(report.bookedRentalDays)} /><Metric label="Active rental days" amount={value(report.activeRentalDays)} /><Metric label="Completed rental days" amount={value(report.completedRentalDays)} /><Metric label="Vehicle utilization" amount={`${(report.utilization * 100).toFixed(1)}%`} /><Metric label="Average rental revenue / booking" amount={dollars(report.averageRevenuePerBookingCents)} /><Metric label="Average revenue / rental day" amount={dollars(report.averageRevenuePerRentalDayCents)} /><Metric label="Average km / booking" amount={`${value(report.averageKmPerBooking)} km`} /><Metric label="Average km / rental day" amount={`${value(report.averageKmPerRentalDay)} km`} /><Metric label="Total rental km" amount={`${value(report.rentalKm)} km`} /></div>
+    </section>
+
+    <section className="panel financial-section forecast-section">
+      <div className="panel-heading"><div><h3>Financial forecast · next 30 days · estimates</h3><p>Future service days in active and upcoming bookings, one month of recurring costs and the next configured loan payments</p></div></div>
+      <div className="metrics"><Metric label="Expected rental revenue" amount={dollars(report.forecastRevenueCents)} /><Metric label="Expected operating expenses" amount={dollars(report.forecastExpenseCents)} /><Metric label="Expected loan payments" amount={dollars(report.forecastLoanPaymentCents)} note={`Estimated interest portion ${dollars(report.forecastInterestCents)}`} /><Metric label="Forecast operating profit" amount={dollars(report.forecastOperatingProfitCents)} /><Metric label="Forecast cash flow after loan payments" amount={dollars(report.forecastCashFlowCents)} /></div>
+      <small>Forecasts are estimates. Recurring expenses are forecasting inputs, not new expense or payment transactions.</small>
+    </section>
+  </div>;
 }

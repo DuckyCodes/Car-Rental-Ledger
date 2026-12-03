@@ -58,6 +58,7 @@ function App() {
   const [insuranceRecords, setInsuranceRecords] = useState<any[]>([]);
   const [insuranceReimbursementTransactions, setInsuranceReimbursementTransactions] = useState<any[]>([]);
   const [insuranceCashPayments, setInsuranceCashPayments] = useState<any[]>([]);
+  const [dashboardCashData, setDashboardCashData] = useState<{ transactions: any[]; cancelledRentalIds: number[]; recognizedRentalRevenue: any[]; otherCashFlows: any[] }>({ transactions: [], cancelledRentalIds: [], recognizedRentalRevenue: [], otherCashFlows: [] });
   const [valuations, setValuations] = useState<Valuation[]>([]);
   const [entities, setEntities] = useState<AccountingEntity[]>([]);
   const [publicEstimates, setPublicEstimates] = useState<Record<number, PublicMarketEstimate | null>>({});
@@ -181,7 +182,7 @@ function App() {
   const refresh = async () => {
     setLoading(true);
     try {
-      const [c, r, e, v, entityRows, insuranceRows, insuranceReimbursements, insurancePayments] = await Promise.all([
+      const [c, r, e, v, entityRows, insuranceRows, insuranceReimbursements, insurancePayments, dashboardTransactions] = await Promise.all([
         api<Car[]>("/cars"),
         api<Rental[]>("/rentals"),
         api<Expense[]>("/expenses"),
@@ -190,6 +191,7 @@ function App() {
         api<any[]>("/insurance-records"),
         api<any[]>("/insurance-reimbursement-transactions"),
         api<any[]>("/insurance-cash-payments"),
+        api<{ transactions: any[]; cancelledRentalIds: number[]; recognizedRentalRevenue: any[]; otherCashFlows: any[] }>("/dashboard/cash-transactions"),
       ]);
       setCars(c);
       setRentals(r);
@@ -199,6 +201,7 @@ function App() {
       setInsuranceRecords(insuranceRows);
       setInsuranceReimbursementTransactions(insuranceReimbursements);
       setInsuranceCashPayments(insurancePayments);
+      setDashboardCashData(dashboardTransactions);
       const estimates = await Promise.all(
         c.map(async (car) => {
           try {
@@ -343,6 +346,7 @@ function App() {
     insuranceRecords,
     insuranceReimbursementTransactions,
     insuranceCashPayments,
+    dashboardCashData,
     valuations,
     entities,
     publicEstimates,
