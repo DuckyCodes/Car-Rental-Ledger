@@ -445,7 +445,7 @@ app.get('/api/dashboard/cash-transactions', (_req,res) => {
       'insurance' AS source_type,ir.insurance_identification AS source_id,ins.vehicle_identification,
       ir.status,'' AS expense_category,'insurance_reimbursement' AS expense_treatment,'' AS funding_source
     FROM insurance_reimbursements ir JOIN insurance_records ins ON ins.identification=ir.insurance_identification
-    ORDER BY transaction_date,identification`).all();
+    ORDER BY 2,1`).all();
   const cancelled=db.prepare(`SELECT e.rental_identification FROM rental_contract_events e
     WHERE e.identification=(SELECT MAX(x.identification) FROM rental_contract_events x WHERE x.rental_identification=e.rental_identification)
       AND e.event_type='cancelled'`).all().map((row:any)=>Number(row.rental_identification));
