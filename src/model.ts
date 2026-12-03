@@ -147,6 +147,11 @@ export type Expense = {
   incurred_date?: string | null;
   tax_amount_cents?: number | null;
   tax_treatment?: string;
+  input_tax_credit_status?: "pending_review" | "eligible" | "not_eligible" | "not_applicable";
+  gst_amount_cents?: number | null;
+  pst_amount_cents?: number | null;
+  recurring_start_date?: string | null;
+  recurring_end_date?: string | null;
   accounting_review_status?: string;
 };
 export type AccountingEntity = {
@@ -308,6 +313,11 @@ export const blankExpense = {
   amount: 0,
   treatment: "operating",
   recurring_monthly: 0,
+  recurring_start_date: "",
+  recurring_end_date: "",
+  input_tax_credit_status: "pending_review" as const,
+  gst_amount_cents: null as number | null,
+  pst_amount_cents: null as number | null,
   receipt_path: "",
   notes: "",
 };
@@ -331,4 +341,5 @@ export const categories = [
   "Damage / scratch repair",
   "Admin / service costs",
   "Other monthly expense",
+  "Capital purchase / improvement",
 ];

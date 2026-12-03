@@ -121,24 +121,44 @@ export const rentalDaysWithinMonth = (
       : 0;
 };
 
+export const suggestTreatmentForExpenseCategory = (category: string) => {
+  const normalized=String(category||"").toLowerCase();
+  if(normalized.includes("reimbursement")&&normalized.includes("insurance")) return "insurance_reimbursement";
+  if(((normalized.includes("finance")||normalized.includes("loan"))&&normalized.includes("principal"))||normalized.includes("extra principal")) return "loan_principal";
+  if(normalized.includes("capital")||normalized.includes("improvement")||normalized.includes("asset purchase")||normalized.includes("vehicle purchase")) return "capital";
+  return "operating";
+};
+
+export const expenseTreatmentIsConsistent=(category:string,treatment:string)=>
+  String(treatment||"")===suggestTreatmentForExpenseCategory(category);
+
+export const recurringExpenseAppliesToMonth=(expense:Pick<Expense,"date"|"recurring_start_date"|"recurring_end_date">,month:string)=>{
+  const start=expense.recurring_start_date||expense.date,end=expense.recurring_end_date||"9999-12-31";
+  return start<=`${month}-31`&&end>=`${month}-01`;
+};
+
+export const recurringExpenseMonthCount=(expense:Pick<Expense,"date"|"recurring_start_date"|"recurring_end_date">,throughMonth:string,startOverride?:string)=>{
+  const startMonth=monthKey(startOverride||expense.recurring_start_date||expense.date);
+  const endMonth=monthKey(expense.recurring_end_date||`${throughMonth}-31`)>throughMonth?throughMonth:monthKey(expense.recurring_end_date||`${throughMonth}-31`);
+  if(startMonth>endMonth)return 0;
+  return (Number(endMonth.slice(0,4))-Number(startMonth.slice(0,4)))*12+Number(endMonth.slice(5,7))-Number(startMonth.slice(5,7))+1;
+};
+
+export const validateRecurringExpenseDates=(startValue:unknown,endValue:unknown,fallbackStart:string)=>{
+  const start=String(startValue||fallbackStart),end=String(endValue||"");
+  const valid=(value:string)=>/^\d{4}-\d{2}-\d{2}$/.test(value)&&!Number.isNaN(Date.parse(`${value}T00:00:00Z`))&&new Date(`${value}T00:00:00Z`).toISOString().slice(0,10)===value;
+  if(!valid(start)||end&&!valid(end))throw new Error("Recurring start and end dates must be valid calendar dates");
+  if(end&&end<start)throw new Error("Recurring end date cannot be earlier than its start date");
+  return {recurring_start_date:start,recurring_end_date:end||null};
+};
+
 export const treatmentForExpenseCategory = (
   category: string,
   previousCategory: string,
   currentTreatment: string,
 ) => {
-  if (category === "Reimbursement — insurance received")
-    return "insurance_reimbursement";
-  const normalized = category.toLowerCase();
-  const wasSemanticPrincipal =
-    previousCategory.toLowerCase().includes("finance payment") &&
-    previousCategory.toLowerCase().includes("principal");
-  if (normalized.includes("finance payment") && normalized.includes("principal"))
-    return "loan_principal";
-  if (
-    currentTreatment === "insurance_reimbursement" ||
-    (currentTreatment === "loan_principal" && wasSemanticPrincipal)
-  )
-    return "operating";
+  if(currentTreatment==="shareholder_advance")return currentTreatment;
+  if(category!==previousCategory)return suggestTreatmentForExpenseCategory(category);
   return currentTreatment;
 };
 
@@ -205,9 +225,9 @@ const loanRowsForMonth = (
   const records = expenses.filter(
     (expense) =>
       expense.vehicle_identification === car.identification &&
-      expense.date >= String(car.loan_start_date || "") &&
+      (expense.recurring_monthly ? (expense.recurring_start_date||expense.date) : expense.date) >= String(car.loan_start_date || "") &&
       (expense.recurring_monthly
-        ? expense.date <= month + "-31"
+        ? recurringExpenseAppliesToMonth(expense,month)
         : monthKey(expense.date) === month) &&
       isManualFinanceEntry(expense),
   );

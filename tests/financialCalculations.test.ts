@@ -15,6 +15,11 @@ import {
   netInsuranceCost,
   rentalDaysWithinMonth,
   treatmentForExpenseCategory,
+  suggestTreatmentForExpenseCategory,
+  expenseTreatmentIsConsistent,
+  recurringExpenseAppliesToMonth,
+  recurringExpenseMonthCount,
+  validateRecurringExpenseDates,
 } from "../src/financialCalculations";
 
 const loanCar = (identification = 1, overrides: Partial<Car> = {}): Car => ({
@@ -415,4 +420,35 @@ test("changing expense categories resets reimbursement and principal treatments"
     treatmentForExpenseCategory("Maintenance & repairs", "Finance payment — principal", "loan_principal"),
     "operating",
   );
+});
+
+test("expense category suggestions distinguish operating, principal, interest, capital and reimbursement",()=>{
+  assert.equal(suggestTreatmentForExpenseCategory("Insurance — fixed"),"operating");
+  assert.equal(suggestTreatmentForExpenseCategory("Finance payment — principal"),"loan_principal");
+  assert.equal(suggestTreatmentForExpenseCategory("Extra finance payment — principal"),"loan_principal");
+  assert.equal(suggestTreatmentForExpenseCategory("Finance payment — interest"),"operating");
+  assert.equal(suggestTreatmentForExpenseCategory("Capital purchase / improvement"),"capital");
+  assert.equal(suggestTreatmentForExpenseCategory("Reimbursement — insurance received"),"insurance_reimbursement");
+  assert.equal(suggestTreatmentForExpenseCategory("Maintenance & repairs"),"operating");
+});
+
+test("insurance with loan-principal treatment is inconsistent and suggests operating",()=>{
+  const suggestion=suggestTreatmentForExpenseCategory("Insurance — fixed");
+  assert.equal(suggestion,"operating");
+  assert.equal(expenseTreatmentIsConsistent("Insurance — fixed","loan_principal"),false);
+  assert.equal(expenseTreatmentIsConsistent("Insurance — fixed",suggestion),true);
+  assert.equal(treatmentForExpenseCategory("Insurance — fixed","Insurance — fixed","shareholder_advance"),"shareholder_advance");
+});
+
+test("recurring expense dates bound forecast months without generating occurrences",()=>{
+  const recurring={date:"2026-01-10",recurring_start_date:"2026-02-15",recurring_end_date:"2026-04-05"};
+  assert.equal(recurringExpenseAppliesToMonth(recurring,"2026-01"),false);
+  assert.equal(recurringExpenseAppliesToMonth(recurring,"2026-02"),true);
+  assert.equal(recurringExpenseAppliesToMonth(recurring,"2026-04"),true);
+  assert.equal(recurringExpenseAppliesToMonth(recurring,"2026-05"),false);
+  assert.equal(recurringExpenseMonthCount(recurring,"2026-12"),3);
+  assert.equal(recurringExpenseMonthCount({...recurring,recurring_end_date:"2026-01-31"},"2026-12"),0);
+  assert.deepEqual(validateRecurringExpenseDates("","", "2026-01-10"),{recurring_start_date:"2026-01-10",recurring_end_date:null});
+  assert.throws(()=>validateRecurringExpenseDates("2026-04-01","2026-03-31","2026-01-01"),/cannot be earlier/);
+  assert.throws(()=>validateRecurringExpenseDates("2026-02-30",null,"2026-01-01"),/valid calendar dates/);
 });

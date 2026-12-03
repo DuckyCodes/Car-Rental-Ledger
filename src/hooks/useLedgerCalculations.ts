@@ -21,6 +21,8 @@ import {
   loanMonthlyPayment,
   netInsuranceCost,
   rentalDaysWithinMonth,
+  recurringExpenseAppliesToMonth,
+  recurringExpenseMonthCount,
 } from "../financialCalculations";
 
 type Inputs = {
@@ -146,7 +148,7 @@ export function useLedgerCalculations({
   const rentalPlatformCosts = (_r: Rental) => 0;
   // A recurring expense applies once per month from its recorded start date
   // through the selected month/current date.
-  const recurringExpenseStartDate = (expense: Expense) => expense.date;
+  const recurringExpenseStartDate = (expense: Expense) => expense.recurring_start_date || expense.date;
   const expenseAppliesToMonth = (expense: Expense, monthKeyValue: string) => {
     const vehicle = cars.find(
       (c) => c.identification === expense.vehicle_identification,
@@ -158,7 +160,7 @@ export function useLedgerCalculations({
       (!expense.recurring_monthly &&
         monthKey(expense.date) === monthKeyValue) ||
       (Boolean(expense.recurring_monthly) &&
-        recurringExpenseStartDate(expense) <= monthKeyValue + "-31" &&
+        recurringExpenseAppliesToMonth(expense,monthKeyValue) &&
         (!purchaseMonth || purchaseMonth <= monthKeyValue))
     );
   };
@@ -167,18 +169,10 @@ export function useLedgerCalculations({
       (c) => c.identification === expense.vehicle_identification,
     );
     const expenseStart =
-      vehicle?.purchase_date && vehicle.purchase_date > expense.date
+      vehicle?.purchase_date && vehicle.purchase_date > recurringExpenseStartDate(expense)
         ? vehicle.purchase_date
         : recurringExpenseStartDate(expense);
-    const start = monthKey(expenseStart),
-      end = today().slice(0, 7);
-    if (start > end) return 0;
-    return (
-      (Number(end.slice(0, 4)) - Number(start.slice(0, 4))) * 12 +
-      Number(end.slice(5, 7)) -
-      Number(start.slice(5, 7)) +
-      1
-    );
+    return recurringExpenseMonthCount(expense,today().slice(0,7),expenseStart);
   };
   const expenseAmountForPeriod = (expense: Expense, period: string) => {
     const amount = isInsuranceReimbursement(expense)

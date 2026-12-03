@@ -32,3 +32,18 @@ export function normalizeSqlitePayload(table:string,input:unknown,schema:SqliteC
   }
   return out;
 }
+
+export function prepareSqliteUpdate(table:string,urlIdValue:unknown,input:unknown,schema:SqliteColumn[],endpoint:string){
+  const identification=typeof urlIdValue==='number'?urlIdValue:Number(urlIdValue);
+  if(!Number.isSafeInteger(identification)||identification<=0) throw new Error(`${endpoint}: record ID must be a positive safe integer`);
+  if(!input||typeof input!=='object'||Array.isArray(input)) throw new Error(`${endpoint}: request body must be an object`);
+  const source=input as Record<string,unknown>;
+  if(Object.prototype.hasOwnProperty.call(source,'identification')){
+    const bodyId=typeof source.identification==='number'?source.identification:Number(source.identification);
+    if(!Number.isSafeInteger(bodyId)||bodyId<=0||bodyId!==identification) throw new Error(`${endpoint}: body identification must match the URL record ID`);
+  }
+  const editable={...source};
+  delete editable.identification;
+  const body=normalizeSqlitePayload(table,editable,schema,endpoint);
+  return {identification,body,columns:Object.keys(body)};
+}

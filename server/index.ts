@@ -8,7 +8,8 @@ import { adjustRentalContract, ensureRentalBaseContractTerm, getLedgerAccountBal
 import { installInsuranceSchema, insuranceBackupTables } from './insuranceSchema';
 import { allocateCentsByWeights, installmentStatus, planInstallmentAllocations } from '../src/rentalReceivables';
 import { calculateInsurancePassThroughCents } from '../src/rentalModels';
-import { normalizeSqlitePayload } from './sqlitePayload';
+import { normalizeSqlitePayload, prepareSqliteUpdate } from './sqlitePayload';
+import { suggestTreatmentForExpenseCategory, validateRecurringExpenseDates } from '../src/financialCalculations';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(__dirname, '..');
@@ -235,7 +236,6 @@ const allowed = new Set(['cars','rentals','expenses','valuations']);
 const normalizeExpensePayload = (input:any, existing:any = {}) => {
   const body = { ...existing, ...input };
   const category = String(body.category || '');
-  const previousCategory = String(existing.category || '');
   const isReimbursement = category.toLowerCase().includes('reimbursement') && category.toLowerCase().includes('insurance');
   const expenseDate = String(body.date || '');
   if (!/^\d{4}-\d{2}-\d{2}$/.test(expenseDate) ||
@@ -259,22 +259,19 @@ const normalizeExpensePayload = (input:any, existing:any = {}) => {
   if (!Number.isFinite(amount)) throw new Error('Expense amount must be a valid number');
   if (amount < 0 && !isReimbursement) throw new Error('Only insurance reimbursements can be entered as negative amounts');
   body.amount = Math.round(Math.abs(amount) * 100) / 100 * (isReimbursement ? -1 : 1);
-  if (isReimbursement) {
+  if (isReimbursement&&String(body.treatment)!=='shareholder_advance') {
     body.treatment = 'insurance_reimbursement';
     body.recurring_monthly = 0;
-  } else if (
-    String(body.treatment) === 'insurance_reimbursement' ||
-    (String(body.treatment) === 'loan_principal' &&
-      previousCategory.toLowerCase().includes('finance payment') &&
-      previousCategory.toLowerCase().includes('principal') &&
-      !(category.toLowerCase().includes('finance payment') && category.toLowerCase().includes('principal')))
-  ) {
-    body.treatment = category.toLowerCase().includes('finance payment') && category.toLowerCase().includes('principal')
-      ? 'loan_principal'
-      : 'operating';
+  } else if(!Object.prototype.hasOwnProperty.call(input,'treatment')) {
+    body.treatment=existing.identification?existing.treatment:suggestTreatmentForExpenseCategory(category);
   }
-  if (category.toLowerCase().includes('finance payment') && category.toLowerCase().includes('principal'))
-    body.treatment = 'loan_principal';
+  if(Number(body.recurring_monthly)===1){
+    Object.assign(body,validateRecurringExpenseDates(body.recurring_start_date,body.recurring_end_date,expenseDate));
+  }
+  const itcStatuses=['pending_review','eligible','not_eligible','not_applicable'];
+  body.input_tax_credit_status=body.input_tax_credit_status||'pending_review';
+  if(!itcStatuses.includes(String(body.input_tax_credit_status))) throw new Error('Choose a valid input tax credit status');
+  for(const field of ['gst_amount_cents','pst_amount_cents']) if(body[field]!==null&&body[field]!==undefined&&(!Number.isSafeInteger(Number(body[field]))||Number(body[field])<0)) throw new Error(`${field==='gst_amount_cents'?'GST':'PST'} amount must be a non-negative whole number of cents`);
   return body;
 };
 const rentalPaymentSummary = (rentalId:number) => {
@@ -773,9 +770,9 @@ app.post('/api/:table', (req,res) => {
 app.put('/api/:table/:identification', (req,res) => {
   const t=req.params.table;
   if(!allowed.has(t)) return res.status(404).json({error:'Not found'});
-  const identification=Number(req.params.identification);
+  let identification:number;
   let body:any;
-  try { body=normalizeSqlitePayload(t,req.body??{},db.prepare(`PRAGMA table_info(${t})`).all() as any[],`PUT /api/${t}/:identification`); }
+  try { const prepared=prepareSqliteUpdate(t,req.params.identification,req.body??{},db.prepare(`PRAGMA table_info(${t})`).all() as any[],`PUT /api/${t}/:identification`); identification=prepared.identification;body=prepared.body; }
   catch(e:any) { return res.status(400).json({error:e.message}); }
   const requestColumns=Object.keys(body);
   try {
