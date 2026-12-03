@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import Database from "better-sqlite3";
 import { normalizeSqlitePayload, prepareSqliteUpdate } from "../server/sqlitePayload";
+import { ensureRecurringExpenseColumns, insertExpenseBackupRow } from "../server/expenseDatabase";
 import { numericInputText } from "../src/components/NumericInput";
 
 test("numeric fields keep editable text, clear zero, and preserve saved values", () => {
@@ -42,6 +43,50 @@ test("backup JSON round trips scalar database records without changing their typ
   const row={identification:3,rental_type:"monthly",monthly_rate:1800.5,entity_identification:null};
   const restored=JSON.parse(JSON.stringify({version:2,tables:{rentals:[row]}}));
   assert.deepEqual(restored.tables.rentals[0],row);
+});
+
+test("expense recurring dates accept ISO dates and nullable clearing; integer booleans bind as 0/1", () => {
+  const db = new Database(":memory:");
+  db.exec("CREATE TABLE expenses(identification INTEGER PRIMARY KEY, recurring_start_date TEXT, recurring_end_date TEXT, recurring_monthly INTEGER NOT NULL DEFAULT 0)");
+  const schema = db.prepare("PRAGMA table_info(expenses)").all() as any[];
+  const valid = normalizeSqlitePayload("expenses", {
+    recurring_start_date: "2026-01-01", recurring_end_date: "2026-02-28", recurring_monthly: true,
+  }, schema, "POST /api/expenses", () => {});
+  db.prepare("INSERT INTO expenses(recurring_start_date,recurring_end_date,recurring_monthly) VALUES (@recurring_start_date,@recurring_end_date,@recurring_monthly)").run(valid);
+  assert.deepEqual(db.prepare("SELECT recurring_start_date,recurring_end_date,recurring_monthly FROM expenses").get(), {
+    recurring_start_date: "2026-01-01", recurring_end_date: "2026-02-28", recurring_monthly: 1,
+  });
+  const cleared = normalizeSqlitePayload("expenses", {
+    recurring_start_date: null, recurring_end_date: null, recurring_monthly: false,
+  }, schema, "PUT /api/expenses/1", () => {});
+  db.prepare("UPDATE expenses SET recurring_start_date=@recurring_start_date,recurring_end_date=@recurring_end_date,recurring_monthly=@recurring_monthly WHERE identification=1").run(cleared);
+  assert.deepEqual(db.prepare("SELECT recurring_start_date,recurring_end_date,recurring_monthly FROM expenses").get(), {
+    recurring_start_date: null, recurring_end_date: null, recurring_monthly: 0,
+  });
+  db.close();
+});
+
+test("recurring date startup migration upgrades legacy schema and restore preserves new and old backups",()=>{
+  const db=new Database(":memory:");
+  db.exec(`CREATE TABLE expenses(identification INTEGER PRIMARY KEY,date TEXT NOT NULL,category TEXT NOT NULL,amount REAL NOT NULL,treatment TEXT NOT NULL,recurring_monthly INTEGER NOT NULL DEFAULT 0);
+    INSERT INTO expenses(identification,date,category,amount,treatment,recurring_monthly) VALUES (5,'2026-01-01','Insurance — fixed',100,'operating',1);`);
+  const first=ensureRecurringExpenseColumns(db);
+  const second=ensureRecurringExpenseColumns(db);
+  assert.ok(first.some((column)=>column.name==='recurring_start_date'));
+  assert.ok(second.some((column)=>column.name==='recurring_end_date'));
+  assert.equal(first.find((column)=>column.name==='recurring_start_date')?.notnull,0);
+  const schema=db.prepare("PRAGMA table_info(expenses)").all() as any[];
+  const existing=prepareSqliteUpdate("expenses",5,{identification:5,recurring_start_date:null,recurring_end_date:null},schema,"PUT /api/expenses/5");
+  db.prepare(`UPDATE expenses SET ${existing.columns.map((column)=>`${column}=@${column}`).join(",")} WHERE identification=@identification`).run({...existing.body,identification:existing.identification});
+  db.prepare("INSERT INTO expenses(identification,date,category,amount,treatment,recurring_monthly,recurring_start_date,recurring_end_date) VALUES (6,'2026-01-01','Insurance — fixed',100,'operating',1,?,?)").run("2026-01-01","2026-03-31");
+  assert.deepEqual(db.prepare("SELECT recurring_start_date,recurring_end_date FROM expenses WHERE identification=5").get(),{recurring_start_date:null,recurring_end_date:null});
+  assert.deepEqual(db.prepare("SELECT recurring_start_date,recurring_end_date FROM expenses WHERE identification=6").get(),{recurring_start_date:"2026-01-01",recurring_end_date:"2026-03-31"});
+
+  insertExpenseBackupRow(db,{identification:7,date:"2026-02-01",category:"Insurance — fixed",amount:120,treatment:"operating",recurring_monthly:1,recurring_start_date:"2026-02-01",recurring_end_date:"2026-04-30"});
+  insertExpenseBackupRow(db,{identification:8,date:"2026-02-01",category:"Insurance — fixed",amount:80,treatment:"operating",recurring_monthly:1});
+  assert.deepEqual(db.prepare("SELECT recurring_start_date,recurring_end_date FROM expenses WHERE identification=7").get(),{recurring_start_date:"2026-02-01",recurring_end_date:"2026-04-30"});
+  assert.deepEqual(db.prepare("SELECT recurring_start_date,recurring_end_date FROM expenses WHERE identification=8").get(),{recurring_start_date:null,recurring_end_date:null});
+  db.close();
 });
 
 test("expense updates strip matching body IDs, reject mismatches, and retain payment and journal rows", () => {

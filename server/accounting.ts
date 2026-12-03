@@ -51,8 +51,7 @@ export function installAccountingSchema(db: Database.Database) {
       (row) => row.version,
     ),
   );
-  if (applied.has(1)) return;
-
+  if (!applied.has(1)) {
   const migrate = db.transaction(() => {
     db.exec(`
       CREATE TABLE IF NOT EXISTS accounting_entities (
@@ -243,6 +242,31 @@ export function installAccountingSchema(db: Database.Database) {
     );
   });
   migrate();
+  }
+
+  // Keep additive expense fields in their own migration. Older installations
+  // already recorded v1 before these fields existed, so folding them into the
+  // v1 body leaves those databases permanently behind the current API schema.
+  const latest = new Set(
+    (db.prepare("SELECT version FROM schema_migrations").all() as { version: number }[]).map(
+      (row) => row.version,
+    ),
+  );
+  // Other schema installers also use schema_migrations; use a namespaced
+  // version so the insurance installer’s historical version 2 cannot mask it.
+  if (!latest.has(102)) {
+    db.transaction(() => {
+      for (const [column, definition] of [
+        ["recurring_start_date", "TEXT"],
+        ["recurring_end_date", "TEXT"],
+        ["input_tax_credit_status", "TEXT NOT NULL DEFAULT 'pending_review'"],
+        ["gst_amount_cents", "INTEGER"],
+        ["pst_amount_cents", "INTEGER"],
+      ] as const) addColumn(db, "expenses", column, definition);
+      db.prepare("INSERT INTO schema_migrations(version,name) VALUES (102,?)")
+        .run("expense recurring dates and tax detail fields");
+    })();
+  }
 }
 
 export type StoredJournalLine = JournalLine & {

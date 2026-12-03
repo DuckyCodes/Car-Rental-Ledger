@@ -430,6 +430,9 @@ test("expense category suggestions distinguish operating, principal, interest, c
   assert.equal(suggestTreatmentForExpenseCategory("Capital purchase / improvement"),"capital");
   assert.equal(suggestTreatmentForExpenseCategory("Reimbursement — insurance received"),"insurance_reimbursement");
   assert.equal(suggestTreatmentForExpenseCategory("Maintenance & repairs"),"operating");
+  assert.equal(suggestTreatmentForExpenseCategory("Finance payment — full payment"),"review");
+  for (const category of ["Registration & licensing — fixed", "Parking / storage — fixed", "Charging / fuel", "Tires", "Cleaning / detailing", "Supplies", "Admin / service costs", "Other monthly expense"])
+    assert.equal(suggestTreatmentForExpenseCategory(category), "operating", category);
 });
 
 test("insurance with loan-principal treatment is inconsistent and suggests operating",()=>{

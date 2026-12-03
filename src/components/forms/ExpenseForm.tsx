@@ -48,7 +48,11 @@ export function ExpenseForm({
   const isMissedFinancePayment = d.category.toLowerCase().includes("finance payment") && d.category.toLowerCase().includes("missed");
   const suggestedTreatment=suggestTreatmentForExpenseCategory(d.category);
   const classificationMismatch=!expenseTreatmentIsConsistent(d.category,d.treatment);
-  const set = (k: string, v: any) => setD((p: any) => ({ ...p, [k]: v }));
+  const accountingFields = new Set(["category", "treatment", "entity_identification", "vehicle_identification", "rental_identification", "amount", "date", "incurred_date", "tax_amount_cents", "tax_treatment", "input_tax_credit_status", "gst_amount_cents", "pst_amount_cents"]);
+  const set = (k: string, v: any) => {
+    if (accountingFields.has(k) && String((d as any)[k] ?? "") !== String(v ?? "")) setAccountingConfirmed(false);
+    setD((p: any) => ({ ...p, [k]: v }));
+  };
   return (
     <form
       className="form-grid"
@@ -56,6 +60,9 @@ export function ExpenseForm({
         e.preventDefault();
         if(classificationMismatch&&!classificationConfirmed){setErr(`This category suggests ${suggestedTreatment.replace(/_/g," ")}. Correct the treatment or confirm that the current classification is intentional.`);return;}
         if(d.recurring_monthly&&d.recurring_start_date&&d.recurring_end_date&&d.recurring_end_date<d.recurring_start_date){setErr("Recurring end date cannot be earlier than its start date.");return;}
+        for (const [label, value] of [["Tax", d.tax_amount_cents], ["GST", d.gst_amount_cents], ["PST", d.pst_amount_cents]] as const) {
+          if (value !== "" && value != null && (!Number.isFinite(Number(value)) || Number(value) < 0)) { setErr(`${label} amount must be a non-negative number.`); return; }
+        }
         setErr("");
         onSave({
           ...d,
@@ -72,7 +79,7 @@ export function ExpenseForm({
           treatment: d.treatment,
           entity_identification: d.entity_identification ? num(d.entity_identification) : null,
           vendor: String(d.vendor || ""),
-          incurred_date: d.incurred_date || d.date,
+          incurred_date: d.incurred_date || null,
           tax_amount_cents: d.tax_amount_cents === "" || d.tax_amount_cents == null ? null : Math.round(Number(d.tax_amount_cents) * 100),
           tax_treatment: d.tax_treatment || "review",
           input_tax_credit_status:d.input_tax_credit_status||"pending_review",
@@ -93,7 +100,8 @@ export function ExpenseForm({
         />
       </Field>
       <Field label="Incurred date">
-        <input type="date" value={d.incurred_date || d.date} onChange={(e) => set("incurred_date", e.target.value)} />
+        <input type="date" value={d.incurred_date || ""} onChange={(e) => set("incurred_date", e.target.value || null)} />
+        <small>The transaction date records payment. The incurred date records when the cost was incurred; accounting accruals use the incurred date when provided.</small>
       </Field>
       <Field label="Amount (CAD)">
         <NumericInput
@@ -125,6 +133,7 @@ export function ExpenseForm({
           value={d.treatment}
           onChange={(e) => {set("treatment", e.target.value);setClassificationConfirmed(false);}}
         >
+          <option value="review">Needs breakdown / review</option>
           <option value="operating">Operating expense / interest</option>
           <option value="loan_principal">Loan principal (cash only)</option>
           <option value="capital">Capital asset / improvement</option>
@@ -162,6 +171,7 @@ export function ExpenseForm({
       <Field label="Input tax credit status"><select value={d.input_tax_credit_status||"pending_review"} onChange={e=>set("input_tax_credit_status",e.target.value)}><option value="pending_review">Pending review</option><option value="eligible">Eligible</option><option value="not_eligible">Not eligible</option><option value="not_applicable">Not applicable</option></select><small>Tax credit eligibility requires review. The app does not automatically claim credits.</small></Field>
       <Field label="Confirm entity and accounting classification">
         <input type="checkbox" checked={accountingConfirmed} onChange={(e) => setAccountingConfirmed(e.target.checked)} />
+        <small>Entity selection does not confirm accounting. Check this only after reviewing the entity and treatment.</small>
       </Field>
       <Field label="Repeats every month">
         <input

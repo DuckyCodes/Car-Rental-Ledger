@@ -7,8 +7,9 @@ import { fileURLToPath } from 'node:url';
 import { adjustRentalContract, ensureRentalBaseContractTerm, getLedgerAccountBalanceCents, installAccountingSchema, postExpenseAccrual, postJournal, postRentalRecognitionThrough, recordExpensePayment, recordRentalPayment, recordInsuranceReimbursement, voidInsuranceReimbursement, reverseActiveSourceJournals } from './accounting';
 import { installInsuranceSchema, insuranceBackupTables } from './insuranceSchema';
 import { allocateCentsByWeights, installmentStatus, planInstallmentAllocations } from '../src/rentalReceivables';
-import { calculateInsurancePassThroughCents } from '../src/rentalModels';
+import { calculateInsurancePassThroughCents, calculateMileageLedger } from '../src/rentalModels';
 import { normalizeSqlitePayload, prepareSqliteUpdate } from './sqlitePayload';
+import { ensureRecurringExpenseColumns, insertExpenseBackupRow } from './expenseDatabase';
 import { suggestTreatmentForExpenseCategory, validateRecurringExpenseDates } from '../src/financialCalculations';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -16,9 +17,10 @@ const root = path.resolve(__dirname, '..');
 const dataDir = path.join(root, 'data');
 const receiptDir = path.join(dataDir, 'receipts');
 fs.mkdirSync(receiptDir, { recursive: true });
-const databasePath=process.env.RENTAL_LEDGER_DB_PATH||path.join(dataDir,'rental-ledger.sqlite');
+const databasePath=path.resolve(process.env.RENTAL_LEDGER_DB_PATH||path.join(dataDir,'rental-ledger.sqlite'));
 fs.mkdirSync(path.dirname(databasePath),{recursive:true});
 const db = new Database(databasePath);
+console.info(JSON.stringify({event:'sqlite_database_open',databasePath}));
 db.pragma('journal_mode = WAL');
 db.pragma('foreign_keys = ON');
 db.exec(`
@@ -91,8 +93,12 @@ db.exec(`INSERT OR IGNORE INTO rental_installments(rental_identification,install
 for (const [table,column,definition] of [['rental_adjustments','actor_name',"TEXT NOT NULL DEFAULT 'Local operator'"],['rental_adjustments','actor_role',"TEXT NOT NULL DEFAULT 'administrator'"]] as const) {
   if (!(db.prepare(`PRAGMA table_info(${table})`).all() as {name:string}[]).some((item)=>item.name===column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
 }
-const expenseColumns = db.prepare('PRAGMA table_info(expenses)').all() as {name:string}[];
+let expenseColumns = db.prepare('PRAGMA table_info(expenses)').all() as {name:string}[];
 if (!expenseColumns.some(column => column.name === 'recurring_monthly')) db.exec('ALTER TABLE expenses ADD COLUMN recurring_monthly INTEGER NOT NULL DEFAULT 0');
+expenseColumns = db.prepare('PRAGMA table_info(expenses)').all() as {name:string}[];
+const migratedExpenseSchema = ensureRecurringExpenseColumns(db);
+if (!['recurring_start_date','recurring_end_date'].every((name)=>migratedExpenseSchema.some((column)=>column.name===name)))
+  throw new Error('Expense recurring date migration did not update the active SQLite schema');
 const carColumns = db.prepare('PRAGMA table_info(cars)').all() as {name:string}[];
 if (!carColumns.some(column => column.name === 'depreciation_model')) db.exec("ALTER TABLE cars ADD COLUMN depreciation_model TEXT NOT NULL DEFAULT 'mileage'");
 if (!carColumns.some(column => column.name === 'annual_decline_rate')) db.exec('ALTER TABLE cars ADD COLUMN annual_decline_rate REAL NOT NULL DEFAULT 0.2');
@@ -265,9 +271,10 @@ const normalizeExpensePayload = (input:any, existing:any = {}) => {
   } else if(!Object.prototype.hasOwnProperty.call(input,'treatment')) {
     body.treatment=existing.identification?existing.treatment:suggestTreatmentForExpenseCategory(category);
   }
-  if(Number(body.recurring_monthly)===1){
+  const hasRecurringDate=body.recurring_start_date!==null&&body.recurring_start_date!==undefined&&body.recurring_start_date!==''||body.recurring_end_date!==null&&body.recurring_end_date!==undefined&&body.recurring_end_date!=='';
+  if(hasRecurringDate) validateRecurringExpenseDates(body.recurring_start_date,body.recurring_end_date,expenseDate);
+  if(Number(body.recurring_monthly)===1)
     Object.assign(body,validateRecurringExpenseDates(body.recurring_start_date,body.recurring_end_date,expenseDate));
-  }
   const itcStatuses=['pending_review','eligible','not_eligible','not_applicable'];
   body.input_tax_credit_status=body.input_tax_credit_status||'pending_review';
   if(!itcStatuses.includes(String(body.input_tax_credit_status))) throw new Error('Choose a valid input tax credit status');
@@ -699,16 +706,25 @@ app.post('/api/rentals/:identification/monthly-ledger/odometer', (req,res) => {
       if((existing||(prior&&readingDate<=String(prior.reading_date)))&&!reason) throw new Error('Enter an adjustment reason to correct an existing or prior odometer reading');
       if(existing||prior) requireRole('manager');
       if(prior&&odometer<Number(prior.odometer_km)&&!reason) throw new Error('Odometer reading cannot move backwards without an audited adjustment reason');
-      const actual=prior?Math.max(0,odometer-Number(prior.odometer_km)):Math.max(0,odometer-Number(rental.start_km||0));
-      const allowance=Number(rental.included_km_per_month||0), carryPolicy=String(rental.carry_forward_policy||'none');
-      const available=allowance+(carryPolicy==='none'?0:Number(prior?.carry_forward_km||0));
-      const excess=Math.max(0,actual-available), remaining=Math.max(0,available-actual);
-      const carry=carryPolicy==='none'?0:carryPolicy==='capped'?Math.min(remaining,Number(rental.carry_forward_cap_km||0)):remaining;
-      const amount={rental_identification:id,period_start:periodStart,period_end:periodEnd,reading_date:readingDate,odometer_km:odometer,actual_km:actual,available_km:available,excess_km:excess,carry_forward_km:carry,excess_charge_cents:Math.round(excess*Number(rental.excess_km_rate||0)*100),adjustment_reason:reason,previous_payload:existing?JSON.stringify(existing):null};
-      if(existing) db.prepare('UPDATE rental_mileage_ledger SET reading_date=@reading_date,odometer_km=@odometer_km,actual_km=@actual_km,available_km=@available_km,excess_km=@excess_km,carry_forward_km=@carry_forward_km,excess_charge_cents=@excess_charge_cents,adjustment_reason=@adjustment_reason,previous_payload=@previous_payload WHERE identification=@identification').run({...amount,identification:existing.identification});
-      else db.prepare('INSERT INTO rental_mileage_ledger(rental_identification,period_start,period_end,reading_date,odometer_km,actual_km,available_km,excess_km,carry_forward_km,excess_charge_cents,adjustment_reason,previous_payload) VALUES (@rental_identification,@period_start,@period_end,@reading_date,@odometer_km,@actual_km,@available_km,@excess_km,@carry_forward_km,@excess_charge_cents,@adjustment_reason,@previous_payload)').run(amount);
-      db.prepare("INSERT INTO rental_adjustments(rental_identification,effective_date,adjustment_type,details) VALUES (?,?,'odometer_correction',?)").run(id,readingDate,JSON.stringify(amount));
-      db.prepare('INSERT INTO rental_authorization_audit(actor_name,actor_role,action,rental_identification,previous_payload,new_payload,reason) VALUES (?,?,\'odometer_correction\',?,?,?,?)').run(actorName,actorRole,id,existing?JSON.stringify(existing):JSON.stringify(prior||{}),JSON.stringify(amount),reason);
+      const amount={rental_identification:id,period_start:periodStart,period_end:periodEnd,reading_date:readingDate,odometer_km:odometer,actual_km:0,available_km:0,excess_km:0,carry_forward_km:0,excess_charge_cents:0,adjustment_reason:reason,previous_payload:existing?JSON.stringify(existing):null};
+      if(existing) db.prepare('UPDATE rental_mileage_ledger SET reading_date=@reading_date,odometer_km=@odometer_km,adjustment_reason=@adjustment_reason,previous_payload=@previous_payload WHERE identification=@identification').run({...amount,identification:existing.identification});
+      else db.prepare('INSERT INTO rental_mileage_ledger(rental_identification,period_start,period_end,reading_date,odometer_km,actual_km,available_km,excess_km,carry_forward_km,excess_charge_cents,adjustment_reason,previous_payload) VALUES (@rental_identification,@period_start,@period_end,@reading_date,@odometer_km,0,0,0,0,0,@adjustment_reason,@previous_payload)').run(amount);
+      const ledger=db.prepare('SELECT * FROM rental_mileage_ledger WHERE rental_identification=? ORDER BY period_start,period_end,identification').all(id) as any[];
+      const calculations=calculateMileageLedger(ledger,{startingOdometerKm:Number(rental.start_km||0),allowanceKm:Number(rental.included_km_per_month||0),policy:rental.carry_forward_policy||'none',capKm:Number(rental.carry_forward_cap_km||0),excessRate:Number(rental.excess_km_rate||0)});
+      const update=db.prepare('UPDATE rental_mileage_ledger SET actual_km=?,available_km=?,excess_km=?,carry_forward_km=?,excess_charge_cents=?,adjustment_reason=?,previous_payload=CASE WHEN ? THEN ? ELSE previous_payload END WHERE identification=?');
+      for(let index=0;index<ledger.length;index++) {
+        const old=ledger[index],calc=calculations[index];
+        const isTarget=old.period_start===periodStart&&old.period_end===periodEnd;
+        const changed=isTarget||['actual_km','available_km','excess_km','carry_forward_km','excess_charge_cents'].some((key)=>Number(old[key])!==Number((calc as any)[key]));
+        const correctionReason=isTarget?reason:`Recalculated after an earlier odometer correction: ${reason}`;
+        const previous=isTarget&&existing?existing:old;
+        update.run(calc.actual_km,calc.available_km,calc.excess_km,calc.carry_forward_km,calc.excess_charge_cents,changed?correctionReason:old.adjustment_reason,changed?1:0,changed?JSON.stringify(previous):null,old.identification);
+        if(changed) {
+          const next={...old,...calc,adjustment_reason:correctionReason};
+          db.prepare("INSERT INTO rental_adjustments(rental_identification,effective_date,adjustment_type,details) VALUES (?,?,'odometer_correction',?)").run(id,old.reading_date,JSON.stringify({previous,new:next,reason:correctionReason}));
+          db.prepare('INSERT INTO rental_authorization_audit(actor_name,actor_role,action,rental_identification,previous_payload,new_payload,reason) VALUES (?,?,\'odometer_correction\',?,?,?,?)').run(actorName,actorRole,id,JSON.stringify(previous),JSON.stringify(next),correctionReason);
+        }
+      }
       return db.prepare('SELECT * FROM rental_mileage_ledger WHERE rental_identification=? AND period_start=? AND period_end=?').get(id,periodStart,periodEnd);
     })(); res.json(saved);
   } catch(e:any) {res.status(400).json({error:e.message});}
@@ -810,12 +826,15 @@ app.put('/api/:table/:identification', (req,res) => {
     }
   } catch(e:any) { return res.status(400).json({error:e.message}); }
   const cols=[...requestColumns];
-  if(t==='expenses') for(const key of ['amount','treatment','recurring_monthly']) if(!cols.includes(key)) cols.push(key);
+  if(t==='expenses') for(const key of ['amount','treatment','recurring_monthly','accounting_review_status']) if(!cols.includes(key)) cols.push(key);
   try {
     const result=db.transaction(() => {
       const before:any=db.prepare(`SELECT * FROM ${t} WHERE identification=?`).get(identification);
       if(t==='expenses') {
         const existing:any=db.prepare('SELECT * FROM expenses WHERE identification=?').get(identification);
+        const classificationFields=['category','treatment','entity_identification','vehicle_identification','rental_identification','amount','date','incurred_date','tax_amount_cents','tax_treatment','input_tax_credit_status','gst_amount_cents','pst_amount_cents'];
+        const classificationChanged=classificationFields.some((key)=>Object.prototype.hasOwnProperty.call(body,key)&&String(body[key]??'')!==String(existing[key]??''));
+        if(classificationChanged&&body.accounting_review_status!=='confirmed') body.accounting_review_status='unassigned';
         const version=Number(existing.accounting_version||1)+1;
         reverseActiveSourceJournals(db,'expense',identification,new Date().toISOString().slice(0,10),'Expense edited');
         body.accounting_version=version;
@@ -829,6 +848,7 @@ app.put('/api/:table/:identification', (req,res) => {
       if(t==='rentals'&&row.accounting_review_status==='confirmed'&&row.entity_identification&&row.contract_amount_cents!==null) { ensureRentalBaseContractTerm(db,row); postRentalRecognitionThrough(db,row,new Date().toISOString().slice(0,10)); }
       db.prepare('INSERT INTO source_record_audit(source_type,source_identification,action,previous_payload,new_payload,reason) VALUES (?,?,?,?,?,?)').run(t,identification,'updated',JSON.stringify(before),JSON.stringify(row),'Record updated through application');
       if(row.accounting_review_status==='confirmed') db.prepare("UPDATE accounting_review_flags SET status='resolved',resolved_at=CURRENT_TIMESTAMP WHERE source_type=? AND source_identification=? AND status='open' AND reason='Confirm entity ownership and accounting treatment'").run(t==='cars'?'car':t==='rentals'?'rental':'expense',identification);
+      else if(t==='expenses') db.prepare("INSERT OR IGNORE INTO accounting_review_flags(source_type,source_identification,reason) VALUES ('expense',?,'Confirm entity ownership and accounting treatment')").run(identification);
       return row;
     })();
     res.json(result);
@@ -897,6 +917,7 @@ app.post('/api/restore', (req,res) => {
         for(const table of ['accounting_entities','accounts','financial_accounts','cars','valuations','rentals','expenses','insurance_records','insurance_record_audit','insurance_reimbursements','insurance_reimbursement_audit','vehicle_insurance_premiums','rental_contract_terms','contract_adjustments','monthly_contract_terms','rental_billing_schedule','rental_mileage_ledger','rental_adjustments','rental_payments','rental_installments','rental_installment_adjustments','rental_payment_allocations','rental_insurance_charges','rental_contract_events','rental_authorization_audit','expense_payments','journal_entries','journal_lines','accounting_review_flags','source_record_audit']) {
           const rows=(input.tables[table]||[]) as Record<string,unknown>[];
           for(const row of rows) {
+            if(table==='expenses') { insertExpenseBackupRow(db,row); continue; }
             const safeRow=normalizeSqlitePayload(table,row,db.prepare(`PRAGMA table_info(${table})`).all() as any[],`POST /api/restore tables.${table}`,undefined,true);
             const columns=Object.keys(safeRow);
             if(!columns.length) continue;
@@ -907,10 +928,13 @@ app.post('/api/restore', (req,res) => {
         const inserts:any={
           cars:db.prepare('INSERT INTO cars (identification,name,make_model,year,purchase_date,purchase_price,current_value,odometer_km,depreciation_per_km,depreciation_model,annual_decline_rate,residual_value,personal_insurance_monthly,commercial_insurance_daily,loan_original_amount,loan_annual_interest_rate,loan_term_months,loan_start_date,loan_current_balance,loan_balance_effective_date,notes) VALUES (@identification,@name,@make_model,@year,@purchase_date,@purchase_price,@current_value,@odometer_km,@depreciation_per_km,@depreciation_model,@annual_decline_rate,@residual_value,@personal_insurance_monthly,@commercial_insurance_daily,@loan_original_amount,@loan_annual_interest_rate,@loan_term_months,@loan_start_date,@loan_current_balance,@loan_balance_effective_date,@notes)'),
           rentals:db.prepare('INSERT INTO rentals (identification,vehicle_identification,renter,start_date,end_date,start_km,end_km,daily_rate,extra_km_rate,included_km_per_day,extra_km_revenue,other_revenue,notes) VALUES (@identification,@vehicle_identification,@renter,@start_date,@end_date,@start_km,@end_km,@daily_rate,@extra_km_rate,@included_km_per_day,@extra_km_revenue,@other_revenue,@notes)'),
-          expenses:db.prepare('INSERT INTO expenses (identification,vehicle_identification,rental_identification,date,category,description,amount,treatment,receipt_path,notes,recurring_monthly) VALUES (@identification,@vehicle_identification,@rental_identification,@date,@category,@description,@amount,@treatment,@receipt_path,@notes,COALESCE(@recurring_monthly,0))'),
           valuations:db.prepare('INSERT INTO valuations (identification,vehicle_identification,date,odometer_km,market_value,notes) VALUES (@identification,@vehicle_identification,@date,@odometer_km,@market_value,@notes)')
         };
-        for(const table of required) for(const row of input[table]) { const safeRow=normalizeSqlitePayload(table,row,db.prepare(`PRAGMA table_info(${table})`).all() as any[],`POST /api/restore tables.${table}`,undefined,true); inserts[table].run(table==='cars'?{...safeRow,loan_current_balance:safeRow.loan_current_balance??0,loan_balance_effective_date:safeRow.loan_balance_effective_date??null}:safeRow); }
+        for(const table of required) for(const row of input[table]) {
+          if(table==='expenses') { insertExpenseBackupRow(db,row); continue; }
+          const safeRow=normalizeSqlitePayload(table,row,db.prepare(`PRAGMA table_info(${table})`).all() as any[],`POST /api/restore tables.${table}`,undefined,true);
+          inserts[table].run(table==='cars'?{...safeRow,loan_current_balance:safeRow.loan_current_balance??0,loan_balance_effective_date:safeRow.loan_balance_effective_date??null}:safeRow);
+        }
         for(const table of ['cars','rentals','expenses']) for(const row of db.prepare(`SELECT identification FROM ${table}`).all() as {identification:number}[]) db.prepare('INSERT OR IGNORE INTO accounting_review_flags(source_type,source_identification,reason) VALUES (?,?,?)').run(table==='cars'?'car':table==='rentals'?'rental':'expense',row.identification,'Restored legacy record requires accounting classification');
       }
     });
