@@ -41,8 +41,29 @@ export function installInsuranceSchema(db: Database.Database) {
       action TEXT NOT NULL CHECK(action IN ('created','voided')), previous_payload TEXT, new_payload TEXT NOT NULL,
       reason TEXT NOT NULL DEFAULT '', recorded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
+    CREATE TABLE IF NOT EXISTS vehicle_insurance_premiums (
+      identification INTEGER PRIMARY KEY, vehicle_identification INTEGER NOT NULL REFERENCES cars(identification),
+      policy_reference TEXT NOT NULL DEFAULT '', effective_start TEXT NOT NULL, effective_end TEXT,
+      actual_monthly_premium_cents INTEGER NOT NULL CHECK(actual_monthly_premium_cents>=0),
+      payment_frequency TEXT NOT NULL CHECK(payment_frequency IN ('monthly','quarterly','semiannual','annual','other')),
+      notes TEXT NOT NULL DEFAULT '', actor_name TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      CHECK(effective_end IS NULL OR effective_end>=effective_start)
+    );
+    CREATE INDEX IF NOT EXISTS vehicle_insurance_premiums_effective_idx ON vehicle_insurance_premiums(vehicle_identification,effective_start,effective_end);
+    CREATE TABLE IF NOT EXISTS rental_insurance_charges (
+      identification INTEGER PRIMARY KEY, rental_identification INTEGER NOT NULL REFERENCES rentals(identification),
+      installment_identification INTEGER NOT NULL REFERENCES rental_installments(identification),
+      premium_identification INTEGER REFERENCES vehicle_insurance_premiums(identification),
+      charge_type TEXT NOT NULL CHECK(charge_type IN ('actual_premium_passthrough','fixed_contribution')),
+      service_start TEXT NOT NULL, service_end TEXT NOT NULL, amount_cents INTEGER NOT NULL CHECK(amount_cents>=0),
+      status TEXT NOT NULL DEFAULT 'scheduled' CHECK(status IN ('scheduled','posted','cancelled')),
+      adjustment_identification INTEGER REFERENCES rental_installment_adjustments(identification),
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE(installment_identification,premium_identification,charge_type)
+    );
+    CREATE INDEX IF NOT EXISTS rental_insurance_charges_period_idx ON rental_insurance_charges(rental_identification,service_start);
     INSERT OR IGNORE INTO schema_migrations(version,name) VALUES (3,'insurance reimbursement payments and audit');`);
   })();
 }
 
-export const insuranceBackupTables = ["insurance_records","insurance_record_audit","insurance_reimbursements","insurance_reimbursement_audit"] as const;
+export const insuranceBackupTables = ["insurance_records","insurance_record_audit","insurance_reimbursements","insurance_reimbursement_audit","vehicle_insurance_premiums"] as const;
