@@ -32,6 +32,7 @@ export type Car = {
 };
 export type Rental = {
   identification: number;
+  rental_type?: "monthly" | "short_term";
   vehicle_identification: number;
   booking_source: string;
   renter: string;
@@ -67,6 +68,18 @@ export type Rental = {
   notes: string;
   entity_identification?: number | null;
   contract_amount_cents?: number | null;
+  weekly_rate?: number;
+  monthly_rate?: number;
+  included_km_per_month?: number;
+  carry_forward_policy?: "none" | "unlimited" | "capped";
+  carry_forward_cap_km?: number;
+  excess_km_rate?: number;
+  billing_frequency?: "monthly" | "weekly" | "one_time";
+  insurance_responsibility?: "owner" | "renter" | "shared";
+  start_time?: string;
+  end_time?: string;
+  weekly_discount_percent?: number;
+  use_weekly_package?: number | boolean;
   accounting_review_status?: string;
 };
 export type VehiclePerformance = {
@@ -224,6 +237,7 @@ export const blankCar = {
   notes: "",
 };
 export const blankRental = {
+  rental_type: "short_term" as const,
   vehicle_identification: 0,
   booking_source: "Direct",
   renter: "",
@@ -234,6 +248,17 @@ export const blankRental = {
   manually_entered_total_kilometres: 0,
   commercial_insurance_used: 0,
   daily_rate: 0,
+  weekly_rate: 0,
+  monthly_rate: 0,
+  included_km_per_month: 0,
+  carry_forward_policy: "none" as const,
+  carry_forward_cap_km: 0,
+  excess_km_rate: 0,
+  billing_frequency: "monthly" as const,
+  insurance_responsibility: "owner" as const,
+  start_time: "",
+  end_time: "",
+  weekly_discount_percent: 0,
   direct_total_income: 0,
   extra_km_rate: 0.5,
   included_km_per_day: 200,

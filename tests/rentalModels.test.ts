@@ -1,0 +1,42 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { calculateMonthlyContractTotal, calculateMonthlyMileage, calculateShortTermPrice, monthlyBillingDates } from "../src/rentalModels";
+import { installmentStatus, planInstallmentAllocations } from "../src/rentalReceivables";
+
+test("monthly mileage disables historical carry-forward unless opted in", () => {
+  assert.deepEqual(calculateMonthlyMileage(1000, 800, 300), { available_km:1000,actual_km:800,remaining_km:200,excess_km:0,carry_forward_km:0 });
+  assert.deepEqual(calculateMonthlyMileage(1000, 800, 300,"unlimited"), { available_km:1300,actual_km:800,remaining_km:500,excess_km:0,carry_forward_km:500 });
+  assert.equal(calculateMonthlyMileage(1000,1600,250,"capped",300).excess_km,350);
+  assert.equal(calculateMonthlyMileage(1000,400,0,"capped",300).carry_forward_km,300);
+});
+
+test("short-term daily, weekly package, and discount pricing", () => {
+  const range={startDate:"2027-01-01",endDate:"2027-01-10",dailyRate:50,weeklyRate:280};
+  assert.equal(calculateShortTermPrice(range),450);
+  assert.equal(calculateShortTermPrice({...range,useWeeklyPackage:true}),380);
+  assert.equal(calculateShortTermPrice({...range,weeklyDiscountPercent:10}),405);
+});
+
+test("monthly billing schedule dates are bounded to the service period", () => {
+  assert.deepEqual(monthlyBillingDates("2027-01-15","2027-03-10",1),["2027-02-01","2027-03-01"]);
+});
+
+test("monthly contract totals prorate using actual calendar month lengths",()=>{
+  assert.equal(calculateMonthlyContractTotal("2027-01-01","2027-02-01",3100),3100);
+  assert.equal(calculateMonthlyContractTotal("2027-01-16","2027-02-01",3100),1600);
+});
+
+test("installment allocations handle partial, cross-installment payments and customer credits",()=>{
+  const installments=[1,2,3].map((identification)=>({identification,outstanding_cents:180000,paid_cents:0,status:"unpaid"}));
+  const result=planInstallmentAllocations(installments,280000);
+  assert.deepEqual(result.allocations,[{installment_identification:1,amount_cents:180000},{installment_identification:2,amount_cents:100000}]);
+  assert.equal(result.unallocated_cents,0);
+  assert.equal(planInstallmentAllocations(installments,600000).unallocated_cents,60000);
+});
+
+test("refund allocations unwind the latest paid installment first and statuses track due dates",()=>{
+  const result=planInstallmentAllocations([{identification:1,outstanding_cents:0,paid_cents:180000,status:"paid"},{identification:2,outstanding_cents:80000,paid_cents:100000,status:"partially_paid"}],120000,-1);
+  assert.deepEqual(result.allocations,[{installment_identification:2,amount_cents:-100000},{installment_identification:1,amount_cents:-20000}]);
+  assert.equal(installmentStatus({amountCents:180000,paidCents:60000,dueDate:"2027-01-01",issueDate:"2026-12-01",today:"2027-01-03"}),"partially_paid");
+  assert.equal(installmentStatus({amountCents:180000,paidCents:0,dueDate:"2027-01-01",issueDate:"2026-12-01",today:"2027-01-03"}),"overdue");
+});

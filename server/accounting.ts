@@ -690,3 +690,50 @@ export function recordExpensePayment(db: Database.Database, input: any) {
   }
   return db.prepare("SELECT * FROM expense_payments WHERE identification=?").get(paymentId);
 }
+
+export function recordInsuranceReimbursement(db: Database.Database, input: any) {
+  const insuranceId=Number(input.insurance_identification);
+  const insurance=db.prepare(`SELECT i.*,e.entity_identification,e.accounting_review_status,e.deleted_at,e.amount AS original_expense_amount
+    FROM insurance_records i LEFT JOIN expenses e ON e.identification=i.expense_identification
+    WHERE i.identification=?`).get(insuranceId) as any;
+  if(!insurance) throw new Error("Insurance record was not found");
+  if(insurance.responsibility==='renter') throw new Error("Renter-direct insurance cannot be reimbursed through company books");
+  if(!insurance.expense_identification||insurance.deleted_at||insurance.accounting_review_status!=='confirmed'||!insurance.entity_identification) throw new Error("Link a confirmed company insurance expense before recording reimbursements");
+  if(!db.prepare("SELECT 1 FROM journal_entries WHERE source_type='expense' AND source_identification=? AND status='posted' LIMIT 1").get(insurance.expense_identification)) throw new Error("Post the original insurance expense before recording reimbursement");
+  const amount=Number(input.amount_cents);
+  if(!Number.isSafeInteger(amount)||amount<=0) throw new Error("Reimbursement must be a positive amount in whole cents");
+  if(!validDate(input.transaction_date)) throw new Error("Enter a valid reimbursement date");
+  const method=String(input.payment_method||'').trim(); if(!method) throw new Error("Choose a payment method");
+  const key=String(input.idempotency_key||''); if(!key) throw new Error("Reimbursement request is missing an idempotency key");
+  const entityId=Number(insurance.entity_identification);
+  if(input.entity_identification&&Number(input.entity_identification)!==entityId) throw new Error("Reimbursement entity must match the original insurance expense");
+  const previous=Number((db.prepare("SELECT COALESCE(SUM(amount_cents),0) AS total FROM insurance_reimbursements WHERE insurance_identification=? AND status='posted'").get(insuranceId) as any).total);
+  const legacyReceived=insurance.reimbursement_expense_identification?Number((db.prepare("SELECT COALESCE(ABS(amount)*100,0) AS total FROM expenses WHERE identification=? AND deleted_at IS NULL").get(insurance.reimbursement_expense_identification) as any)?.total||0):0;
+  const legacy=Number(insurance.reimbursement_expected_cents||0);
+  if(legacy>Math.round(Math.abs(Number(insurance.original_expense_amount||0))*100)) throw new Error("Expected reimbursement cannot exceed the original company expense");
+  if(previous+legacyReceived+amount>legacy) throw new Error("Reimbursement exceeds the outstanding expected balance");
+  const cashCode=accountCodeForFinancialAccount(db,entityId,input.financial_account_identification?Number(input.financial_account_identification):null);
+  const result=db.prepare(`INSERT INTO insurance_reimbursements(insurance_identification,entity_identification,amount_cents,transaction_date,payment_method,transaction_reference,financial_account_identification,status,idempotency_key,notes)
+    VALUES (?,?,?,?,?,?,?,'posted',?,?)`).run(insuranceId,entityId,amount,input.transaction_date,method,String(input.transaction_reference||'').slice(0,120),input.financial_account_identification||null,key,String(input.notes||'').slice(0,1000));
+  const id=Number(result.lastInsertRowid);
+  const expenseId=Number(insurance.expense_identification);
+  postJournal(db,{entityId,date:input.transaction_date,memo:`Insurance reimbursement · ${insurance.provider||`record #${insuranceId}`}`,sourceType:'insurance_reimbursement',sourceId:id,idempotencyKey:`insurance-reimbursement:${id}:v1`,lines:[
+    {accountCode:cashCode,debitCents:amount,creditCents:0,vehicleId:insurance.vehicle_identification,rentalId:insurance.rental_identification,expenseId},
+    {accountCode:'5000',debitCents:0,creditCents:amount,vehicleId:insurance.vehicle_identification,rentalId:insurance.rental_identification,expenseId},
+  ]});
+  const row=db.prepare('SELECT * FROM insurance_reimbursements WHERE identification=?').get(id) as any;
+  db.prepare("INSERT INTO insurance_reimbursement_audit(reimbursement_identification,action,new_payload) VALUES (?,'created',?)").run(id,JSON.stringify(row));
+  return row;
+}
+
+export function voidInsuranceReimbursement(db:Database.Database, reimbursementId:number, reason:string, reversalDate:string) {
+  const payment=db.prepare('SELECT * FROM insurance_reimbursements WHERE identification=?').get(reimbursementId) as any;
+  if(!payment) throw new Error("Reimbursement was not found");
+  if(payment.status==='void') throw new Error("Reimbursement is already void");
+  if(!String(reason||'').trim()) throw new Error("Enter a reason for voiding this reimbursement");
+  reverseActiveSourceJournals(db,'insurance_reimbursement',reimbursementId,reversalDate,reason);
+  db.prepare("UPDATE insurance_reimbursements SET status='void',void_reason=? WHERE identification=?").run(reason,reimbursementId);
+  const row=db.prepare('SELECT * FROM insurance_reimbursements WHERE identification=?').get(reimbursementId) as any;
+  db.prepare("INSERT INTO insurance_reimbursement_audit(reimbursement_identification,action,previous_payload,new_payload,reason) VALUES (?,'voided',?,?,?)").run(reimbursementId,JSON.stringify(payment),JSON.stringify(row),reason);
+  return row;
+}

@@ -8,7 +8,7 @@
     "server": "tsx server/index.ts",
     "client": "vite --host 127.0.0.1",
     "build": "tsc -b && vite build",
-    "test": "tsx --test tests/financialCalculations.test.ts tests/accountingCore.test.ts tests/accountingMigration.test.ts tests/accountingTransactions.test.ts",
+    "test": "tsx --test tests/financialCalculations.test.ts tests/accountingCore.test.ts tests/accountingMigration.test.ts tests/accountingTransactions.test.ts tests/insuranceAccounting.test.ts tests/rentalModels.test.ts",
     "start": "tsx server/index.ts"
   },
   "dependencies": {

@@ -491,3 +491,16 @@ export const insuranceCostForPeriod = (
       )
     : automaticAmount;
 };
+
+export type MonthlyInsuranceRecord = { vehicle_identification:number; period_start:string; amount_cents:number; responsibility:string };
+export const monthlyInsuranceCompanyCost = (records:MonthlyInsuranceRecord[], vehicleId:number, month:string, fallback:number) => {
+  const period=records.filter((record)=>Number(record.vehicle_identification)===vehicleId&&String(record.period_start).slice(0,7)===month);
+  return period.length ? period.reduce((sum,record)=>sum+(record.responsibility==='renter'?0:Number(record.amount_cents||0)/100),0) : fallback;
+};
+export type InsuranceReceipt = { vehicle_identification:number; period_start:string; transaction_date:string; amount_cents:number; status:string };
+export const insuranceReimbursementsForCoverageMonth = (receipts:InsuranceReceipt[], vehicleIds:number[], month:string, throughDate:string) =>
+  receipts.filter((receipt)=>receipt.status==='posted'&&receipt.transaction_date<=throughDate&&vehicleIds.includes(Number(receipt.vehicle_identification))&&(month==='all'?receipt.period_start<=throughDate:String(receipt.period_start).slice(0,7)===month))
+    .reduce((sum,receipt)=>sum+Number(receipt.amount_cents||0)/100,0);
+export const insuranceReceiptsForCashMonth = (receipts:InsuranceReceipt[], vehicleIds:number[], month:string, throughDate:string) =>
+  receipts.filter((receipt)=>receipt.status==='posted'&&vehicleIds.includes(Number(receipt.vehicle_identification))&&(month==='all'?receipt.transaction_date<=throughDate:String(receipt.transaction_date).slice(0,7)===month))
+    .reduce((sum,receipt)=>sum+Number(receipt.amount_cents||0)/100,0);
