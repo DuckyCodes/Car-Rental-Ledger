@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { calculateMonthlyContractTotal, calculateMonthlyMileage, calculateShortTermPrice, monthlyBillingDates } from "../src/rentalModels";
+import { calculateInsurancePassThroughCents, calculateMonthlyContractTotal, calculateMonthlyMileage, calculateShortTermPrice, monthlyBillingDates } from "../src/rentalModels";
 import { installmentStatus, planInstallmentAllocations } from "../src/rentalReceivables";
 
 test("monthly mileage disables historical carry-forward unless opted in", () => {
@@ -39,4 +39,10 @@ test("refund allocations unwind the latest paid installment first and statuses t
   assert.deepEqual(result.allocations,[{installment_identification:2,amount_cents:-100000},{installment_identification:1,amount_cents:-20000}]);
   assert.equal(installmentStatus({amountCents:180000,paidCents:60000,dueDate:"2027-01-01",issueDate:"2026-12-01",today:"2027-01-03"}),"partially_paid");
   assert.equal(installmentStatus({amountCents:180000,paidCents:0,dueDate:"2027-01-01",issueDate:"2026-12-01",today:"2027-01-03"}),"overdue");
+});
+
+test("insurance premium changes are pro-rated to effective days without changing prior periods",()=>{
+  assert.equal(calculateInsurancePassThroughCents(20000,"2027-01-01","2027-02-01","2027-01-01"),20000);
+  assert.equal(calculateInsurancePassThroughCents(20000,"2027-01-01","2027-02-01","2027-01-16"),Math.round(20000*16/31));
+  assert.equal(calculateInsurancePassThroughCents(20000,"2027-01-01","2027-02-01","2027-01-01","2027-01-15"),Math.round(20000*15/31));
 });

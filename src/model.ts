@@ -76,6 +76,14 @@ export type Rental = {
   excess_km_rate?: number;
   billing_frequency?: "monthly" | "weekly" | "one_time";
   insurance_responsibility?: "owner" | "renter" | "shared";
+  insurance_arrangement?: "included" | "fixed_contribution" | "actual_cost_pass_through";
+  insurance_included_in_rent?: number | boolean;
+  insurance_fixed_monthly_contribution_cents?: number;
+  insurance_actual_cost_passthrough?: number | boolean;
+  insurance_terms?: string;
+  fsd_monthly_charge_cents?: number;
+  premium_connectivity_monthly_charge_cents?: number;
+  other_recurring_monthly_charge_cents?: number;
   start_time?: string;
   end_time?: string;
   weekly_discount_percent?: number;
@@ -256,6 +264,14 @@ export const blankRental = {
   excess_km_rate: 0,
   billing_frequency: "monthly" as const,
   insurance_responsibility: "owner" as const,
+  insurance_arrangement: "included" as const,
+  insurance_included_in_rent: 1,
+  insurance_fixed_monthly_contribution_cents: 0,
+  insurance_actual_cost_passthrough: 0,
+  insurance_terms: "",
+  fsd_monthly_charge_cents: 0,
+  premium_connectivity_monthly_charge_cents: 0,
+  other_recurring_monthly_charge_cents: 0,
   start_time: "",
   end_time: "",
   weekly_discount_percent: 0,

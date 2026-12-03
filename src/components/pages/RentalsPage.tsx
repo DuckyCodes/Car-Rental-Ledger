@@ -32,6 +32,7 @@ import type { AccountingEntity } from "../../model";
 import { RentalPaymentPanel } from "./RentalPaymentPanel";
 import { api } from "../../api";
 import { InsuranceReimbursementPanel } from "./InsuranceReimbursementPanel";
+import { VehicleInsurancePremiumPanel } from "./VehicleInsurancePremiumPanel";
 
 type PageContext = {
   cars: Car[];
@@ -52,6 +53,7 @@ export function RentalsPage({ context }: { context: PageContext }) {
   const [rentalSourceFilter,setRentalSourceFilter]=useState("all");
   const [rentalFromFilter,setRentalFromFilter]=useState("");
   const [rentalToFilter,setRentalToFilter]=useState("");
+  const [monthlyDashboardOpen,setMonthlyDashboardOpen]=useState(false);
   const [monthlyContracts,setMonthlyContracts]=useState<any[]>([]);
   useEffect(()=>{api<any[]>("/monthly-contracts").then(setMonthlyContracts).catch(()=>setMonthlyContracts([]));},[context.rentals]);
   const monthlyContract=(id:number)=>monthlyContracts.find(row=>Number(row.identification)===id);
@@ -158,8 +160,10 @@ export function RentalsPage({ context }: { context: PageContext }) {
         <label>Customer<input value={rentalCustomerFilter} onChange={e=>setRentalCustomerFilter(e.target.value)} placeholder="Search customer"/></label>
         <label>Booking source<select value={rentalSourceFilter} onChange={e=>setRentalSourceFilter(e.target.value)}><option value="all">All sources</option><option>Direct</option><option>Turo</option><option>Other platform</option></select></label>
         <label>Period from<input type="date" value={rentalFromFilter} onChange={e=>setRentalFromFilter(e.target.value)}/></label><label>Period to<input type="date" value={rentalToFilter} onChange={e=>setRentalToFilter(e.target.value)}/></label>
+        <button type="button" className="secondary" onClick={()=>{setRentalTypeFilter("monthly");setMonthlyDashboardOpen(value=>!value);}}>Monthly Contracts Dashboard</button>
       </section>
-      {rentalTypeFilter!=="short_term"&&<div className="metric-grid" style={{marginBottom:16}}>{["active","upcoming","expiring_soon","completed"].map(status=><div className="metric-card" key={status}><span>{status.replace(/_/g," ")}</span><strong>{monthlyContracts.filter(row=>row.contract_status===status).length}</strong></div>)}<div className="metric-card"><span>Installment receivables</span><strong>{money(monthlyContracts.reduce((sum,row)=>sum+Number(row.outstanding_cents||0),0)/100)}</strong></div><div className="metric-card"><span>Overdue installments</span><strong>{money(monthlyContracts.reduce((sum,row)=>sum+Number(row.overdue_cents||0),0)/100)}</strong></div><div className="metric-card"><span>Due next 7 days</span><strong>{money(monthlyContracts.reduce((sum,row)=>sum+Number(row.due_next_7_days_cents||0),0)/100)}</strong></div><div className="metric-card"><span>Partially paid installments</span><strong>{monthlyContracts.reduce((sum,row)=>sum+Number(row.partially_paid_count||0),0)}</strong></div></div>}
+      {monthlyDashboardOpen&&<section className="panel" style={{marginBottom:16}}><h3>Monthly Contracts Dashboard</h3><p>Contract status and installment receivables only. These are not revenue or profit metrics.</p><div className="metric-grid">{["active","upcoming","expiring_soon","completed"].map(status=><div className="metric-card" key={status}><span>{status.replace(/_/g," ")}</span><strong>{monthlyContracts.filter(row=>row.contract_status===status).length}</strong></div>)}<div className="metric-card"><span>Outstanding installments</span><strong>{money(monthlyContracts.reduce((sum,row)=>sum+Number(row.outstanding_cents||0),0)/100)}</strong></div><div className="metric-card"><span>Overdue installments</span><strong>{money(monthlyContracts.reduce((sum,row)=>sum+Number(row.overdue_cents||0),0)/100)}</strong></div><div className="metric-card"><span>Due within 7 days</span><strong>{money(monthlyContracts.reduce((sum,row)=>sum+Number(row.due_next_7_days_cents||0),0)/100)}</strong></div><div className="metric-card"><span>Partially paid installments</span><strong>{monthlyContracts.reduce((sum,row)=>sum+Number(row.partially_paid_count||0),0)}</strong></div></div></section>}
+      <VehicleInsurancePremiumPanel cars={cars}/>
       <section className="panel" style={{ marginBottom: 18 }}>
         <h3>Monthly insurance</h3>
         <p>Track each contractual period and link company expenses or existing reimbursement entries. Renter-direct coverage stays outside company cash and revenue.</p>

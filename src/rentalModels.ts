@@ -22,6 +22,15 @@ export function calculateMonthlyContractTotal(startDate: string, endDate: string
   return Math.round((total+Number.EPSILON)*100)/100;
 }
 
+/** Pro-rate a recorded monthly premium over its effective portion of a service period. */
+export function calculateInsurancePassThroughCents(monthlyPremiumCents:number,serviceStart:string,serviceEndExclusive:string,effectiveStart:string,effectiveEndInclusive?:string|null) {
+  const start=Date.parse(`${serviceStart}T00:00:00Z`),end=Date.parse(`${serviceEndExclusive}T00:00:00Z`),effective=Date.parse(`${effectiveStart}T00:00:00Z`),last=effectiveEndInclusive?Date.parse(`${effectiveEndInclusive}T00:00:00Z`)+86400000:Number.POSITIVE_INFINITY;
+  if(!Number.isFinite(start)||!Number.isFinite(end)||!Number.isFinite(effective)||end<=start||!Number.isSafeInteger(monthlyPremiumCents)||monthlyPremiumCents<0)return 0;
+  let weightedDays=0;
+  for(let day=start;day<end;day+=86400000){if(day<effective||day>=last)continue;const date=new Date(day),daysInMonth=new Date(Date.UTC(date.getUTCFullYear(),date.getUTCMonth()+1,0)).getUTCDate();weightedDays+=1/daysInMonth;}
+  return Math.round(monthlyPremiumCents*weightedDays);
+}
+
 /** Calculate a monthly contract's dated allowance. Carry-forward is opt-in. */
 export function calculateMonthlyMileage(
   allowanceKm: number,
