@@ -122,6 +122,39 @@ test("switched rental kilometres reconcile once across assignment segments", () 
   assert.equal(result.vehicleEconomics.reduce((sum, row: any) => sum + row.revenueCents, 0), result.earnedCents);
 });
 
+test("fleet and vehicle economics reconcile across a swap and month boundary without reallocating vehicle costs or fleet cash", () => {
+  const cars = [
+    { ...car(1), depreciation_per_km: 0.15 },
+    { ...car(2), depreciation_per_km: 0.25 },
+  ];
+  const switched = rental({
+    start_date: "2026-12-15", end_date: "2027-01-14", direct_total_income: 1800,
+    manually_entered_total_kilometres: 900,
+    vehicle_assignments_json: JSON.stringify([
+      { vehicle_identification: 1, start_date: "2026-12-15", end_date: "2026-12-25", kilometres: 300 },
+      { vehicle_identification: 2, start_date: "2026-12-25", end_date: "2027-01-14", kilometres: 600 },
+    ]),
+  });
+  const expenses = [
+    expense({ identification: 1, vehicle_identification: 1, date: "2026-12-20", incurred_date: "2026-12-20", amount: 75 }),
+    expense({ identification: 2, vehicle_identification: 2, date: "2027-01-03", incurred_date: "2027-01-03", amount: 125 }),
+    expense({ identification: 3, vehicle_identification: null, date: "2026-12-21", incurred_date: "2026-12-21", amount: 50 }),
+  ];
+  const revenue = (booking: Rental) => dashboardRentalValue(booking, () => booking.direct_total_income);
+
+  for (const period of ["2026-12", "2027-01"]) {
+    const fleet = calc({ rentals: [switched], cars, expenses, period, today: "2027-01-31", rentalValue: revenue });
+    const vehicleResults = cars.map((vehicle) => calc({
+      rentals: [switched], cars, expenses, period, today: "2027-01-31", vehicleFilter: String(vehicle.identification), rentalValue: revenue,
+    }));
+    assert.equal(vehicleResults.reduce((sum, result) => sum + result.earnedCents, 0), fleet.earnedCents);
+    assert.equal(vehicleResults.reduce((sum, result) => sum + result.rentalKm, 0), fleet.rentalKm);
+    assert.equal(vehicleResults.reduce((sum, result) => sum + result.depreciationCents, 0), fleet.depreciationCents);
+    assert.equal(vehicleResults.reduce((sum, result) => sum + result.operatingExpenseCents, 0), fleet.operatingExpenseCents - (period === "2026-12" ? 5_000 : 0));
+    assert.ok(vehicleResults.every((result) => result.rentalCollectedCents === null && result.netCashFlowCents === null));
+  }
+});
+
 test("dashboard flags segment mileage totals that disagree with the rental total without changing recorded readings", () => {
   const switched = rental({ start_date: "2026-12-01", end_date: "2026-12-11", manually_entered_total_kilometres: 1000,
     vehicle_assignments_json: JSON.stringify([
