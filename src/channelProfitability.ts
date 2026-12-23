@@ -8,6 +8,7 @@ export type ActualChannelBooking = {
   recordedChannelFeesCents: number | null | undefined;
   rentalDays: number | null | undefined;
   mileageKm: number | null | undefined;
+  /** Signed costs allow a documented reimbursement/credit to reduce expense. */
   operatingCostsCents: number | null | undefined;
   insuranceCostsCents: number | null | undefined;
   depreciationCents: number | null | undefined;
@@ -55,6 +56,7 @@ function sumComplete(
   records: ActualChannelBooking[],
   get: (record: ActualChannelBooking) => unknown,
   validate: (value: unknown) => value is number = finite,
+  roundToWholeUnit = true,
 ): number | null {
   if (!records.length) return null;
   let total = 0;
@@ -63,7 +65,7 @@ function sumComplete(
     if (!validate(value)) return null;
     total += value;
   }
-  return roundCents(total);
+  return roundToWholeUnit ? roundCents(total) : total;
 }
 
 function ratioPerDay(total: number | null, days: number | null): number | null {
@@ -74,12 +76,12 @@ function channelMetrics(records: ActualChannelBooking[], totalAvailableVehicleDa
   const grossRevenueCents = sumComplete(records, (record) => record.grossRevenueCents, nonNegativeFinite);
   const netRevenueCents = sumComplete(records, (record) => record.netRevenueAfterRecordedChannelFeesCents, nonNegativeFinite);
   const recordedChannelFeesCents = sumComplete(records, (record) => record.recordedChannelFeesCents, nonNegativeFinite);
-  const operatingCostsCents = sumComplete(records, (record) => record.operatingCostsCents, nonNegativeFinite);
-  const insuranceCostsCents = sumComplete(records, (record) => record.insuranceCostsCents, nonNegativeFinite);
+  const operatingCostsCents = sumComplete(records, (record) => record.operatingCostsCents);
+  const insuranceCostsCents = sumComplete(records, (record) => record.insuranceCostsCents);
   const depreciationCents = sumComplete(records, (record) => record.depreciationCents, nonNegativeFinite);
   const cashFlowCents = sumComplete(records, (record) => record.cashFlowCents);
-  const rentalDays = sumComplete(records, (record) => record.rentalDays, nonNegativeFinite);
-  const mileageKm = sumComplete(records, (record) => record.mileageKm, nonNegativeFinite);
+  const rentalDays = sumComplete(records, (record) => record.rentalDays, nonNegativeFinite, false);
+  const mileageKm = sumComplete(records, (record) => record.mileageKm, nonNegativeFinite, false);
   const operatingProfitCents = netRevenueCents === null || operatingCostsCents === null || insuranceCostsCents === null || depreciationCents === null
     ? null
     : netRevenueCents - operatingCostsCents - insuranceCostsCents - depreciationCents;

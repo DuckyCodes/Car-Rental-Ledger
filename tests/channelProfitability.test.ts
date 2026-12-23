@@ -85,10 +85,21 @@ test("other-platform bookings group independently and invalid available-day data
   assert.equal(result.channels.other.utilizationPercent, null);
 });
 
-test("invalid negative cost inputs leave affected profitability metrics unavailable", () => {
-  const result = compareActualRentalChannels([{ ...turo(), operatingCostsCents: -1 }], 10).channels.turo;
-  assert.equal(result.netRevenueCents, 9_000);
-  assert.equal(result.operatingCostsCents, null);
-  assert.equal(result.operatingProfitCents, null);
-  assert.equal(result.operatingProfitPerRentalDayCents, null);
+test("fractional rental days and kilometres retain precision", () => {
+  const result = compareActualRentalChannels([
+    { ...direct(), rentalDays: 1.25, mileageKm: 40.35 },
+    { ...direct(), rentalDays: 0.5, mileageKm: 18.2 },
+  ], 10).channels.direct;
+  assert.equal(result.rentalDays, 1.75);
+  assert.equal(result.mileageKm, 58.55);
+  assert.equal(result.netRevenuePerRentalDayCents, 20_000 / 1.75);
+});
+
+test("signed operating and insurance credits reduce costs without hiding the values", () => {
+  const result = compareActualRentalChannels([{
+    ...turo(), operatingCostsCents: -500, insuranceCostsCents: -200,
+  }], 10).channels.turo;
+  assert.equal(result.operatingCostsCents, -500);
+  assert.equal(result.insuranceCostsCents, -200);
+  assert.equal(result.operatingProfitCents, 8_500);
 });
