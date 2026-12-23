@@ -69,6 +69,7 @@ export function RentalsPage({ context }: { context: PageContext }) {
   const monthlyContract=(id:number)=>monthlyContracts.find(row=>Number(row.identification)===id);
   const loadArchivedRentals = async () => {
     setArchivedRentalsError("");
+    setArchivedRentalsLoaded(false);
     try {
       setArchivedRentals(normalizeArchivedRentals(await api<unknown>("/rentals/recently-deleted")));
       setArchivedRentalsLoaded(true);
@@ -192,7 +193,7 @@ export function RentalsPage({ context }: { context: PageContext }) {
         <label>Booking source<select value={rentalSourceFilter} onChange={e=>setRentalSourceFilter(e.target.value)}><option value="all">All sources</option><option>Direct</option><option>Turo</option><option>Other platform</option></select></label>
         <label>Period from<input type="date" value={rentalFromFilter} onChange={e=>setRentalFromFilter(e.target.value)}/></label><label>Period to<input type="date" value={rentalToFilter} onChange={e=>setRentalToFilter(e.target.value)}/></label>
         <button type="button" className="secondary" onClick={()=>{setRentalTypeFilter("monthly");setMonthlyDashboardOpen(value=>!value);}}>Monthly Contracts Dashboard</button>
-        <button type="button" className="secondary" aria-expanded={archivedRentalsOpen} onClick={()=>{const open=!archivedRentalsOpen;setArchivedRentalsOpen(open);if(open&&!archivedRentalsLoaded)void loadArchivedRentals();}}>Recently deleted rentals</button>
+        <button type="button" className="secondary" aria-expanded={archivedRentalsOpen} onClick={()=>{const open=!archivedRentalsOpen;setArchivedRentalsOpen(open);if(open)void loadArchivedRentals();}}>Recently deleted rentals</button>
       </section>
       {archivedRentalsOpen&&<section className="panel" aria-label="Recently deleted rentals">
         <h3>Recently deleted rentals</h3>
@@ -200,7 +201,7 @@ export function RentalsPage({ context }: { context: PageContext }) {
         {archivedRentalsError&&<div><p role="alert" className="negative">{archivedRentalsError}</p><button type="button" className="secondary compact-button" onClick={()=>void loadArchivedRentals()}>Retry loading</button></div>}
         {!archivedRentalsLoaded&&!archivedRentalsError&&<p>Loading archived rentals…</p>}
         {archivedRentalsLoaded&&archivedRentals.length===0&&!archivedRentalsError&&<p>No recently deleted rentals.</p>}
-        {archivedRentals.length>0&&<div className="table-panel"><table><thead><tr><th>Renter / booking</th><th>Dates</th><th>Archived</th><th>Action</th></tr></thead><tbody>{archivedRentals.map(rental=><tr key={rental.identification}><td>{rental.renter||"Rental"}<span className="cell-sub">#{rental.identification}</span></td><td>{rental.start_date} – {rental.end_date}</td><td>{rental.deleted_at}</td><td><button type="button" className="secondary compact-button" disabled={restoringRentalId!==null} onClick={()=>void restoreArchivedRental(rental)}>{restoringRentalId===rental.identification?"Restoring…":"Restore rental"}</button></td></tr>)}</tbody></table></div>}
+        {archivedRentalsLoaded&&archivedRentals.length>0&&<div className="table-panel"><table><thead><tr><th>Renter / booking</th><th>Dates</th><th>Archived</th><th>Action</th></tr></thead><tbody>{archivedRentals.map(rental=><tr key={rental.identification}><td>{rental.renter||"Rental"}<span className="cell-sub">#{rental.identification}</span></td><td>{rental.start_date} – {rental.end_date}</td><td>{rental.deleted_at}</td><td><button type="button" className="secondary compact-button" disabled={restoringRentalId!==null} onClick={()=>void restoreArchivedRental(rental)}>{restoringRentalId===rental.identification?"Restoring…":"Restore rental"}</button></td></tr>)}</tbody></table></div>}
       </section>}
       {monthlyDashboardOpen&&<section className="panel" style={{marginBottom:16}}><h3>Monthly Contracts Dashboard</h3><p>Contract status and installment receivables only. These are not revenue or profit metrics.</p><div className="metric-grid">{["active","upcoming","expiring_soon","completed"].map(status=><div className="metric-card" key={status}><span>{status.replace(/_/g," ")}</span><strong>{monthlyContracts.filter(row=>row.contract_status===status).length}</strong></div>)}<div className="metric-card"><span>Outstanding installments</span><strong>{money(monthlyContracts.reduce((sum,row)=>sum+Number(row.outstanding_cents||0),0)/100)}</strong></div><div className="metric-card"><span>Overdue installments</span><strong>{money(monthlyContracts.reduce((sum,row)=>sum+Number(row.overdue_cents||0),0)/100)}</strong></div><div className="metric-card"><span>Due within 7 days</span><strong>{money(monthlyContracts.reduce((sum,row)=>sum+Number(row.due_next_7_days_cents||0),0)/100)}</strong></div><div className="metric-card"><span>Partially paid installments</span><strong>{monthlyContracts.reduce((sum,row)=>sum+Number(row.partially_paid_count||0),0)}</strong></div></div></section>}
       {rentals.length === 0 ? (
