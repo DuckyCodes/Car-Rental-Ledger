@@ -154,15 +154,28 @@ test("assignment reconciliation moves linked P&L expense by service date and lea
     date: "2026-05-07", incurred_date: "2026-05-07", category: "Vehicle improvement", description: "Synthetic capital repair",
     amount: 300, treatment: "capital", entity_identification: 1, accounting_review_status: "confirmed" });
   assert.equal(capitalExpense.status, 200, JSON.stringify(capitalExpense.value));
+  const principalExpense = await send("/api/expenses", "POST", { vehicle_identification: car1, rental_identification: secondId,
+    date: "2026-05-08", incurred_date: "2026-05-08", category: "Finance payment — principal", description: "Synthetic vehicle loan principal",
+    amount: 90, treatment: "loan_principal", entity_identification: 1, accounting_review_status: "confirmed" });
+  assert.equal(principalExpense.status, 200, JSON.stringify(principalExpense.value));
+  const shareholderAdvance = await send("/api/expenses", "POST", { vehicle_identification: car1, rental_identification: secondId,
+    date: "2026-05-09", incurred_date: "2026-05-09", category: "Shareholder advance", description: "Synthetic shareholder-funded cost",
+    amount: 40, treatment: "shareholder_advance", entity_identification: 1, accounting_review_status: "confirmed" });
+  assert.equal(shareholderAdvance.status, 200, JSON.stringify(shareholderAdvance.value));
   const secondProposed = JSON.stringify([
     { vehicle_identification: car1, start_date: secondRentalStart, end_date: "2026-05-06" },
     { vehicle_identification: car2, start_date: "2026-05-06", end_date: secondRentalEnd },
   ]);
-  const beforeCapitalPreview = (await request("/api/backup")).value;
+  const beforeFinancePreview = (await request("/api/backup")).value;
   const blocked = await send(`/api/rentals/${secondId}/assignment-reconciliation/preview`, "POST", { vehicle_assignments_json: secondProposed });
   assert.equal(blocked.status, 200, JSON.stringify(blocked.value));
   assert.ok(blocked.value.blockers.some((reason: string) => reason.includes("capitalizes an asset") && reason.includes("asset subledger allocation")));
-  assert.deepEqual((await request("/api/backup")).value.tables.journal_entries, beforeCapitalPreview.tables.journal_entries, "blocked capital preview must not post any history");
+  assert.equal(blocked.value.blockers.filter((reason: string) => reason.includes("affects financing or shareholder balances") && reason.includes("does not establish which vehicle owns the financed balance")).length, 2,
+    "loan principal and shareholder advances both remain blocked");
+  const afterFinancePreview = (await request("/api/backup")).value;
+  assert.deepEqual(afterFinancePreview.tables.accounts, beforeFinancePreview.tables.accounts, "finance blockers must not mutate account definitions or balances");
+  assert.deepEqual(afterFinancePreview.tables.journal_entries, beforeFinancePreview.tables.journal_entries, "blocked finance previews must not post any history");
+  assert.deepEqual(afterFinancePreview.tables.journal_lines, beforeFinancePreview.tables.journal_lines, "blocked finance previews must not mutate journal lines");
 
   const thirdRentalStart = "2026-06-01", thirdRentalEnd = "2026-06-11";
   const thirdRental = await send("/api/rentals", "POST", { rental_type: "short_term", vehicle_identification: car1,
@@ -189,7 +202,15 @@ test("assignment reconciliation moves linked P&L expense by service date and lea
   const insuranceBlocked = await send(`/api/rentals/${thirdId}/assignment-reconciliation/preview`, "POST", { vehicle_assignments_json: insuranceProposed });
   assert.equal(insuranceBlocked.status, 200, JSON.stringify(insuranceBlocked.value));
   assert.ok(insuranceBlocked.value.blockers.some((reason: string) => reason.includes("one vehicle for the full coverage period") && reason.includes("coverage and reimbursement amounts")));
+  const insuranceApproval = await send(`/api/rentals/${thirdId}/assignment-reconciliation/decision`, "POST", { decision: "approve",
+    vehicle_assignments_json: insuranceProposed, preview_hash: insuranceBlocked.value.preview_hash,
+    idempotency_key: "blocked-insurance-allocation-test", reason: "Coverage allocation requires an explicit dated model" });
+  assert.equal(insuranceApproval.status, 409, JSON.stringify(insuranceApproval.value));
   const afterInsurancePreview = (await request("/api/backup")).value;
   assert.deepEqual(afterInsurancePreview.tables.insurance_records, beforeInsurancePreview.tables.insurance_records);
-  assert.deepEqual(afterInsurancePreview.tables.journal_entries, beforeInsurancePreview.tables.journal_entries, "blocked insurance preview must not post any history");
+  assert.deepEqual(afterInsurancePreview.tables.accounts, beforeInsurancePreview.tables.accounts, "blocked insurance approval must not change accounts or balances");
+  assert.deepEqual(afterInsurancePreview.tables.journal_entries, beforeInsurancePreview.tables.journal_entries, "blocked insurance approval must not post any history");
+  assert.deepEqual(afterInsurancePreview.tables.journal_lines, beforeInsurancePreview.tables.journal_lines, "blocked insurance approval must not mutate journal lines");
+  assert.deepEqual(afterInsurancePreview.tables.rental_assignment_reconciliation_actions, beforeInsurancePreview.tables.rental_assignment_reconciliation_actions,
+    "blocked insurance approval must not record a reconciliation action");
 });
