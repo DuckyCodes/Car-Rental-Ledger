@@ -1,5 +1,16 @@
 # Rental Ledger development workflow
 
+## Permanent feature principles
+
+Every feature must accomplish at least one of these objectives:
+
+- Help the owner make more money.
+- Help reduce business costs.
+- Protect financial records and business data.
+- Save the owner time.
+
+Profitability and financial accuracy have the highest priority. Simplify workflows, not capabilities. Avoid feature bloat, duplicate functionality, unnecessary abstractions, and cosmetic changes without practical benefits. Extend existing reports, calculators, and workflows wherever they already solve the problem.
+
 ## Operating modes
 
 Use the mode named by the user. If none is named, use **Advisor** for questions, planning, reviews, and recommendations; use **Developer** when the user asks for implementation.
