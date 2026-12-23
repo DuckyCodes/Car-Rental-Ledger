@@ -1,25 +1,25 @@
 export type TargetProgressInputs = {
-  actualRevenueCents: number;
-  targetRevenueCents: number;
-  actualProfitCents: number;
-  targetProfitCents: number;
-  actualCashFlowCents: number;
-  targetCashFlowCents: number;
-  actualRentalDays: number;
-  targetUtilizationPercent: number;
-  availableFleetDays: number;
-  remainingAvailableFleetDays: number;
-  expectedRevenuePerAdditionalRentalDayCents: number;
-  incrementalCashCostPerAdditionalRentalDayCents: number;
-  incrementalEconomicCostPerAdditionalRentalDayCents: number;
+  actualRevenueCents?: number | null;
+  targetRevenueCents?: number | null;
+  actualProfitCents?: number | null;
+  targetProfitCents?: number | null;
+  actualCashFlowCents?: number | null;
+  targetCashFlowCents?: number | null;
+  actualRentalDays?: number | null;
+  targetUtilizationPercent?: number | null;
+  availableFleetDays?: number | null;
+  remainingAvailableFleetDays?: number | null;
+  expectedRevenuePerAdditionalRentalDayCents?: number | null;
+  incrementalCashCostPerAdditionalRentalDayCents?: number | null;
+  incrementalEconomicCostPerAdditionalRentalDayCents?: number | null;
 };
 
 export type TargetProgressResults = {
-  revenueRemainingCents: number;
-  profitRemainingCents: number;
-  cashFlowRemainingCents: number;
+  revenueRemainingCents: number | null;
+  profitRemainingCents: number | null;
+  cashFlowRemainingCents: number | null;
   actualUtilizationPercent: number | null;
-  targetUtilizationPercent: number;
+  targetUtilizationPercent: number | null;
   utilizationDaysNeeded: number | null;
   revenueRentalDaysNeeded: number | null;
   profitRentalDaysNeeded: number | null;
@@ -32,46 +32,53 @@ const finite = (value: number | null | undefined): value is number => typeof val
 const nonNegative = (value: number) => Math.max(0, value);
 const centsValue = (value: number) => Math.round(value);
 
-const daysForGap = (gapCents: number, contributionPerDayCents: number): number | null => {
+const remaining = (actual: number | null, target: number | null) =>
+  actual === null || target === null ? null : Math.max(0, target - actual);
+const daysForGap = (gapCents: number | null, contributionPerDayCents: number | null): number | null => {
+  if (gapCents === null) return null;
   if (gapCents <= 0) return 0;
-  if (!(contributionPerDayCents > 0)) return null;
+  if (contributionPerDayCents === null || !(contributionPerDayCents > 0)) return null;
   return Math.ceil(gapCents / contributionPerDayCents);
 };
 
 /** Compare actual period results with configurable targets. Values are planning estimates only. */
 export function calculateTargetProgress(input: TargetProgressInputs): TargetProgressResults {
-  const actualRevenue = finite(input.actualRevenueCents) ? centsValue(input.actualRevenueCents) : 0;
-  const targetRevenue = finite(input.targetRevenueCents) ? nonNegative(centsValue(input.targetRevenueCents)) : 0;
-  const actualProfit = finite(input.actualProfitCents) ? centsValue(input.actualProfitCents) : 0;
-  const targetProfit = finite(input.targetProfitCents) ? nonNegative(centsValue(input.targetProfitCents)) : 0;
-  const actualCashFlow = finite(input.actualCashFlowCents) ? centsValue(input.actualCashFlowCents) : 0;
-  const targetCashFlow = finite(input.targetCashFlowCents) ? nonNegative(centsValue(input.targetCashFlowCents)) : 0;
-  const revenueRemainingCents = Math.max(0, targetRevenue - actualRevenue);
-  const profitRemainingCents = Math.max(0, targetProfit - actualProfit);
-  const cashFlowRemainingCents = Math.max(0, targetCashFlow - actualCashFlow);
-  const actualRentalDays = finite(input.actualRentalDays) ? nonNegative(input.actualRentalDays) : 0;
-  const availableFleetDays = finite(input.availableFleetDays) ? nonNegative(input.availableFleetDays) : 0;
+  const actualRevenue = finite(input.actualRevenueCents) ? centsValue(input.actualRevenueCents) : null;
+  const targetRevenue = finite(input.targetRevenueCents) ? nonNegative(centsValue(input.targetRevenueCents)) : null;
+  const actualProfit = finite(input.actualProfitCents) ? centsValue(input.actualProfitCents) : null;
+  const targetProfit = finite(input.targetProfitCents) ? nonNegative(centsValue(input.targetProfitCents)) : null;
+  const actualCashFlow = finite(input.actualCashFlowCents) ? centsValue(input.actualCashFlowCents) : null;
+  const targetCashFlow = finite(input.targetCashFlowCents) ? nonNegative(centsValue(input.targetCashFlowCents)) : null;
+  const revenueRemainingCents = remaining(actualRevenue, targetRevenue);
+  const profitRemainingCents = remaining(actualProfit, targetProfit);
+  const cashFlowRemainingCents = remaining(actualCashFlow, targetCashFlow);
+  const actualRentalDays = finite(input.actualRentalDays) ? nonNegative(input.actualRentalDays) : null;
+  const availableFleetDays = finite(input.availableFleetDays) ? nonNegative(input.availableFleetDays) : null;
   const remainingAvailableFleetDays = finite(input.remainingAvailableFleetDays)
-    ? Math.min(availableFleetDays, nonNegative(input.remainingAvailableFleetDays)) : 0;
+    ? nonNegative(input.remainingAvailableFleetDays) : null;
   const targetUtilizationPercent = finite(input.targetUtilizationPercent)
-    ? Math.min(100, nonNegative(input.targetUtilizationPercent)) : 0;
-  const actualUtilizationPercent = availableFleetDays > 0 ? actualRentalDays / availableFleetDays * 100 : null;
-  const utilizationDaysNeeded = availableFleetDays > 0
+    ? Math.min(100, nonNegative(input.targetUtilizationPercent)) : null;
+  const actualUtilizationPercent = availableFleetDays !== null && availableFleetDays > 0 && actualRentalDays !== null
+    ? actualRentalDays / availableFleetDays * 100 : null;
+  const utilizationDaysNeeded = availableFleetDays !== null && availableFleetDays > 0
+    && actualRentalDays !== null && targetUtilizationPercent !== null
     ? Math.max(0, Math.ceil(targetUtilizationPercent / 100 * availableFleetDays - actualRentalDays)) : null;
 
   const revenuePerDay = finite(input.expectedRevenuePerAdditionalRentalDayCents)
-    ? nonNegative(input.expectedRevenuePerAdditionalRentalDayCents) : 0;
+    ? nonNegative(input.expectedRevenuePerAdditionalRentalDayCents) : null;
   const incrementalCashCost = finite(input.incrementalCashCostPerAdditionalRentalDayCents)
-    ? nonNegative(input.incrementalCashCostPerAdditionalRentalDayCents) : 0;
+    ? nonNegative(input.incrementalCashCostPerAdditionalRentalDayCents) : null;
   const incrementalEconomicCost = finite(input.incrementalEconomicCostPerAdditionalRentalDayCents)
-    ? nonNegative(input.incrementalEconomicCostPerAdditionalRentalDayCents) : 0;
+    ? nonNegative(input.incrementalEconomicCostPerAdditionalRentalDayCents) : null;
   const revenueRentalDaysNeeded = daysForGap(revenueRemainingCents, revenuePerDay);
-  const profitRentalDaysNeeded = daysForGap(profitRemainingCents, revenuePerDay - incrementalEconomicCost);
-  const cashFlowRentalDaysNeeded = daysForGap(cashFlowRemainingCents, revenuePerDay - incrementalCashCost);
+  const profitRentalDaysNeeded = daysForGap(profitRemainingCents,
+    revenuePerDay !== null && incrementalEconomicCost !== null ? revenuePerDay - incrementalEconomicCost : null);
+  const cashFlowRentalDaysNeeded = daysForGap(cashFlowRemainingCents,
+    revenuePerDay !== null && incrementalCashCost !== null ? revenuePerDay - incrementalCashCost : null);
   const dayRequirements = [revenueRentalDaysNeeded, profitRentalDaysNeeded, cashFlowRentalDaysNeeded, utilizationDaysNeeded];
   const additionalRentalDaysNeeded = dayRequirements.every((value) => value !== null)
     ? Math.max(...dayRequirements as number[]) : null;
-  const achievableWithinRemainingDays = additionalRentalDaysNeeded === null
+  const achievableWithinRemainingDays = additionalRentalDaysNeeded === null || remainingAvailableFleetDays === null
     ? null : additionalRentalDaysNeeded <= remainingAvailableFleetDays;
 
   return {
@@ -98,6 +105,7 @@ export type MaintenanceReserveInputs = {
   tireLifeKm?: number | null;
   scheduledServiceCostCents?: number | null;
   serviceIntervalKm?: number | null;
+  expectedRepairsCentsPerYear?: number | null;
   repairContingencyPercent?: number | null;
 };
 
@@ -105,6 +113,8 @@ export type MaintenanceReserveResults = {
   historicalMaintenancePerKmCents: number | null;
   tireReservePerKmCents: number | null;
   scheduledServiceReservePerKmCents: number | null;
+  expectedRepairsPerYearCents: number | null;
+  repairReservePerKmCents: number | null;
   repairContingencyPercent: number | null;
   recommendedPerKmCents: number | null;
   recommendedPerRentalDayCents: number | null;
@@ -121,24 +131,38 @@ const unitRate = (amount: number | null | undefined, units: number | null | unde
   return safeAmount !== null && safeUnits !== null && safeUnits > 0 ? safeAmount / safeUnits : null;
 };
 
-/** Estimate a separate reserve recommendation. This does not create or represent an expense or cash transfer. */
+/**
+ * Estimate a separate reserve recommendation. Historical maintenance, tire wear,
+ * scheduled service and an explicit annual repair assumption are summed once.
+ * Contingency applies once to that sum. No value represents an actual expense or fund.
+ */
 export function calculateMaintenanceReserve(input: MaintenanceReserveInputs): MaintenanceReserveResults {
   const historicalRate = unitRate(input.historicalMaintenanceCents, input.historicalKm);
   const tireRate = unitRate(input.tireCostCents, input.tireLifeKm);
   const serviceRate = unitRate(input.scheduledServiceCostCents, input.serviceIntervalKm);
+  const expectedRepairsPerYear = nonNegativeFinite(input.expectedRepairsCentsPerYear);
   const contingency = nonNegativeFinite(input.repairContingencyPercent);
-  const components = [historicalRate, tireRate, serviceRate];
-  const recommendationComplete = components.every((value) => value !== null) && contingency !== null;
-  const basePerKm = recommendationComplete ? components.reduce((sum, value) => sum + (value ?? 0), 0) : null;
-  const recommendedPerKmCents = basePerKm === null ? null : basePerKm * (1 + contingency! / 100);
   const projectedKmPerYear = nonNegativeFinite(input.projectedKmPerYear);
   const rentalDaysPerYear = nonNegativeFinite(input.projectedRentalDaysPerYear);
-  const recommendedPerYearCents = recommendedPerKmCents !== null && projectedKmPerYear !== null
-    ? Math.round(recommendedPerKmCents * projectedKmPerYear) : null;
+  const components = [historicalRate, tireRate, serviceRate];
+  const recommendationComplete = components.every((value) => value !== null)
+    && expectedRepairsPerYear !== null && contingency !== null && projectedKmPerYear !== null;
+  const basePerKm = components.every((value) => value !== null)
+    ? components.reduce((sum, value) => sum + (value ?? 0), 0) : null;
+  const baseAnnualCents = basePerKm !== null && projectedKmPerYear !== null && expectedRepairsPerYear !== null
+    ? Math.round(basePerKm * projectedKmPerYear) + Math.round(expectedRepairsPerYear) : null;
+  const recommendedPerYearCents = baseAnnualCents !== null && contingency !== null
+    ? Math.round(baseAnnualCents * (1 + contingency / 100)) : null;
+  const recommendedPerKmCents = recommendedPerYearCents !== null && projectedKmPerYear !== null && projectedKmPerYear > 0
+    ? recommendedPerYearCents / projectedKmPerYear : null;
+  const repairReservePerKmCents = expectedRepairsPerYear !== null && projectedKmPerYear !== null && projectedKmPerYear > 0
+    ? expectedRepairsPerYear / projectedKmPerYear : null;
   return {
     historicalMaintenancePerKmCents: historicalRate,
     tireReservePerKmCents: tireRate,
     scheduledServiceReservePerKmCents: serviceRate,
+    expectedRepairsPerYearCents: expectedRepairsPerYear,
+    repairReservePerKmCents,
     repairContingencyPercent: contingency,
     recommendedPerKmCents,
     recommendedPerRentalDayCents: recommendedPerYearCents !== null && rentalDaysPerYear !== null && rentalDaysPerYear > 0

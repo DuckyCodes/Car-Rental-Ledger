@@ -67,21 +67,46 @@ test("unavailable denominators and nonpositive incremental contribution do not c
   assert.equal(noFleetCapacity.achievableWithinRemainingDays, null);
 });
 
+test("missing actual results or targets remain unavailable instead of becoming zero gaps", () => {
+  const result = calculateTargetProgress({
+    actualRevenueCents: null, targetRevenueCents: 10_000,
+    actualProfitCents: 0, targetProfitCents: null,
+    actualCashFlowCents: 0, targetCashFlowCents: 1_000,
+    actualRentalDays: null, targetUtilizationPercent: 40,
+    availableFleetDays: 20, remainingAvailableFleetDays: 10,
+    expectedRevenuePerAdditionalRentalDayCents: 2_000,
+    incrementalCashCostPerAdditionalRentalDayCents: 500,
+    incrementalEconomicCostPerAdditionalRentalDayCents: 1_000,
+  });
+  assert.equal(result.revenueRemainingCents, null);
+  assert.equal(result.profitRemainingCents, null);
+  assert.equal(result.cashFlowRemainingCents, 1_000);
+  assert.equal(result.actualUtilizationPercent, null);
+  assert.equal(result.utilizationDaysNeeded, null);
+  assert.equal(result.revenueRentalDaysNeeded, null);
+  assert.equal(result.profitRentalDaysNeeded, null);
+  assert.equal(result.additionalRentalDaysNeeded, null);
+  assert.equal(result.achievableWithinRemainingDays, null);
+});
+
 test("maintenance reserve keeps history, tire, and service components separate and applies contingency once", () => {
   const result = calculateMaintenanceReserve({
     historicalMaintenanceCents: 12_001, historicalKm: 10_000,
     tireCostCents: 80_000, tireLifeKm: 40_000,
     scheduledServiceCostCents: 15_000, serviceIntervalKm: 10_000,
+    expectedRepairsCentsPerYear: 8_000,
     repairContingencyPercent: 10,
     projectedKmPerYear: 20_000, projectedRentalDaysPerYear: 200,
   });
   assert.equal(result.historicalMaintenancePerKmCents, 1.2001);
   assert.equal(result.tireReservePerKmCents, 2);
   assert.equal(result.scheduledServiceReservePerKmCents, 1.5);
-  assert.equal(result.recommendedPerKmCents, 5.17011);
-  assert.equal(result.recommendedPerYearCents, 103_402);
-  assert.equal(result.recommendedPerMonthCents, 8_617);
-  assert.equal(result.recommendedPerRentalDayCents, 517);
+  assert.equal(result.expectedRepairsPerYearCents, 8_000);
+  assert.equal(result.repairReservePerKmCents, 0.4);
+  assert.equal(result.recommendedPerKmCents, 5.6101);
+  assert.equal(result.recommendedPerYearCents, 112_202);
+  assert.equal(result.recommendedPerMonthCents, 9_350);
+  assert.equal(result.recommendedPerRentalDayCents, 561);
   assert.equal(result.recommendationComplete, true);
 });
 
