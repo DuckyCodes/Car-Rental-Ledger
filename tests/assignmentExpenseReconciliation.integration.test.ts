@@ -181,6 +181,8 @@ test("assignment reconciliation moves linked P&L expense by service date and lea
     idempotency_key: "blocked-finance-allocation-test", reason: "Asset and debt allocation need explicit records" });
   assert.equal(financeApproval.status, 409, JSON.stringify(financeApproval.value));
   const afterFinanceApproval = (await request("/api/backup")).value;
+  assert.deepEqual(afterFinanceApproval.tables.rentals, afterFinancePreview.tables.rentals, "blocked finance approval must not change rental assignments");
+  assert.deepEqual(afterFinanceApproval.tables.expenses, afterFinancePreview.tables.expenses, "blocked finance approval must not change expense vehicle attribution");
   assert.deepEqual(afterFinanceApproval.tables.accounts, afterFinancePreview.tables.accounts, "blocked finance approval must not change accounts or balances");
   assert.deepEqual(afterFinanceApproval.tables.journal_entries, afterFinancePreview.tables.journal_entries, "blocked finance approval must not post journal entries");
   assert.deepEqual(afterFinanceApproval.tables.journal_lines, afterFinancePreview.tables.journal_lines, "blocked finance approval must not mutate journal lines");
@@ -217,6 +219,8 @@ test("assignment reconciliation moves linked P&L expense by service date and lea
     idempotency_key: "blocked-insurance-allocation-test", reason: "Coverage allocation requires an explicit dated model" });
   assert.equal(insuranceApproval.status, 409, JSON.stringify(insuranceApproval.value));
   const afterInsurancePreview = (await request("/api/backup")).value;
+  assert.deepEqual(afterInsurancePreview.tables.rentals, beforeInsurancePreview.tables.rentals, "blocked insurance approval must not change rental assignments");
+  assert.deepEqual(afterInsurancePreview.tables.expenses, beforeInsurancePreview.tables.expenses, "blocked insurance approval must not change expense vehicle attribution");
   assert.deepEqual(afterInsurancePreview.tables.insurance_records, beforeInsurancePreview.tables.insurance_records);
   assert.deepEqual(afterInsurancePreview.tables.accounts, beforeInsurancePreview.tables.accounts, "blocked insurance approval must not change accounts or balances");
   assert.deepEqual(afterInsurancePreview.tables.journal_entries, beforeInsurancePreview.tables.journal_entries, "blocked insurance approval must not post any history");
