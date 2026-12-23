@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { addCalendarMonths, calendarRange, fleetCalendarRows } from "../src/fleetCalendar";
+import { addCalendarMonths, bookingSpanInRange, calendarRange, fleetCalendarRows } from "../src/fleetCalendar";
 import type { Car, Rental } from "../src/model";
 
 const car = (identification: number): Car => ({ identification, name: `Car ${identification}`, make_model: "Test vehicle" } as Car);
@@ -55,4 +55,12 @@ test("invalid assignment timeline is surfaced and never shown on base vehicle", 
   const result = fleetCalendarRows({ cars: [car(1)], rentals: [invalid], start: "2026-12-07", end: "2026-12-14", today: "2026-12-10" });
   assert.equal(result.invalidAssignments.length, 1);
   assert.equal(result.rows[0].bookings.length, 0);
+});
+
+test("same-day rental stays visible as one service-day booking", () => {
+  const sameDay = rental({ identification: 19, start_date: "2026-12-11", end_date: "2026-12-11" });
+  const result = fleetCalendarRows({ cars: [car(1)], rentals: [sameDay], start: "2026-12-10", end: "2026-12-13", today: "2026-12-11" });
+  const booking = result.rows[0].bookings[0];
+  assert.equal(booking.status, "active");
+  assert.deepEqual(bookingSpanInRange(booking.assignment, { start: "2026-12-10", end: "2026-12-13" }), { offsetDays: 1, durationDays: 1, start: "2026-12-11", end: "2026-12-11" });
 });
