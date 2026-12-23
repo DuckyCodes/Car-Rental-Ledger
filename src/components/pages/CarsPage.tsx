@@ -33,6 +33,7 @@ import type { LoanScheduleRow } from "../../financialCalculations";
 import { estimateCanadaVehicleCosts, canadaEstimatorSources } from "../../canadaVehicleEstimator";
 import { VehicleEstimateChart } from "../VehicleEstimateChart";
 import { archiveVehicleBatch, resetVehicleSelection, selectionAfterVehicleArchive, visibleVehicleSelection } from "../../vehicleBulkArchive";
+import { vehicleDisplayNameUpdatePayload } from "../../vehicleQuickEdit";
 
 type PageContext = {
   cars: Car[];
@@ -59,6 +60,10 @@ export function CarsPage({ context }: { context: PageContext }) {
   const [archiveError, setArchiveError] = useState("");
   const [archiveRefreshError, setArchiveRefreshError] = useState("");
   const [archivedCarsOpen, setArchivedCarsOpen] = useState(false);
+  const [renamingVehicleId, setRenamingVehicleId] = useState<number | null>(null);
+  const [vehicleNameDraft, setVehicleNameDraft] = useState("");
+  const [savingVehicleNameId, setSavingVehicleNameId] = useState<number | null>(null);
+  const [vehicleNameError, setVehicleNameError] = useState("");
   const {
     month,
     monthRentals,
@@ -169,6 +174,22 @@ export function CarsPage({ context }: { context: PageContext }) {
     }), [cars, vehicleQuery, ownershipFilter, vehicleSort, num]);
   const selectedVisibleVehicleIds = visibleVehicleSelection(visibleCars.map((car) => car.identification), selectedVehicleIds);
   const allVisibleVehiclesSelected = visibleCars.length > 0 && selectedVisibleVehicleIds.length === visibleCars.length;
+  const saveVehicleDisplayName = async (car: Car) => {
+    const payload = vehicleDisplayNameUpdatePayload(vehicleNameDraft);
+    if (!payload) { setVehicleNameError("Enter a name up to 80 characters."); return; }
+    if (payload.name === car.name) { setRenamingVehicleId(null); setVehicleNameError(""); return; }
+    setSavingVehicleNameId(car.identification);
+    setVehicleNameError("");
+    try {
+      await api(`/cars/${car.identification}`, { method: "PUT", body: JSON.stringify(payload) });
+      await refresh();
+      setRenamingVehicleId(null);
+    } catch (error: any) {
+      setVehicleNameError(error.message || "Could not rename this vehicle.");
+    } finally {
+      setSavingVehicleNameId(null);
+    }
+  };
   const runVehicleArchive = async (identifications: number[]) => {
     setArchivingVehicles(true);
     setArchiveSummary("");
@@ -287,7 +308,19 @@ export function CarsPage({ context }: { context: PageContext }) {
                   <Settings2 size={17} />
                 </button>
               </div>
-              <h3>{c.name}</h3>
+              {renamingVehicleId === c.identification ? (
+                <form className="vehicle-quick-name" onSubmit={(event) => { event.preventDefault(); void saveVehicleDisplayName(c); }}>
+                  <label>
+                    <span>Vehicle display name</span>
+                    <input autoFocus maxLength={80} value={vehicleNameDraft} disabled={savingVehicleNameId === c.identification} onChange={(event) => { setVehicleNameDraft(event.target.value); setVehicleNameError(""); }} />
+                  </label>
+                  {vehicleNameError && <p className="error-banner" role="alert">{vehicleNameError}</p>}
+                  <div className="row-actions">
+                    <button type="submit" className="primary compact-button" disabled={savingVehicleNameId === c.identification}>{savingVehicleNameId === c.identification ? "Saving…" : "Save name"}</button>
+                    <button type="button" className="secondary compact-button" disabled={savingVehicleNameId === c.identification} onClick={() => { setRenamingVehicleId(null); setVehicleNameError(""); }}>Cancel</button>
+                  </div>
+                </form>
+              ) : <div className="vehicle-name-line"><h3>{c.name}</h3><button type="button" className="text-button" aria-label={`Rename ${c.name || `vehicle ${c.identification}`}`} onClick={() => { setVehicleNameDraft(c.name || ""); setVehicleNameError(""); setRenamingVehicleId(c.identification); }}>Rename</button></div>}
               <p>
                 {c.make_model} {c.year || ""}
               </p>

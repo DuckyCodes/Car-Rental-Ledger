@@ -1,7 +1,9 @@
 import { calculateDashboardFinancials, dashboardRentalValue } from "../../../../dashboardFinancials";
+import { dashboardInsights } from "../../../../dashboardInsights";
 import type { PageContext } from "../OverviewTypes";
 
 const dollars = (cents: number) => `$${(cents / 100).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+const signedDollars = (cents: number) => cents < 0 ? `−${dollars(Math.abs(cents))}` : dollars(cents);
 const dollarsOrUnavailable = (cents: number | null) => cents == null ? "Not allocated by vehicle" : dollars(cents);
 const dateLabel = (value: string) => value ? new Date(`${value}T12:00:00`).toLocaleDateString() : "—";
 const value = (n: number) => Number.isFinite(n) ? n.toLocaleString(undefined, { maximumFractionDigits: 1 }) : "0";
@@ -24,6 +26,11 @@ export function OverviewMetrics({ context }: { context: PageContext }) {
   });
   const selectedLabel = context.month === "all" ? "All time" : context.month;
   const selectedVehicle = context.vehicleFilter !== "all";
+  const insights = dashboardInsights({
+    earnedUnpaidCents: report.earnedUnpaidCents,
+    netOperatingResultCents: report.netOperatingResultCents,
+    forecastCashFlowCents: report.forecastCashFlowCents,
+  });
   return <div className="financial-dashboard">
     {report.assignmentReviewRows.length > 0 && <section className="panel financial-section" role="alert"><div className="panel-heading"><div><h3>Vehicle assignment records need review</h3><p>{report.assignmentReviewRows.length} rental(s) have invalid timelines. {dollars(report.unallocatedAssignmentRevenueCents)} rental value is currently unallocated, not included in vehicle totals.</p></div></div><ul>{report.assignmentReviewRows.slice(0, 8).map((row: any) => <li key={row.rental_identification}>Rental #{row.rental_identification} · {dollars(row.unallocated_revenue_cents)} unallocated: {row.reason}</li>)}</ul></section>}
     {report.assignmentMileageReviewRows.length > 0 && <section className="panel financial-section" role="status"><div className="panel-heading"><div><h3>Rental mileage totals need review</h3><p>Vehicle totals keep the recorded segment readings. These rentals do not reconcile to their rental-level kilometre totals.</p></div></div><ul>{report.assignmentMileageReviewRows.slice(0, 8).map((row: any) => <li key={row.rental_identification}>Rental #{row.rental_identification} · segment readings {value(row.assigned_kilometres)} km vs rental total {value(row.source_kilometres)} km ({row.discrepancy_kilometres > 0 ? "+" : ""}{preciseValue(row.discrepancy_kilometres)} km){row.has_estimated_mileage ? " · includes estimated segment mileage" : " · all segment mileage is recorded"}</li>)}</ul></section>}
@@ -37,6 +44,14 @@ export function OverviewMetrics({ context }: { context: PageContext }) {
         <Metric label="Outstanding rental revenue" amount={dollarsOrUnavailable(report.outstandingCents)} note={selectedVehicle ? "Rental-level receivables are not allocated to one vehicle." : `Earned and unpaid ${dollarsOrUnavailable(report.earnedUnpaidCents)} · future service ${dollarsOrUnavailable(report.futureCents)}`} />
       </div>
     </section>
+    {insights.length > 0 && <section className="panel financial-section" aria-label="Actionable business insights">
+      <div className="panel-heading"><div><h3>Suggested reviews</h3><p>Based on this period's recorded results and labeled forecasts</p></div></div>
+      <ul className="report-review-alerts">{insights.map((insight) => <li key={insight.kind}>
+        {insight.kind === "earned-rental-unpaid" && <>{dollars(insight.amountCents)} of earned rental revenue remains unpaid. Review its payment status.</>}
+        {insight.kind === "negative-result-estimate" && <>{selectedLabel} net operating result is estimated at {signedDollars(insight.amountCents)} after depreciation. Review vehicle costs and rental rates.</>}
+        {insight.kind === "forecast-cash-shortfall" && <>Next 30-day cash flow is forecast at {signedDollars(insight.amountCents)}. Review expected receipts and scheduled payments.</>}
+      </li>)}</ul>
+    </section>}
 
     <section className="panel financial-section">
       <div className="panel-heading"><div><h3>Active rentals</h3><p>Current bookings with earnings recognized only through today</p></div></div>

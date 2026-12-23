@@ -1,4 +1,4 @@
-import type { ActualChannelBooking, ActualChannelMetrics } from "../../channelProfitability";
+import type { ActualChannelBooking, ActualChannelMetrics, RentalLinkedCashSummary } from "../../channelProfitability";
 import { compareActualRentalChannels } from "../../channelProfitability";
 
 type Props = {
@@ -7,6 +7,8 @@ type Props = {
   availableVehicleDays: number | null;
   periodLabel: string;
   money: (amount: number) => string;
+  rentalCashByChannel: RentalLinkedCashSummary;
+  cashTransactionPeriodLabel: string;
 };
 
 const percentage = (value: number | null) => value == null ? "Unavailable" : `${value.toFixed(1)}%`;
@@ -21,7 +23,7 @@ function ChannelCard({ title, metrics, money }: { title: string; metrics: Actual
       <dt>Gross revenue</dt><dd>{amount(metrics.grossRevenueCents, money)}</dd>
       <dt>Recorded channel fees and adjustments</dt><dd>{amount(metrics.recordedChannelFeesCents, money)}</dd>
       <dt>Net revenue after recorded fees</dt><dd>{amount(metrics.netRevenueCents, money)}</dd>
-      <dt>Operating costs</dt><dd>{amount(metrics.operatingCostsCents, money)}</dd>
+      <dt>Operating costs incl. interest</dt><dd>{amount(metrics.operatingCostsCents, money)}</dd>
       <dt>Insurance cost allocation</dt><dd>{amount(metrics.insuranceCostsCents, money)}</dd>
       <dt>Depreciation</dt><dd>{amount(metrics.depreciationCents, money)}</dd>
       <dt>Operating profit</dt><dd>{amount(metrics.operatingProfitCents, money)}</dd>
@@ -38,38 +40,65 @@ function ChannelCard({ title, metrics, money }: { title: string; metrics: Actual
 
 /**
  * Read-only actual channel comparison. The caller supplies assignment-aware
- * booking rows and allocated operating, insurance, depreciation, and cash costs.
+ * booking rows, allocated operating/insurance/depreciation costs, and rental-linked cash events.
  * Net revenue is already adjusted for channel fees, which are shown separately.
  */
-export function ActualChannelComparison({ bookings, availableVehicleDays, periodLabel, money }: Props) {
+function RentalLinkedCashPanel({ summary, periodLabel, money }: { summary: RentalLinkedCashSummary; periodLabel: string; money: Props["money"] }) {
+  return <section className="panel" aria-label="Rental-linked cash receipts and refunds">
+    <h4>Rental-linked cash collected/refunded</h4>
+    <p>Posted rental receipts and refunds grouped by booking source for transaction dates {periodLabel}. Deposit receipts, refunds, and retained deposits are excluded. This is rental-linked cash only; total channel cash flow remains unavailable because other paid costs are not fully attributable to channels.</p>
+    <div className="hypothetical-grid">
+      {(["direct", "turo", "other"] as const).map((channel) => {
+        const value = summary.channels[channel];
+        return <div key={channel}>
+          <section className="panel" aria-label={`${channel} rental-linked cash`}>
+            <h5>{channel === "direct" ? "Direct" : channel === "turo" ? "Turo" : "Other"}</h5>
+            <div className="financial-lines">
+              <span>Net collected</span><strong>{value.transactionCount ? money(value.netCashCents / 100) : "No posted receipts/refunds"}</strong>
+              <span>Receipts</span><strong>{value.transactionCount ? money(value.receiptsCents / 100) : "—"}</strong>
+              <span>Refunds</span><strong>{value.transactionCount ? money(value.refundsCents / 100) : "—"}</strong>
+            </div>
+          </section>
+        </div>;
+      })}
+    </div>
+    {summary.unclassifiedTransactionCount > 0 && <p role="status">{summary.unclassifiedTransactionCount} posted rental receipt/refund transaction(s) have no recognized booking source and are excluded.</p>}
+  </section>;
+}
+
+export function ActualChannelComparison({ bookings, availableVehicleDays, periodLabel, money, rentalCashByChannel, cashTransactionPeriodLabel }: Props) {
   const result = compareActualRentalChannels(bookings, availableVehicleDays);
   const hasValidBookings = Object.values(result.channels).some((channel) => channel.records > 0);
-  if (!hasValidBookings) {
+  const hasLinkedCash = Object.values(rentalCashByChannel.channels).some((channel) => channel.transactionCount > 0);
+  if (!hasValidBookings && !hasLinkedCash) {
     return <section className="panel" aria-labelledby="actual-channel-heading">
       <h3 id="actual-channel-heading">Direct vs Turo · actuals</h3>
       <p>No completed Direct, Turo, or other platform rentals were found for {periodLabel}.</p>
       {result.invalidSourceRecordCount > 0 && <p>{result.invalidSourceRecordCount} booking source value(s) need review.</p>}
+      <RentalLinkedCashPanel summary={rentalCashByChannel} periodLabel={cashTransactionPeriodLabel} money={money} />
     </section>;
   }
 
   return <section className="actual-channel-comparison" aria-labelledby="actual-channel-heading">
     <div className="panel">
       <h3 id="actual-channel-heading">Direct vs Turo · actuals</h3>
-      <p>{periodLabel}. Completed rentals only. Channel fees are disclosed separately and are not deducted again from net revenue. Each vehicle’s operating and insurance costs are allocated among only that vehicle’s channel rentals by rental days; depreciation follows the assignment segment. Channel cash flow is unavailable because receipts and payments are not linked to booking channel.</p>
+      {!hasValidBookings && <p>No completed channel rentals were found for {periodLabel}; rental-linked cash activity below is grouped by transaction date.</p>}
+      <p>{periodLabel}. Completed rentals only. Channel fees are disclosed separately and are not deducted again from net revenue. Each vehicle’s operating and insurance costs are allocated among only that vehicle’s channel rentals by rental days; depreciation follows the assignment segment. Utilization is rental days divided by calendar days and current fleet size; it does not adjust for vehicle purchase dates or availability blocks. Total channel cash flow remains unavailable because other paid costs are not fully attributable to channels.</p>
       {result.invalidSourceRecordCount > 0 && <p role="status">{result.invalidSourceRecordCount} booking source value(s) are excluded until corrected.</p>}
     </div>
-    <div className="hypothetical-grid">
-      <ChannelCard title="Direct" metrics={result.channels.direct} money={money} />
-      <ChannelCard title="Turo" metrics={result.channels.turo} money={money} />
-      <ChannelCard title="Other" metrics={result.channels.other} money={money} />
-    </div>
-    <section className="panel" aria-label="Equivalent daily rates">
+    {hasValidBookings && <div className="hypothetical-grid">
+        <ChannelCard title="Direct" metrics={result.channels.direct} money={money} />
+        <ChannelCard title="Turo" metrics={result.channels.turo} money={money} />
+        <ChannelCard title="Other" metrics={result.channels.other} money={money} />
+      </div>}
+    <RentalLinkedCashPanel summary={rentalCashByChannel} periodLabel={cashTransactionPeriodLabel} money={money} />
+    {hasValidBookings && <section className="panel" aria-label="Equivalent daily rates">
       <h4>Equivalent gross daily rate</h4>
       <p>Estimated gross rate needed to match the other channel’s operating profit per rental day, using each channel’s recorded net yield and allocated costs.</p>
       <div className="financial-lines">
         <span>Direct rate to match Turo</span><strong>{amount(result.directDailyRateNeededToMatchTuroProfitCents, money)} / day</strong>
         <span>Turo rate to match Direct</span><strong>{amount(result.turoDailyRateNeededToMatchDirectProfitCents, money)} / day</strong>
       </div>
-    </section>
+    </section>}
   </section>;
 }

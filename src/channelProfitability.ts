@@ -40,6 +40,27 @@ export type ChannelProfitabilityResults = {
   turoDailyRateNeededToMatchDirectProfitCents: number | null;
 };
 
+export type RentalCashTransaction = {
+  source_type?: string;
+  source_id?: number | string;
+  type?: string;
+  status?: string;
+  transaction_date?: string;
+  amount_cents?: number;
+};
+
+export type RentalLinkedCashChannelSummary = {
+  transactionCount: number;
+  receiptsCents: number;
+  refundsCents: number;
+  netCashCents: number;
+};
+
+export type RentalLinkedCashSummary = {
+  channels: Record<RentalChannel, RentalLinkedCashChannelSummary>;
+  unclassifiedTransactionCount: number;
+};
+
 const finite = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
 const nonNegativeFinite = (value: unknown): value is number => finite(value) && value >= 0;
 const roundCents = (value: number) => Math.round(value);
@@ -50,6 +71,40 @@ function channelOf(source: string | null | undefined): RentalChannel | null {
   if (normalized === "turo") return "turo";
   if (normalized === "other" || normalized === "other platform") return "other";
   return null;
+}
+
+/** Sum only posted rental receipts/refunds by transaction date and the rental's booking source. */
+export function summarizeRentalLinkedCashByChannel(
+  transactions: RentalCashTransaction[],
+  rentals: Array<{ identification: number; booking_source?: string | null }>,
+  fromDate: string | null,
+  toDate: string | null,
+): RentalLinkedCashSummary {
+  const empty = (): RentalLinkedCashChannelSummary => ({ transactionCount: 0, receiptsCents: 0, refundsCents: 0, netCashCents: 0 });
+  const channels: Record<RentalChannel, RentalLinkedCashChannelSummary> = {
+    direct: empty(), turo: empty(), other: empty(),
+  };
+  const rentalChannel = new Map(rentals.map((rental) => [Number(rental.identification), channelOf(rental.booking_source)]));
+  let unclassifiedTransactionCount = 0;
+  for (const transaction of transactions) {
+    if (transaction.source_type !== "rental" || transaction.status !== "posted") continue;
+    if (transaction.type !== "rental_receipt" && transaction.type !== "rental_refund") continue;
+    const date = String(transaction.transaction_date || "");
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || (fromDate && date < fromDate) || (toDate && date > toDate)) continue;
+    const amount = transaction.amount_cents;
+    if (!Number.isSafeInteger(amount) || Number(amount) <= 0) continue;
+    const channel = rentalChannel.get(Number(transaction.source_id));
+    if (!channel) {
+      unclassifiedTransactionCount += 1;
+      continue;
+    }
+    const summary = channels[channel];
+    summary.transactionCount += 1;
+    if (transaction.type === "rental_receipt") summary.receiptsCents += Number(amount);
+    else summary.refundsCents += Number(amount);
+    summary.netCashCents = summary.receiptsCents - summary.refundsCents;
+  }
+  return { channels, unclassifiedTransactionCount };
 }
 
 function sumComplete(

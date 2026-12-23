@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { compareActualRentalChannels, type ActualChannelBooking } from "../src/channelProfitability";
+import { compareActualRentalChannels, summarizeRentalLinkedCashByChannel, type ActualChannelBooking } from "../src/channelProfitability";
 
 const direct = (): ActualChannelBooking => ({
   bookingSource: "Direct",
@@ -115,4 +115,36 @@ test("signed platform fee credits remain visible in recorded channel fee totals"
   assert.equal(result.netRevenueCents, 10_500);
   assert.equal(result.recordedChannelFeesCents, -500);
   assert.equal(result.effectiveDeductionPercent, -5);
+});
+
+test("rental-linked cash includes posted receipts and refunds by transaction date and excludes deposits", () => {
+  const result = summarizeRentalLinkedCashByChannel([
+    { source_type: "rental", source_id: 1, type: "rental_receipt", status: "posted", transaction_date: "2026-12-04", amount_cents: 10_000 },
+    { source_type: "rental", source_id: 1, type: "rental_refund", status: "posted", transaction_date: "2026-12-20", amount_cents: 2_500 },
+    { source_type: "rental", source_id: 2, type: "rental_receipt", status: "posted", transaction_date: "2026-12-31", amount_cents: 25_000 },
+    { source_type: "rental", source_id: 2, type: "deposit_receipt", status: "posted", transaction_date: "2026-12-10", amount_cents: 5_000 },
+    { source_type: "rental", source_id: 2, type: "deposit_refund", status: "posted", transaction_date: "2026-12-11", amount_cents: 1_000 },
+    { source_type: "rental", source_id: 2, type: "deposit_retained", status: "posted", transaction_date: "2026-12-12", amount_cents: 1_000 },
+    { source_type: "rental", source_id: 1, type: "rental_receipt", status: "pending", transaction_date: "2026-12-13", amount_cents: 9_000 },
+    { source_type: "rental", source_id: 1, type: "rental_receipt", status: "void", transaction_date: "2026-12-14", amount_cents: 8_000 },
+    { source_type: "expense", source_id: 20, type: "expense_payment", status: "posted", transaction_date: "2026-12-15", amount_cents: 7_000 },
+    { source_type: "rental", source_id: 1, type: "rental_receipt", status: "posted", transaction_date: "2027-01-01", amount_cents: 6_000 },
+    { source_type: "rental", source_id: 99, type: "rental_receipt", status: "posted", transaction_date: "2026-12-16", amount_cents: 4_000 },
+  ], [
+    { identification: 1, booking_source: "Direct" },
+    { identification: 2, booking_source: "Turo" },
+  ], "2026-12-01", "2026-12-31");
+
+  assert.deepEqual(result.channels.direct, { transactionCount: 2, receiptsCents: 10_000, refundsCents: 2_500, netCashCents: 7_500 });
+  assert.deepEqual(result.channels.turo, { transactionCount: 1, receiptsCents: 25_000, refundsCents: 0, netCashCents: 25_000 });
+  assert.equal(result.channels.other.transactionCount, 0);
+  assert.equal(result.unclassifiedTransactionCount, 1);
+});
+
+test("all-time rental-linked cash can be capped at the report end date", () => {
+  const result = summarizeRentalLinkedCashByChannel([
+    { source_type: "rental", source_id: 1, type: "rental_receipt", status: "posted", transaction_date: "2026-12-31", amount_cents: 4_000 },
+    { source_type: "rental", source_id: 1, type: "rental_receipt", status: "posted", transaction_date: "2027-01-01", amount_cents: 8_000 },
+  ], [{ identification: 1, booking_source: "Direct" }], null, "2026-12-31");
+  assert.deepEqual(result.channels.direct, { transactionCount: 1, receiptsCents: 4_000, refundsCents: 0, netCashCents: 4_000 });
 });

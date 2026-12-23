@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { archiveVehicleBatch, resetVehicleSelection, selectionAfterVehicleArchive, visibleVehicleSelection } from "../src/vehicleBulkArchive";
+import { normalizeVehicleDisplayName, vehicleDisplayNameUpdatePayload } from "../src/vehicleQuickEdit";
 
 test("vehicle archive deduplicates IDs and reports partial failures by vehicle", async () => {
   const attempted: number[] = [];
@@ -19,4 +20,13 @@ test("visible vehicle selection ignores hidden IDs and successful archives clear
   assert.deepEqual([...selectionAfterVehicleArchive(selected, [4])], [5, 6]);
   assert.deepEqual([...resetVehicleSelection()], []);
   assert.deepEqual(visibleVehicleSelection([8, 9], resetVehicleSelection()), []);
+});
+
+test("vehicle quick rename trims and validates only the display name field", () => {
+  assert.equal(normalizeVehicleDisplayName("  Blue Civic  "), "Blue Civic");
+  assert.equal(normalizeVehicleDisplayName("  "), null);
+  assert.equal(normalizeVehicleDisplayName("x".repeat(81)), null);
+  assert.equal(normalizeVehicleDisplayName(25), null);
+  assert.deepEqual(vehicleDisplayNameUpdatePayload("  Blue Civic  "), { name: "Blue Civic" });
+  assert.equal(vehicleDisplayNameUpdatePayload(""), null);
 });
