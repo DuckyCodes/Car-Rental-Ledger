@@ -58,6 +58,8 @@ test("synthetic server persists availability blocks and restores backups with re
   const carId = Number(createdCar.value.identification);
   const createdBlock = await request("/api/availability-blocks", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ vehicle_identification: carId, block_type: "maintenance", start_date: "2027-01-02", end_date: "2027-01-03", title: "Test service" }) });
   assert.equal(createdBlock.status, 201);
+  const conflictingRental = await request("/api/rentals", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ vehicle_identification: carId, renter: "Synthetic renter", start_date: "2027-01-02", end_date: "2027-01-04", start_km: 0, end_km: 0, daily_rate: 100 }) });
+  assert.equal(conflictingRental.status, 400);
   const conflict = await request("/api/availability-blocks", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ vehicle_identification: carId, block_type: "cleaning", start_date: "2027-01-02", end_date: "2027-01-04" }) });
   assert.equal(conflict.status, 400);
   const legacyRestore = await request("/api/restore", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ cars: [], rentals: [], expenses: [], valuations: [] }) });

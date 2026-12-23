@@ -1,6 +1,7 @@
 import type Database from "better-sqlite3";
+import { createHash } from "node:crypto";
 import { validateJournalLines, reverseJournalLines, recognizeRentalRevenueByMonth, type JournalLine } from "../src/accountingCore";
-import { validateVehicleAssignments } from "../src/rentalAssignments";
+import { validateVehicleAssignments, type VehicleAssignment } from "../src/rentalAssignments";
 
 const columnExists = (db: Database.Database, table: string, column: string) =>
   (db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).some(
@@ -268,6 +269,19 @@ export function installAccountingSchema(db: Database.Database) {
         .run("expense recurring dates and tax detail fields");
     })();
   }
+  db.exec(`CREATE TABLE IF NOT EXISTS rental_assignment_reconciliation_actions (
+    identification INTEGER PRIMARY KEY,
+    rental_identification INTEGER NOT NULL REFERENCES rentals(identification),
+    idempotency_key TEXT NOT NULL UNIQUE,
+    request_hash TEXT NOT NULL,
+    preview_hash TEXT NOT NULL,
+    decision TEXT NOT NULL CHECK(decision IN ('approve','reject')),
+    reason TEXT NOT NULL,
+    preview_payload TEXT NOT NULL,
+    result_payload TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+  );
+  CREATE INDEX IF NOT EXISTS rental_assignment_reconciliation_lookup_idx ON rental_assignment_reconciliation_actions(rental_identification,created_at);`);
 }
 
 export type StoredJournalLine = JournalLine & {
@@ -437,45 +451,32 @@ const accountCodeForFinancialAccount = (
   return account.code;
 };
 
-export function postRentalRecognitionThrough(
+function rentalRevenueTargetsByMonthVehicle(
   db: Database.Database,
   rental: any,
+  assignments: VehicleAssignment[],
   throughDate: string,
 ) {
-  const entityId = Number(rental.entity_identification);
-  if (!entityId || !Number.isSafeInteger(Number(rental.contract_amount_cents)) || Number(rental.contract_amount_cents) < 0) return;
   const terms = db.prepare("SELECT * FROM rental_contract_terms WHERE rental_identification=? ORDER BY identification")
     .all(Number(rental.identification)) as any[];
   const usableTerms = terms.length ? terms : [{
-    identification: Number(rental.contract_version || 1),
-    effective_date: rental.start_date,
-    service_start_date: rental.start_date,
-    service_end_date: rental.end_date,
+    identification: Number(rental.contract_version || 1), effective_date: rental.start_date,
+    service_start_date: rental.start_date, service_end_date: rental.end_date,
     amount_cents: Number(rental.contract_amount_cents),
   }];
-  const vehicleIds = new Set((db.prepare("SELECT identification FROM cars").all() as { identification: number }[]).map((row) => Number(row.identification)));
-  const assignmentResult = validateVehicleAssignments(rental, rental.vehicle_assignments_json || "[]", vehicleIds);
-  if (!assignmentResult.valid) {
-    db.prepare("INSERT OR IGNORE INTO accounting_review_flags(source_type,source_identification,reason) VALUES ('rental',?,'Invalid vehicle assignment timeline; revenue recognition held for review')").run(rental.identification);
-    return;
-  }
-  const assignments = assignmentResult.assignments;
   const accruedByMonthVehicle = new Map<string, number>();
   for (const term of usableTerms) {
     const amount = Number(term.amount_cents);
     if (!Number.isSafeInteger(amount) || amount === 0) continue;
     let parts: Map<string, number>;
-    try {
-      parts = recognizeRentalRevenueByMonth(Math.abs(amount), String(term.service_start_date), String(term.service_end_date), throughDate);
-    } catch { continue; }
-    const serviceStart = String(term.service_start_date);
-    const serviceEnd = String(term.service_end_date);
+    try { parts = recognizeRentalRevenueByMonth(Math.abs(amount), String(term.service_start_date), String(term.service_end_date), throughDate); }
+    catch { continue; }
+    const serviceStart = String(term.service_start_date), serviceEnd = String(term.service_end_date);
     const overlaps = assignments.map((assignment) => {
       const start = assignment.start_date > serviceStart ? assignment.start_date : serviceStart;
       const end = assignment.end_date < serviceEnd ? assignment.end_date : serviceEnd;
       const days = start === end && serviceStart === serviceEnd && assignment.start_date === serviceStart && assignment.end_date === serviceEnd
-        ? 1
-        : Math.max(0, (Date.parse(`${end}T00:00:00Z`) - Date.parse(`${start}T00:00:00Z`)) / 86_400_000);
+        ? 1 : Math.max(0, (Date.parse(`${end}T00:00:00Z`) - Date.parse(`${start}T00:00:00Z`)) / 86_400_000);
       return { assignment, start, end, days };
     }).filter((row) => row.days > 0);
     if (!overlaps.length) continue;
@@ -500,6 +501,136 @@ export function postRentalRecognitionThrough(
       });
     }
   }
+  return accruedByMonthVehicle;
+}
+
+export function rentalRecognitionTargetsForAssignments(
+  db: Database.Database,
+  rental: any,
+  rawAssignments: unknown,
+  throughDate: string,
+): { valid: true; assignments: VehicleAssignment[]; rows: { month: string; vehicle_identification: number; revenue_cents: number }[] } | { valid: false; error: string } {
+  const vehicleIds = new Set((db.prepare("SELECT identification FROM cars").all() as { identification: number }[]).map((row) => Number(row.identification)));
+  const validated = validateVehicleAssignments(rental, rawAssignments, vehicleIds);
+  if (!validated.valid) return validated;
+  const target = rentalRevenueTargetsByMonthVehicle(db, rental, validated.assignments, throughDate);
+  return { valid: true, assignments: validated.assignments, rows: [...target.entries()].map(([key, revenue_cents]) => {
+    const split = key.indexOf("|");
+    return { month: key.slice(0, split), vehicle_identification: Number(key.slice(split + 1)), revenue_cents };
+  }) };
+}
+
+export type AssignmentReconciliationPreview = {
+  rental_identification: number;
+  through_date: string;
+  current_assignments: VehicleAssignment[];
+  proposed_assignments: VehicleAssignment[];
+  by_month: { month: string; vehicle_identification: number | null; current_revenue_cents: number; target_revenue_cents: number; delta_cents: number }[];
+  blockers: string[];
+  preview_hash: string;
+};
+
+/** Build a read-only snapshot whose hash binds approval to the current contract and posted vehicle balances. */
+export function buildRentalAssignmentReconciliationPreview(
+  db: Database.Database,
+  rentalId: number,
+  rawAssignments: unknown,
+  throughDate: string,
+  extraBlockers: string[] = [],
+): AssignmentReconciliationPreview | null {
+  const rental = db.prepare("SELECT * FROM rentals WHERE identification=? AND deleted_at IS NULL").get(rentalId) as any;
+  if (!rental) return null;
+  const vehicleIds = new Set((db.prepare("SELECT identification FROM cars").all() as { identification: number }[]).map((row) => Number(row.identification)));
+  const currentValidation = validateVehicleAssignments(rental, rental.vehicle_assignments_json || "[]", vehicleIds);
+  const proposedValidation = validateVehicleAssignments(rental, rawAssignments, vehicleIds);
+  const blockers = [...extraBlockers];
+  if (!currentValidation.valid) blockers.push(`Current assignment timeline is invalid: ${currentValidation.error}`);
+  if (!proposedValidation.valid) blockers.push(`Proposed assignment timeline is invalid: ${proposedValidation.error}`);
+  if (rental.accounting_review_status !== "confirmed" || !rental.entity_identification || !Number.isSafeInteger(Number(rental.contract_amount_cents)))
+    blockers.push("Confirm the rental entity and contract amount before reconciling vehicle revenue.");
+  const linkedExpenses = db.prepare("SELECT identification,vehicle_identification,date,incurred_date FROM expenses WHERE rental_identification=? AND deleted_at IS NULL ORDER BY identification").all(rentalId) as any[];
+  if (linkedExpenses.length) blockers.push("This rental has linked expenses; review their date-based vehicle attribution before changing assignments.");
+  const currentRevenueRows = rental.entity_identification ? db.prepare(`SELECT substr(je.entry_date,1,7) AS month,jl.vehicle_identification AS vehicleId,
+      COALESCE(SUM(jl.credit_cents-jl.debit_cents),0) AS cents
+    FROM journal_lines jl JOIN journal_entries je ON je.identification=jl.journal_entry_identification
+    JOIN accounts a ON a.identification=jl.account_identification
+    WHERE a.code='4000' AND je.entity_identification=? AND jl.rental_identification=?
+    GROUP BY substr(je.entry_date,1,7),jl.vehicle_identification ORDER BY month,vehicleId`).all(Number(rental.entity_identification),rentalId) as {month:string;vehicleId:number|null;cents:number}[] : [];
+  if (currentRevenueRows.some((row) => row.vehicleId == null)) blockers.push("Posted revenue includes lines without vehicle attribution and needs a separate historical review.");
+  const current = new Map(currentRevenueRows.map((row) => [`${row.month}|${row.vehicleId == null ? "unassigned" : row.vehicleId}`, Number(row.cents)]));
+  const targetsResult = rental.entity_identification
+    ? rentalRecognitionTargetsForAssignments(db, rental, rawAssignments, throughDate)
+    : { valid: false as const, error: "Rental entity is not confirmed." };
+  const targets = new Map<string, number>();
+  if (targetsResult.valid) for (const row of targetsResult.rows) targets.set(`${row.month}|${row.vehicle_identification}`, row.revenue_cents);
+  const keys = new Set([...current.keys(), ...targets.keys()]);
+  const by_month = [...keys].map((key) => {
+    const split = key.indexOf("|");
+    const vehicleKey = key.slice(split + 1);
+    const current_revenue_cents = current.get(key) || 0;
+    const target_revenue_cents = targets.get(key) || 0;
+    return { month: key.slice(0, split), vehicle_identification: vehicleKey === "unassigned" ? null : Number(vehicleKey), current_revenue_cents, target_revenue_cents, delta_cents: target_revenue_cents - current_revenue_cents };
+  }).sort((a, b) => a.month.localeCompare(b.month) || (a.vehicle_identification ?? 0) - (b.vehicle_identification ?? 0));
+  const monthlyDeltas = new Map<string, number>();
+  for (const row of by_month) monthlyDeltas.set(row.month, (monthlyDeltas.get(row.month) || 0) + row.delta_cents);
+  if ([...monthlyDeltas.values()].some((delta) => delta !== 0)) blockers.push("The proposed assignment change would alter monthly rental revenue totals; use a separate contract adjustment instead.");
+  const terms = db.prepare("SELECT effective_date,service_start_date,service_end_date,amount_cents FROM rental_contract_terms WHERE rental_identification=? ORDER BY identification").all(rentalId);
+  const canonicalSnapshot = {
+    rental: { identification: rental.identification, entity_identification: rental.entity_identification, accounting_review_status: rental.accounting_review_status,
+      contract_amount_cents: rental.contract_amount_cents, contract_version: rental.contract_version, start_date: rental.start_date, end_date: rental.end_date },
+    current_assignments: currentValidation.valid ? currentValidation.assignments : rental.vehicle_assignments_json,
+    proposed_assignments: proposedValidation.valid ? proposedValidation.assignments : rawAssignments,
+    terms, current_revenue_rows: currentRevenueRows, linked_expenses: linkedExpenses, blockers: [...new Set(blockers)], through_date: throughDate,
+  };
+  const preview_hash = createHash("sha256").update(JSON.stringify(canonicalSnapshot)).digest("hex");
+  return { rental_identification: rentalId, through_date: throughDate,
+    current_assignments: currentValidation.valid ? currentValidation.assignments : [],
+    proposed_assignments: proposedValidation.valid ? proposedValidation.assignments : [],
+    by_month, blockers: [...new Set(blockers)], preview_hash };
+}
+
+export function postRentalAssignmentRevenueReclassification(
+  db: Database.Database,
+  input: { rental_identification: number; entity_identification: number; contract_version: number; by_month: AssignmentReconciliationPreview["by_month"]; idempotency_key: string; reason: string },
+) {
+  const grouped = new Map<string, AssignmentReconciliationPreview["by_month"]>();
+  for (const row of input.by_month) grouped.set(row.month, [...(grouped.get(row.month) || []), row]);
+  const entries: number[] = [];
+  for (const [month, rows] of grouped) {
+    const deltaTotal = rows.reduce((sum, row) => sum + row.delta_cents, 0);
+    if (deltaTotal !== 0) throw new Error(`Assignment reclassification for ${month} does not reconcile to zero total revenue.`);
+    const lines: StoredJournalLine[] = rows.filter((row) => row.vehicle_identification != null && row.delta_cents !== 0).map((row) => ({
+      accountCode: "4000", debitCents: row.delta_cents < 0 ? -row.delta_cents : 0,
+      creditCents: row.delta_cents > 0 ? row.delta_cents : 0,
+      vehicleId: row.vehicle_identification, rentalId: input.rental_identification, memo: input.reason,
+    }));
+    if (!lines.length) continue;
+    const monthEnd = new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0)).toISOString().slice(0, 10);
+    entries.push(postJournal(db, { entityId: input.entity_identification, date: monthEnd,
+      memo: `Approved vehicle revenue reclassification for rental #${input.rental_identification} (${month})`,
+      sourceType: "rental_assignment_reconciliation", sourceId: input.rental_identification,
+      sourceVersion: input.contract_version || 1,
+      idempotencyKey: `rental-assignment-reconciliation:${input.rental_identification}:${input.idempotency_key}:${month}`,
+      lines }));
+  }
+  return entries;
+}
+
+export function postRentalRecognitionThrough(
+  db: Database.Database,
+  rental: any,
+  throughDate: string,
+) {
+  const entityId = Number(rental.entity_identification);
+  if (!entityId || !Number.isSafeInteger(Number(rental.contract_amount_cents)) || Number(rental.contract_amount_cents) < 0) return;
+  const vehicleIds = new Set((db.prepare("SELECT identification FROM cars").all() as { identification: number }[]).map((row) => Number(row.identification)));
+  const assignmentResult = validateVehicleAssignments(rental, rental.vehicle_assignments_json || "[]", vehicleIds);
+  if (!assignmentResult.valid) {
+    db.prepare("INSERT OR IGNORE INTO accounting_review_flags(source_type,source_identification,reason) VALUES ('rental',?,'Invalid vehicle assignment timeline; revenue recognition held for review')").run(rental.identification);
+    return;
+  }
+  const assignments = assignmentResult.assignments;
+  const accruedByMonthVehicle = rentalRevenueTargetsByMonthVehicle(db, rental, assignments, throughDate);
   const months = new Set([...accruedByMonthVehicle.keys()].map((key) => key.slice(0, 7)));
   for (const month of months) {
     const desiredByVehicle = new Map<number, number>();

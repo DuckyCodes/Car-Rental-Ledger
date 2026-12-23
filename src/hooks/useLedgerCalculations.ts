@@ -149,6 +149,26 @@ export function useLedgerCalculations({
   const assignmentReviewRows = assignmentExpansions.flatMap((expansion, index) => expansion.validationError
     ? [{ rental_identification: rentals[index].identification, reason: expansion.validationError, unallocated_revenue_cents: expansion.unallocatedRevenueCents }]
     : []);
+  const assignmentMileageReviewRows = assignmentExpansions.flatMap((expansion, index) => {
+    const discrepancy = expansion.mileageDiscrepancyKilometres;
+    if (discrepancy == null || Math.abs(discrepancy) <= 0.01) return [];
+    const byVehicle = new Map<number, { kilometres: number; estimated: boolean }>();
+    for (const segment of expansion.segments) {
+      const current = byVehicle.get(segment.vehicle_identification) || { kilometres: 0, estimated: false };
+      current.kilometres += segment.assignedKilometres;
+      current.estimated ||= segment.mileageEstimated;
+      byVehicle.set(segment.vehicle_identification, current);
+    }
+    return Array.from(byVehicle, ([vehicle_identification, segment]) => ({
+      rental_identification: rentals[index].identification,
+      vehicle_identification,
+      source_kilometres: expansion.sourceKilometres,
+      assigned_kilometres: expansion.assignedKilometres,
+      discrepancy_kilometres: discrepancy,
+      vehicle_segment_kilometres: segment.kilometres,
+      vehicle_segment_estimated: segment.estimated,
+    }));
+  });
   const rentalEarnings = (r: Rental) => rentalRevenue(r);
   const rentalPlatformCosts = (_r: Rental) => 0;
   // A recurring expense applies once per month from its recorded start date
@@ -1146,5 +1166,6 @@ export function useLedgerCalculations({
     depreciationCar,
     depreciationChartData,
     assignmentReviewRows,
+    assignmentMileageReviewRows,
   };
 }

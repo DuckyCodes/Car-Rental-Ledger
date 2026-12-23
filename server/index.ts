@@ -3,9 +3,9 @@ import cors from 'cors';
 import Database from 'better-sqlite3';
 import fs from 'node:fs';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { adjustRentalContract, ensureRentalBaseContractTerm, getLedgerAccountBalanceCents, installAccountingSchema, postExpenseAccrual, postJournal, postRentalRecognitionThrough, recordExpensePayment, recordRentalPayment, recordInsuranceReimbursement, voidInsuranceReimbursement, reverseActiveSourceJournals } from './accounting';
+import { adjustRentalContract, buildRentalAssignmentReconciliationPreview, ensureRentalBaseContractTerm, getLedgerAccountBalanceCents, installAccountingSchema, postExpenseAccrual, postJournal, postRentalAssignmentRevenueReclassification, postRentalRecognitionThrough, recordExpensePayment, recordRentalPayment, recordInsuranceReimbursement, voidInsuranceReimbursement, reverseActiveSourceJournals } from './accounting';
 import { installInsuranceSchema, insuranceBackupTables } from './insuranceSchema';
 import { allocateCentsByWeights, installmentStatus, planInstallmentAllocations } from '../src/rentalReceivables';
 import { calculateInsurancePassThroughCents, calculateMileageLedger } from '../src/rentalModels';
@@ -14,7 +14,7 @@ import { ensureRecurringExpenseColumns, insertExpenseBackupRow } from './expense
 import { suggestTreatmentForExpenseCategory, validateRecurringExpenseDates } from '../src/financialCalculations';
 import { isValidIsoDate } from './dateValidation';
 import { validateRentalAssignmentAvailability } from './vehicleAssignmentValidation';
-import { validateAvailabilityBlockConflicts, validateAvailabilityBlock } from './fleetAvailabilityValidation';
+import { validateAvailabilityBlockConflicts, validateAvailabilityBlock, validateRentalAssignmentsAgainstAvailabilityBlocks } from './fleetAvailabilityValidation';
 import { validateVehicleAssignments } from '../src/rentalAssignments';
 import { MAX_BACKUP_BYTES, MAX_RECEIPT_BYTES, parseBackupJson, validateBackupReceipts } from './backupValidation';
 
@@ -274,6 +274,9 @@ const validateRentalAssignmentsForSave = (rental:any, rawAssignments:unknown, ex
   if(!result.valid) throw new Error(result.error);
   if(result.assignments[0]?.vehicle_identification!==Number(rental.vehicle_identification))
     throw new Error('The primary vehicle must match the first dated vehicle assignment.');
+  const blocks=db.prepare("SELECT * FROM fleet_availability_blocks WHERE status='active'").all() as any[];
+  const blockConflict=validateRentalAssignmentsAgainstAvailabilityBlocks(result.assignments,blocks);
+  if(!blockConflict.valid) throw new Error(blockConflict.error);
   return JSON.stringify(result.assignments);
 };
 const validateFleetAvailabilityBlockForSave = (raw:unknown, excludedBlockId?:number) => {
@@ -611,6 +614,71 @@ app.post('/api/rentals/:identification/contract-adjustments', (req,res) => {
     res.json({...result,summary:rentalPaymentSummary(rentalId)});
   } catch(e:any) { res.status(400).json({error:e.message}); }
 });
+const assignmentReconciliationPreview = (rentalId:number, rawAssignments:unknown) => {
+  const blockers:string[]=[];
+  let proposal=rawAssignments;
+  try {
+    const rental:any=db.prepare('SELECT * FROM rentals WHERE identification=? AND deleted_at IS NULL').get(rentalId);
+    if(!rental) return null;
+    proposal=validateRentalAssignmentsForSave(rental,rawAssignments,rentalId,false);
+  } catch(error:any) { blockers.push(String(error?.message||'Proposed assignment timeline is not available.')); }
+  return buildRentalAssignmentReconciliationPreview(db,rentalId,proposal,new Date().toISOString().slice(0,10),blockers);
+};
+app.post('/api/rentals/:identification/assignment-reconciliation/preview', (req,res) => {
+  const rentalId=Number(req.params.identification);
+  if(!Number.isSafeInteger(rentalId)||rentalId<=0) return res.status(400).json({error:'Rental ID is invalid.'});
+  try { requireRole('manager'); } catch(error:any) { return res.status(403).json({error:error.message}); }
+  if(!req.body||typeof req.body.vehicle_assignments_json!=='string'||req.body.vehicle_assignments_json.length>50000||Object.keys(req.body).some((key)=>key!=='vehicle_assignments_json'))
+    return res.status(400).json({error:'Preview requires only a vehicle_assignments_json string.'});
+  const preview=assignmentReconciliationPreview(rentalId,req.body.vehicle_assignments_json);
+  if(!preview) return res.status(404).json({error:'Rental not found.'});
+  return res.json(preview);
+});
+app.post('/api/rentals/:identification/assignment-reconciliation/decision', (req,res) => {
+  const rentalId=Number(req.params.identification), body=req.body||{};
+  if(!Number.isSafeInteger(rentalId)||rentalId<=0) return res.status(400).json({error:'Rental ID is invalid.'});
+  try { requireRole('manager'); } catch(error:any) { return res.status(403).json({error:error.message}); }
+  const decision=String(body.decision||''), rawAssignments=body.vehicle_assignments_json;
+  const previewHash=String(body.preview_hash||''), idempotencyKey=String(body.idempotency_key||''), reason=String(body.reason||'').trim();
+  const allowedKeys=new Set(['decision','vehicle_assignments_json','preview_hash','idempotency_key','reason']);
+  if(Object.keys(body).some((key)=>!allowedKeys.has(key))||!['approve','reject'].includes(decision)||typeof rawAssignments!=='string'||rawAssignments.length>50000||!/^[a-f0-9]{64}$/.test(previewHash)||!idempotencyKey||idempotencyKey.length>120||reason.length<8||reason.length>1000)
+    return res.status(400).json({error:'Enter a valid decision, assignment timeline, preview hash, idempotency key, and reason (at least 8 characters).'});
+  const requestHash=createHash('sha256').update(JSON.stringify({rentalId,decision,rawAssignments,previewHash,reason})).digest('hex');
+  try {
+    const result=db.transaction(()=>{
+      const replay:any=db.prepare('SELECT request_hash,result_payload FROM rental_assignment_reconciliation_actions WHERE idempotency_key=?').get(idempotencyKey);
+      if(replay) {
+        if(replay.request_hash!==requestHash) { const error:any=new Error('Idempotency key was already used for a different reconciliation decision.'); error.statusCode=409; throw error; }
+        return { ...JSON.parse(replay.result_payload), replayed:true };
+      }
+      const preview=assignmentReconciliationPreview(rentalId,rawAssignments);
+      if(!preview) { const error:any=new Error('Rental not found.'); error.statusCode=404; throw error; }
+      if(preview.preview_hash!==previewHash) { const error:any=new Error('Rental or posted accounting changed after preview. Generate a fresh preview and try again.'); error.statusCode=409; throw error; }
+      if(decision==='approve'&&preview.blockers.length) { const error:any=new Error(`Reconciliation cannot be approved: ${preview.blockers.join(' ')}`); error.statusCode=409; throw error; }
+      const rental:any=db.prepare('SELECT * FROM rentals WHERE identification=? AND deleted_at IS NULL').get(rentalId);
+      if(!rental) { const error:any=new Error('Rental not found.'); error.statusCode=404; throw error; }
+      let updated=rental;
+      if(decision==='approve') {
+        const normalizedJson=JSON.stringify(preview.proposed_assignments);
+        db.prepare('UPDATE rentals SET vehicle_assignments_json=? WHERE identification=?').run(normalizedJson,rentalId);
+        updated=db.prepare('SELECT * FROM rentals WHERE identification=?').get(rentalId) as any;
+        postRentalAssignmentRevenueReclassification(db,{rental_identification:rentalId,entity_identification:Number(updated.entity_identification),
+          contract_version:Number(updated.contract_version||1),by_month:preview.by_month,idempotency_key:idempotencyKey,reason});
+        updated=db.prepare('SELECT * FROM rentals WHERE identification=?').get(rentalId) as any;
+      }
+      const newJournalIds=decision==='approve'?(db.prepare("SELECT identification FROM journal_entries WHERE source_type='rental_assignment_reconciliation' AND source_identification=? AND idempotency_key LIKE ? ORDER BY identification").all(rentalId,`rental-assignment-reconciliation:${rentalId}:${idempotencyKey}:%`) as {identification:number}[]).map((row)=>Number(row.identification)):[];
+      db.prepare('INSERT INTO rental_authorization_audit(actor_name,actor_role,action,rental_identification,previous_payload,new_payload,reason) VALUES (?,?,?,?,?,?,?)')
+        .run(actorName,actorRole,decision==='approve'?'assignment_reconciliation_approved':'assignment_reconciliation_rejected',rentalId,JSON.stringify(rental),JSON.stringify({decision,proposed_assignments:preview.proposed_assignments,preview_hash:preview.preview_hash,updated_rental:decision==='approve'?updated:null}),reason);
+      if(decision==='approve') db.prepare("INSERT INTO source_record_audit(source_type,source_identification,action,previous_payload,new_payload,reason) VALUES ('rental',?,'updated',?,?,?)")
+        .run(rentalId,JSON.stringify(rental),JSON.stringify(updated),`Approved assignment reconciliation: ${reason}`);
+      const response={decision,rental:updated,preview,journal_entry_identifications:newJournalIds,replayed:false};
+      db.prepare(`INSERT INTO rental_assignment_reconciliation_actions(rental_identification,idempotency_key,request_hash,preview_hash,decision,reason,preview_payload,result_payload)
+        VALUES (?,?,?,?,?,?,?,?)`).run(rentalId,idempotencyKey,requestHash,previewHash,decision,reason,JSON.stringify(preview),JSON.stringify(response));
+      return response;
+    })();
+    return res.json(result);
+  } catch(error:any) { return res.status(Number(error?.statusCode)||400).json({error:error.message}); }
+});
 app.post('/api/rentals/:identification/payments', (req,res) => {
   const rentalId=Number(req.params.identification);
   const body={...req.body,rental_identification:rentalId};
@@ -811,7 +879,7 @@ app.put('/api/availability-blocks/:identification', (req,res) => {
     return res.json(saved);
   } catch(e:any) { return res.status(400).json({error:e.message}); }
 });
-const backupTables=['accounting_entities','accounts','financial_accounts','cars','fleet_availability_blocks','valuations','rentals','expenses',...insuranceBackupTables,'rental_contract_terms','contract_adjustments','monthly_contract_terms','rental_billing_schedule','rental_mileage_ledger','rental_adjustments','rental_payments','rental_installments','rental_installment_adjustments','rental_payment_allocations','rental_insurance_charges','rental_contract_events','rental_authorization_audit','expense_payments','journal_entries','journal_lines','accounting_review_flags','source_record_audit'];
+const backupTables=['accounting_entities','accounts','financial_accounts','cars','fleet_availability_blocks','valuations','rentals','rental_assignment_reconciliation_actions','expenses',...insuranceBackupTables,'rental_contract_terms','contract_adjustments','monthly_contract_terms','rental_billing_schedule','rental_mileage_ledger','rental_adjustments','rental_payments','rental_installments','rental_installment_adjustments','rental_payment_allocations','rental_insurance_charges','rental_contract_events','rental_authorization_audit','expense_payments','journal_entries','journal_lines','accounting_review_flags','source_record_audit'];
 app.get('/api/backup', (_req,res) => {
   const out:any={exportedAt:new Date().toISOString(),version:2,tables:{}};
   for(const table of backupTables) out.tables[table]=db.prepare(`SELECT * FROM ${table}`).all();
@@ -1051,11 +1119,14 @@ app.post('/api/restore', (req,res) => {
   if(!receiptValidation.valid) return res.status(400).json({error:receiptValidation.error});
   const hasAccounting=Number((db.prepare(`SELECT
     (SELECT COUNT(*) FROM journal_entries)+(SELECT COUNT(*) FROM rental_payments)+(SELECT COUNT(*) FROM expense_payments)+
-    (SELECT COUNT(*) FROM contract_adjustments)+(SELECT COUNT(*) FROM rental_contract_terms)+(SELECT COUNT(*) FROM source_record_audit) AS count`).get() as any).count)>0;
+    (SELECT COUNT(*) FROM contract_adjustments)+(SELECT COUNT(*) FROM rental_contract_terms)+(SELECT COUNT(*) FROM source_record_audit)+
+    (SELECT COUNT(*) FROM rental_assignment_reconciliation_actions) AS count`).get() as any).count)>0;
   const hasAvailabilityBlocks=Number((db.prepare('SELECT COUNT(*) AS count FROM fleet_availability_blocks').get() as any).count)>0;
   if(input.version!==2&&hasAccounting) return res.status(409).json({error:'This legacy backup does not contain accounting journals or payment history. Export a version 2 backup before restoring.'});
   if(hasAvailabilityBlocks&&(input.version!==2||!Array.isArray(inputTables.fleet_availability_blocks))) return res.status(409).json({error:'This backup does not contain restorable fleet availability blocks. Export a current version 2 backup before restoring.'});
-  const optionalBackupTables=['fleet_availability_blocks','insurance_records','insurance_record_audit','insurance_reimbursements','insurance_reimbursement_audit','vehicle_insurance_premiums','rental_insurance_charges','monthly_contract_terms','rental_billing_schedule','rental_mileage_ledger','rental_adjustments','rental_installments','rental_installment_adjustments','rental_payment_allocations','rental_contract_events','rental_authorization_audit'];
+  const hasReconciliationActions=Number((db.prepare('SELECT COUNT(*) AS count FROM rental_assignment_reconciliation_actions').get() as any).count)>0;
+  if(input.version===2&&hasReconciliationActions&&!Array.isArray(inputTables.rental_assignment_reconciliation_actions)) return res.status(409).json({error:'This version 2 backup predates rental assignment reconciliation history. Export a current backup before restoring.'});
+  const optionalBackupTables=['fleet_availability_blocks','rental_assignment_reconciliation_actions','insurance_records','insurance_record_audit','insurance_reimbursements','insurance_reimbursement_audit','vehicle_insurance_premiums','rental_insurance_charges','monthly_contract_terms','rental_billing_schedule','rental_mileage_ledger','rental_adjustments','rental_installments','rental_installment_adjustments','rental_payment_allocations','rental_contract_events','rental_authorization_audit'];
   if(input.version===2&&backupTables.some((table)=>!Array.isArray(inputTables[table])&&!optionalBackupTables.includes(table))) return res.status(400).json({error:'Accounting backup is incomplete'});
   const backupDir=path.join(dataDir,'backups'); fs.mkdirSync(backupDir,{recursive:true});
   const before:any={exportedAt:new Date().toISOString(),version:2,tables:{}};
@@ -1082,11 +1153,11 @@ app.post('/api/restore', (req,res) => {
       }
     }
     const restore=db.transaction(()=>{
-    const tablesToClear=['journal_lines','journal_entries','rental_insurance_charges','rental_payment_allocations','rental_installment_adjustments','rental_installments','rental_contract_events','rental_authorization_audit','rental_payments','expense_payments','rental_adjustments','rental_mileage_ledger','rental_billing_schedule','monthly_contract_terms','insurance_reimbursement_audit','insurance_reimbursements','contract_adjustments','rental_contract_terms','insurance_record_audit','insurance_records','vehicle_insurance_premiums','fleet_availability_blocks','source_record_audit','accounting_review_flags','financial_accounts','expenses','rentals','valuations','cars'];
+    const tablesToClear=['rental_assignment_reconciliation_actions','journal_lines','journal_entries','rental_insurance_charges','rental_payment_allocations','rental_installment_adjustments','rental_installments','rental_contract_events','rental_authorization_audit','rental_payments','expense_payments','rental_adjustments','rental_mileage_ledger','rental_billing_schedule','monthly_contract_terms','insurance_reimbursement_audit','insurance_reimbursements','contract_adjustments','rental_contract_terms','insurance_record_audit','insurance_records','vehicle_insurance_premiums','fleet_availability_blocks','source_record_audit','accounting_review_flags','financial_accounts','expenses','rentals','valuations','cars'];
       if(input.version===2) tablesToClear.push('accounts','accounting_entities');
       for(const table of tablesToClear) db.prepare(`DELETE FROM ${table}`).run();
       if(input.version===2) {
-        for(const table of ['accounting_entities','accounts','financial_accounts','cars','fleet_availability_blocks','valuations','rentals','expenses','insurance_records','insurance_record_audit','insurance_reimbursements','insurance_reimbursement_audit','vehicle_insurance_premiums','rental_contract_terms','contract_adjustments','monthly_contract_terms','rental_billing_schedule','rental_mileage_ledger','rental_adjustments','rental_payments','rental_installments','rental_installment_adjustments','rental_payment_allocations','rental_insurance_charges','rental_contract_events','rental_authorization_audit','expense_payments','journal_entries','journal_lines','accounting_review_flags','source_record_audit']) {
+        for(const table of ['accounting_entities','accounts','financial_accounts','cars','fleet_availability_blocks','valuations','rentals','rental_assignment_reconciliation_actions','expenses','insurance_records','insurance_record_audit','insurance_reimbursements','insurance_reimbursement_audit','vehicle_insurance_premiums','rental_contract_terms','contract_adjustments','monthly_contract_terms','rental_billing_schedule','rental_mileage_ledger','rental_adjustments','rental_payments','rental_installments','rental_installment_adjustments','rental_payment_allocations','rental_insurance_charges','rental_contract_events','rental_authorization_audit','expense_payments','journal_entries','journal_lines','accounting_review_flags','source_record_audit']) {
           const rows=(inputTables[table]||[]) as Record<string,unknown>[];
           for(const row of rows) {
             if(table==='expenses') { insertExpenseBackupRow(db,row); continue; }

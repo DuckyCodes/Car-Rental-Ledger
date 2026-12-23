@@ -29,8 +29,9 @@ import {
   monthKey,
   API,
 } from "./model";
-import type { Car, Rental, Expense, Valuation, PublicMarketEstimate, AccountingEntity, Tab } from "./model";
+import type { Car, Rental, Expense, Valuation, PublicMarketEstimate, AccountingEntity, FleetAvailabilityBlock, Tab } from "./model";
 import { useLedgerCalculations } from "./hooks/useLedgerCalculations";
+import { ExpensePaymentSelector } from "./components/pages/ExpensePaymentSelector";
 import { download } from "./utils/download";
 import { api } from "./api";
 import { OverviewPage } from "./components/pages/OverviewPage";
@@ -62,6 +63,7 @@ function App() {
   const [insuranceCashPayments, setInsuranceCashPayments] = useState<any[]>([]);
   const [dashboardCashData, setDashboardCashData] = useState<{ transactions: any[]; cancelledRentalIds: number[]; recognizedRentalRevenue: any[]; otherCashFlows: any[] }>({ transactions: [], cancelledRentalIds: [], recognizedRentalRevenue: [], otherCashFlows: [] });
   const [valuations, setValuations] = useState<Valuation[]>([]);
+  const [availabilityBlocks, setAvailabilityBlocks] = useState<FleetAvailabilityBlock[]>([]);
   const [entities, setEntities] = useState<AccountingEntity[]>([]);
   const [publicEstimates, setPublicEstimates] = useState<Record<number, PublicMarketEstimate | null>>({});
   const [loading, setLoading] = useState(true);
@@ -71,6 +73,7 @@ function App() {
   const [editing, setEditing] = useState<any>(null);
   const [newRentalDraft, setNewRentalDraft] = useState<any>(null);
   const [paymentRentalId, setPaymentRentalId] = useState<number | null>(null);
+  const [paymentTarget, setPaymentTarget] = useState<"rental" | "expense">("rental");
   const [search, setSearch] = useState("");
   const [month, setMonth] = useState(today().slice(0, 7));
   const [allTimeBasis, setAllTimeBasis] = useState<"full-month" | "through-today">("full-month");
@@ -187,7 +190,7 @@ function App() {
   const refresh = async () => {
     setLoading(true);
     try {
-      const [c, r, e, v, entityRows, insuranceRows, insuranceReimbursements, insurancePayments, dashboardTransactions] = await Promise.all([
+      const [c, r, e, v, entityRows, insuranceRows, insuranceReimbursements, insurancePayments, dashboardTransactions, availabilityRows] = await Promise.all([
         api<Car[]>("/cars"),
         api<Rental[]>("/rentals"),
         api<Expense[]>("/expenses"),
@@ -197,6 +200,7 @@ function App() {
         api<any[]>("/insurance-reimbursement-transactions"),
         api<any[]>("/insurance-cash-payments"),
         api<{ transactions: any[]; cancelledRentalIds: number[]; recognizedRentalRevenue: any[]; otherCashFlows: any[] }>("/dashboard/cash-transactions"),
+        api<FleetAvailabilityBlock[]>("/availability-blocks"),
       ]);
       setCars(c);
       setRentals(r);
@@ -207,6 +211,7 @@ function App() {
       setInsuranceReimbursementTransactions(insuranceReimbursements);
       setInsuranceCashPayments(insurancePayments);
       setDashboardCashData(dashboardTransactions);
+      setAvailabilityBlocks(Array.isArray(availabilityRows) ? availabilityRows : []);
       const estimates = await Promise.all(
         c.map(async (car) => {
           try {
@@ -356,6 +361,7 @@ function App() {
     insuranceReimbursementTransactions,
     insuranceCashPayments,
     dashboardCashData,
+    availabilityBlocks,
     valuations,
     entities,
     publicEstimates,
@@ -495,7 +501,7 @@ function App() {
               <button className="primary" aria-haspopup="menu" aria-expanded={addMenuOpen} onClick={() => setAddMenuOpen((open) => !open)}><Plus size={17} /> Add</button>
               {addMenuOpen && <div className="add-menu" role="menu" aria-label="Add or record">
                 {[{ label: "Add vehicle", modal: "car" }, { label: "Add booking", modal: "rental" }, { label: "Add expense", modal: "expense" }, { label: "Add valuation", modal: "valuation" }].map((action) => <button key={action.modal} role="menuitem" onClick={() => { setAddMenuOpen(false); openNew(action.modal); }}>{action.label}</button>)}
-                <button role="menuitem" onClick={() => { setAddMenuOpen(false); setPaymentRentalId(null); setModal("payment"); }}>Record payment</button>
+                <button role="menuitem" onClick={() => { setAddMenuOpen(false); setPaymentRentalId(null); setPaymentTarget("rental"); setModal("payment"); }}>Record payment</button>
               </div>}
             </div>
           </div>
@@ -552,13 +558,14 @@ function App() {
                     ? editing
                       ? "Edit valuation"
                       : "Add market valuation"
-                    : modal === "payment" ? "Record rental payment" : "Data & backups"
+                    : modal === "payment" ? "Record payment" : "Data & backups"
           }
           onClose={() => {
             setModal("");
             setEditing(null);
             setNewRentalDraft(null);
             setPaymentRentalId(null);
+            setPaymentTarget("rental");
           }}
         >
           {modal === "car" ? (
@@ -627,15 +634,21 @@ function App() {
             />
           ) : modal === "payment" ? (
             <div className="form-stack">
-              <label className="field" htmlFor="payment-rental-selection"><span>Booking</span>
-                <select id="payment-rental-selection" value={paymentRentalId ?? ""} onChange={(event) => setPaymentRentalId(event.target.value ? Number(event.target.value) : null)}>
-                  <option value="">Choose a booking</option>
-                  {rentals.map((rental) => <option key={rental.identification} value={rental.identification}>#{rental.identification} · {rental.renter} · {carName(rental.vehicle_identification)} · {rental.start_date} – {rental.end_date}</option>)}
-                </select>
-              </label>
-              {paymentRentalId === null
-                ? <p className="cell-sub">{rentals.length ? "Choose the booking to view its payment ledger." : "Add a booking before recording a payment."}</p>
-                : <RentalPaymentPanel key={paymentRentalId} rentalId={paymentRentalId} entities={entities} onChanged={refresh} />}
+              <div className="toolbar" role="group" aria-label="Payment record type">
+                <button type="button" className={paymentTarget === "rental" ? "primary" : "secondary"} aria-pressed={paymentTarget === "rental"} onClick={() => setPaymentTarget("rental")}>Booking payment</button>
+                <button type="button" className={paymentTarget === "expense" ? "primary" : "secondary"} aria-pressed={paymentTarget === "expense"} onClick={() => setPaymentTarget("expense")}>Expense payment</button>
+              </div>
+              {paymentTarget === "rental" ? <>
+                <label className="field" htmlFor="payment-rental-selection"><span>Booking</span>
+                  <select id="payment-rental-selection" value={paymentRentalId ?? ""} onChange={(event) => setPaymentRentalId(event.target.value ? Number(event.target.value) : null)}>
+                    <option value="">Choose a booking</option>
+                    {rentals.map((rental) => <option key={rental.identification} value={rental.identification}>#{rental.identification} · {rental.renter} · {carName(rental.vehicle_identification)} · {rental.start_date} – {rental.end_date}</option>)}
+                  </select>
+                </label>
+                {paymentRentalId === null
+                  ? <p className="cell-sub">{rentals.length ? "Choose the booking to view its payment ledger." : "Add a booking before recording a payment."}</p>
+                  : <RentalPaymentPanel key={paymentRentalId} rentalId={paymentRentalId} entities={entities} onChanged={refresh} />}
+              </> : <ExpensePaymentSelector expenses={expenses} entities={entities} onChanged={refresh} />}
             </div>
           ) : (
             <div className="form-stack">

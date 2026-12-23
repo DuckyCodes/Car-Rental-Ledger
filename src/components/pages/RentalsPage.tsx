@@ -35,6 +35,7 @@ import { api } from "../../api";
 import { InsuranceReimbursementPanel } from "./InsuranceReimbursementPanel";
 import { VehicleInsurancePremiumPanel } from "./VehicleInsurancePremiumPanel";
 import { createRentalDuplicateDraft } from "../../rentalDuplicate";
+import { AssignmentReconciliationPanel } from "./AssignmentReconciliationPanel";
 
 type PageContext = {
   cars: Car[];
@@ -57,6 +58,7 @@ export function RentalsPage({ context }: { context: PageContext }) {
   const [rentalToFilter,setRentalToFilter]=useState("");
   const [monthlyDashboardOpen,setMonthlyDashboardOpen]=useState(false);
   const [monthlyContracts,setMonthlyContracts]=useState<any[]>([]);
+  const [reconcileRental, setReconcileRental] = useState<Rental | null>(null);
   useEffect(()=>{api<any[]>("/monthly-contracts").then(setMonthlyContracts).catch(()=>setMonthlyContracts([]));},[context.rentals]);
   const monthlyContract=(id:number)=>monthlyContracts.find(row=>Number(row.identification)===id);
   const [paymentRentalId, setPaymentRentalId] = useState<number | null>(null);
@@ -241,6 +243,7 @@ export function RentalsPage({ context }: { context: PageContext }) {
                         >
                           <Settings2 size={16} />
                         </button>
+                        <button type="button" className="secondary compact-button" onClick={() => setReconcileRental(r)} title="Preview a correction to vehicle assignments and posted revenue">Correct vehicle revenue</button>
                         <button
                           className="icon-button"
                           title="Duplicate booking"
@@ -294,6 +297,7 @@ export function RentalsPage({ context }: { context: PageContext }) {
       {paymentRentalId !== null && <Modal title={`${rentals.find(r=>r.identification===paymentRentalId)?.rental_type==="monthly"?"Monthly contract management":"Customer payments"} · Rental #${paymentRentalId}`} onClose={() => setPaymentRentalId(null)}>
         <RentalPaymentPanel rentalId={paymentRentalId} entities={entities as AccountingEntity[]} onChanged={refresh} />
       </Modal>}
+      {reconcileRental && <AssignmentReconciliationPanel rental={reconcileRental} cars={cars} onClose={() => setReconcileRental(null)} onChanged={refresh} />}
       {reimbursementRecord&&<Modal title={`Insurance reimbursements · #${reimbursementRecord.identification}`} onClose={()=>setReimbursementRecord(null)}><InsuranceReimbursementPanel record={reimbursementRecord} onChanged={async()=>{await refresh();}}/></Modal>}
     </>
   );

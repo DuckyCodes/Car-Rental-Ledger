@@ -78,3 +78,95 @@ export function calculateBreakEven(input: BreakEvenInputs): BreakEvenResults {
     projectedMonthlyCashFlowCents: projectedCash,
   };
 }
+
+export type AcquisitionScenarioInputs = {
+  purchasePriceCents: number;
+  downPaymentCents: number;
+  annualInterestRatePercent: number;
+  loanTermMonths: number;
+  monthsHeld: number;
+  expectedSalePriceCents: number;
+};
+export type AcquisitionScenarioResults = {
+  financedPrincipalCents: number;
+  scheduledMonthlyPaymentCents: number;
+  paymentsMadeCents: number;
+  interestPaidCents: number;
+  loanBalanceAtSaleCents: number;
+  saleEquityCents: number;
+  cashPurchaseNetAtSaleCents: number;
+  financedNetAtSaleCents: number;
+};
+
+/** Estimate acquisition and sale cash before operating costs. Money is integer cents. */
+export function calculateAcquisitionScenario(input: AcquisitionScenarioInputs): AcquisitionScenarioResults {
+  const purchasePrice = Math.max(0, Math.round(Number.isFinite(input.purchasePriceCents) ? input.purchasePriceCents : 0));
+  const downPayment = Math.min(purchasePrice, Math.max(0, Math.round(Number.isFinite(input.downPaymentCents) ? input.downPaymentCents : 0)));
+  const principal = purchasePrice - downPayment;
+  const term = Math.min(600, Math.max(1, Math.floor(Number.isFinite(input.loanTermMonths) ? input.loanTermMonths : 1)));
+  const monthsHeld = Math.min(term, Math.max(0, Math.floor(Number.isFinite(input.monthsHeld) ? input.monthsHeld : 0)));
+  const annualRate = Math.min(100, Math.max(0, Number.isFinite(input.annualInterestRatePercent) ? input.annualInterestRatePercent : 0));
+  const monthlyRate = annualRate / 1200;
+  const scheduledPayment = principal === 0 ? 0 : monthlyRate === 0
+    ? Math.round(principal / term)
+    : Math.round(principal * monthlyRate / (1 - Math.pow(1 + monthlyRate, -term)));
+  let balance = principal;
+  let paymentsMade = 0;
+  let interestPaid = 0;
+  for (let month = 1; month <= monthsHeld && balance > 0; month += 1) {
+    const interest = Math.round(balance * monthlyRate);
+    const principalPaid = month === term ? balance : Math.min(balance, Math.max(0, scheduledPayment - interest));
+    const payment = principalPaid + interest;
+    paymentsMade += payment;
+    interestPaid += interest;
+    balance -= principalPaid;
+  }
+  const salePrice = Math.max(0, Math.round(Number.isFinite(input.expectedSalePriceCents) ? input.expectedSalePriceCents : 0));
+  const saleEquity = salePrice - balance;
+  return {
+    financedPrincipalCents: principal,
+    scheduledMonthlyPaymentCents: scheduledPayment,
+    paymentsMadeCents: paymentsMade,
+    interestPaidCents: interestPaid,
+    loanBalanceAtSaleCents: balance,
+    saleEquityCents: saleEquity,
+    cashPurchaseNetAtSaleCents: salePrice - purchasePrice,
+    financedNetAtSaleCents: salePrice - downPayment - paymentsMade - balance,
+  };
+}
+
+export type ChannelRevenueInputs = {
+  dailyRateCents: number;
+  projectedRentalDays: number;
+  platformFeePercent: number;
+  platformBookingSharePercent: number;
+};
+export type ChannelRevenueResults = {
+  grossRevenueCents: number;
+  allDirectNetRevenueCents: number;
+  allPlatformNetRevenueCents: number;
+  platformRevenueCents: number;
+  platformFeesCents: number;
+  blendedNetRevenueCents: number;
+  effectiveDeductionPercent: number;
+};
+
+/** Compare direct and platform booking revenue using explicit channel assumptions. */
+export function calculateChannelRevenue(input: ChannelRevenueInputs): ChannelRevenueResults {
+  const dailyRate = Math.max(0, Math.round(Number.isFinite(input.dailyRateCents) ? input.dailyRateCents : 0));
+  const days = Math.max(0, Number.isFinite(input.projectedRentalDays) ? input.projectedRentalDays : 0);
+  const fee = Math.min(100, Math.max(0, Number.isFinite(input.platformFeePercent) ? input.platformFeePercent : 0));
+  const share = Math.min(100, Math.max(0, Number.isFinite(input.platformBookingSharePercent) ? input.platformBookingSharePercent : 0));
+  const gross = Math.round(dailyRate * days);
+  const platformRevenue = Math.round(gross * share / 100);
+  const fees = Math.round(platformRevenue * fee / 100);
+  return {
+    grossRevenueCents: gross,
+    allDirectNetRevenueCents: gross,
+    allPlatformNetRevenueCents: gross - Math.round(gross * fee / 100),
+    platformRevenueCents: platformRevenue,
+    platformFeesCents: fees,
+    blendedNetRevenueCents: gross - fees,
+    effectiveDeductionPercent: gross ? fees / gross * 100 : 0,
+  };
+}

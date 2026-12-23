@@ -1,5 +1,6 @@
-import type { Car, Expense, Rental } from "./model";
+import type { Car, Expense, FleetAvailabilityBlock, Rental } from "./model";
 import { rentalAssignmentSegments } from "./financialCalculations";
+import { unavailableVehicleDays } from "./availabilityAccounting";
 
 export type DashboardTransaction = {
   transaction_date: string;
@@ -67,6 +68,7 @@ export function calculateDashboardFinancials(input: {
   transactions: DashboardTransaction[];
   recognizedRentalRevenue?: RecognizedRentalRevenue[];
   otherCashFlows?: { transaction_date: string; vehicle_identification: number | null; amount_cents: number }[];
+  availabilityBlocks?: FleetAvailabilityBlock[];
   cancelledRentalIds?: number[];
   period: string;
   today: string;
@@ -213,7 +215,11 @@ export function calculateDashboardFinancials(input: {
     const start = car.purchase_date && car.purchase_date > bounds.start ? car.purchase_date : bounds.start;
     return sum + dayCount(start, bounds.dayLimit);
   }, 0);
-  const utilization = vehicleDays ? Math.min(1, occupiedRentalDays / vehicleDays) : 0;
+  const vehicleAvailableFrom = new Map(selectedCars.filter((car) => Boolean(car.purchase_date)).map((car) => [car.identification, car.purchase_date!]));
+  const blockedVehicleDays = unavailableVehicleDays({ vehicleIds: carIds, start: bounds.start, end: bounds.dayLimit,
+    blocks: input.availabilityBlocks || [], rentals, vehicleAvailableFrom });
+  const availableVehicleDays = Math.max(0, vehicleDays - blockedVehicleDays);
+  const utilization = availableVehicleDays ? Math.min(1, occupiedRentalDays / availableVehicleDays) : 0;
 
   const depreciationForCar = (car: Car) => {
     const carStart = car.purchase_date && car.purchase_date > bounds.start ? car.purchase_date : bounds.start;
@@ -254,7 +260,7 @@ export function calculateDashboardFinancials(input: {
     bookedCents, earnedCents, rentalCollectedCents: rentalCollected,
     outstandingCents, earnedUnpaidCents, futureCents,
     activeRevenueEarnedCents, activeRemainingCents: activeRows.reduce((s, r) => s + r.remainingCents, 0),
-    activeRentalDays, occupiedRentalDays, bookedRentalDays, completedRentalDays, periodDays, vehicleDays, utilization,
+    activeRentalDays, occupiedRentalDays, bookedRentalDays, completedRentalDays, periodDays, vehicleDays, blockedVehicleDays, availableVehicleDays, utilization,
     rentalKm, estimatedRentalKm, rentalCount: relevantBookingCount,
     averageRevenuePerBookingCents: relevantBookingCount ? Math.round(bookedCents / relevantBookingCount) : 0,
     averageKmPerBooking: relevantBookingCount ? rentalKm / relevantBookingCount : 0,

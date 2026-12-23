@@ -5,7 +5,7 @@ import { Calculator } from "lucide-react";
 import { money, num } from "../../../model";
 import type { Car, Rental } from "../../../model";
 import { DailyRateTester } from "../../reports/DailyRateTester";
-import { calculateBreakEven } from "../../../scenarioPlanning";
+import { calculateAcquisitionScenario, calculateBreakEven, calculateChannelRevenue } from "../../../scenarioPlanning";
 
 type Context = {
   cars: Car[]; rentals: Rental[]; expenses: any[];
@@ -21,6 +21,17 @@ type Context = {
 };
 
 type Scenario = { label: string; days: number };
+type AcquisitionDraft = { purchasePrice: string; downPayment: string; apr: string; termMonths: string; monthsHeld: string; salePrice: string; platformShare: string; platformFee: string };
+
+const acquisitionDefaults = (car?: Car): AcquisitionDraft => {
+  const purchasePrice = Math.max(0, num(car?.purchase_price));
+  const currentValue = Math.max(0, num(car?.current_value));
+  const loanPrincipal = Math.max(0, num(car?.loan_original_amount));
+  const termMonths = Math.max(1, Math.round(num(car?.loan_term_months) || 60));
+  return { purchasePrice: purchasePrice.toFixed(2), downPayment: Math.max(0, purchasePrice - loanPrincipal).toFixed(2),
+    apr: String(num(car?.loan_annual_interest_rate)), termMonths: String(termMonths), monthsHeld: String(Math.min(termMonths, 36)),
+    salePrice: (currentValue || purchasePrice * 0.65).toFixed(2), platformShare: "50", platformFee: "25" };
+};
 
 const selectOnFocus = (event: FocusEvent<HTMLInputElement>) => event.currentTarget.select();
 
@@ -38,7 +49,7 @@ function Inputs({ values, update, historicalDeduction }: { values: Record<string
   return <div className="form-grid">{fields.map(([key, label]) => (
     <label className="field" key={key}>
       <span>{label}</span>
-      <NumericInput onFocus={selectOnFocus} step={key === "depreciation" || key === "deductions" || key.startsWith("variable") || key === "targetProfit" ? "0.01" : undefined} min={0} value={values[key]} placeholder={key === "deductions" ? historicalDeduction.toFixed(1) : undefined} onChange={(event) => update(key, event.target.value)} />
+      <NumericInput onFocus={selectOnFocus} step={key === "depreciation" || key === "deductions" || key.startsWith("variable") || key === "targetProfit" ? "0.01" : undefined} min={0} max={key === "usage" ? 100 : undefined} value={values[key]} placeholder={key === "deductions" ? historicalDeduction.toFixed(1) : undefined} onChange={(event) => update(key, event.target.value)} />
     </label>
   ))}</div>;
 }
@@ -68,6 +79,7 @@ export function HypotheticalsPage({ context }: { context: Context }) {
   const { cars, rentals, expenses, carExpenses, insuranceCostForMonth, automaticLoanBreakdownForMonth, rentalGrossRevenue, rentalRevenue, rentalDistance, insuranceConfigured, isManualFinanceEntry, isManualInterestEntry } = context;
   const [carId, setCarId] = useState(cars[0]?.identification ?? 0);
   const [values, setValues] = useState({ dailyRate: "125", kmPerDay: "100", depreciation: "0.15", deductions: "", usage: "50", variablePerDay: "0", variablePerKm: "0", targetProfit: "1000" });
+  const [acquisition, setAcquisition] = useState<AcquisitionDraft>(() => acquisitionDefaults(cars[0]));
   const month = new Date().toISOString().slice(0, 7);
   const car = cars.find((candidate) => candidate.identification === carId) ?? cars[0];
   const update = (key: string, value: string) => setValues((current) => ({ ...current, [key]: value }));
@@ -93,6 +105,11 @@ export function HypotheticalsPage({ context }: { context: Context }) {
   const deductionRate = values.deductions === "" ? historicalDeduction : num(values.deductions);
   const scenarios = [{ label: "3 days", days: 3 }, { label: "1 week", days: 7 }, { label: `1 month · ${((30 * usage) / 100).toFixed(1)} rental days`, days: (30 * usage) / 100 }];
   const results = scenarios.map((scenario) => calculateScenario(scenario, num(values.dailyRate), num(values.kmPerDay), num(values.depreciation), deductionRate, costs));
+  const acquisitionResult = calculateAcquisitionScenario({ purchasePriceCents: Math.round(num(acquisition.purchasePrice) * 100),
+    downPaymentCents: Math.round(num(acquisition.downPayment) * 100), annualInterestRatePercent: num(acquisition.apr),
+    loanTermMonths: num(acquisition.termMonths), monthsHeld: num(acquisition.monthsHeld), expectedSalePriceCents: Math.round(num(acquisition.salePrice) * 100) });
+  const channelResult = calculateChannelRevenue({ dailyRateCents: Math.round(num(values.dailyRate) * 100), projectedRentalDays: (30 * usage) / 100,
+    platformFeePercent: num(acquisition.platformFee), platformBookingSharePercent: num(acquisition.platformShare) });
   const breakEven = calculateBreakEven({ dailyRateCents: Math.round(num(values.dailyRate) * 100), deductionRatePercent: deductionRate,
     expectedKmPerDay: num(values.kmPerDay), variableCashCostPerDayCents: Math.round(num(values.variablePerDay) * 100),
     variableCashCostPerKmCents: Math.round(num(values.variablePerKm) * 100), depreciationPerKmCents: Math.round(num(values.depreciation) * 100),
@@ -100,8 +117,10 @@ export function HypotheticalsPage({ context }: { context: Context }) {
     monthlyFinanceInterestCents: Math.round(costs.financeInterest * 100),
     targetMonthlyEconomicProfitCents: Math.round(num(values.targetProfit) * 100), availableVehicleDays: 30, projectedRentalDays: (30 * usage) / 100 });
 
+  if (!car) return <section className="panel"><h2>Profitability hypotheticals</h2><p>Add a vehicle before running rental, financing, or sale scenarios.</p></section>;
+
   return <>
-    <div className="toolbar"><div><h2>Profitability hypotheticals</h2><p>Test 3-day, weekly, and monthly rental scenarios.</p></div><select value={car.identification} onChange={(event) => setCarId(Number(event.target.value))}>{cars.map((candidate) => <option key={candidate.identification} value={candidate.identification}>{candidate.name}</option>)}</select></div>
+    <div className="toolbar"><div><h2>Profitability hypotheticals</h2><p>Test rental pricing, utilization, vehicle acquisition, and sale assumptions.</p></div><select aria-label="Scenario vehicle" value={car.identification} onChange={(event) => { const next = cars.find((candidate) => candidate.identification === Number(event.target.value)); setCarId(Number(event.target.value)); setAcquisition(acquisitionDefaults(next)); }}>{cars.map((candidate) => <option key={candidate.identification} value={candidate.identification}>{candidate.name}</option>)}</select></div>
     <div className="panel hypothetical-controls"><Inputs values={values} update={update} historicalDeduction={historicalDeduction} /><div className="note-box"><Calculator size={16} /><span>{usage}% utilization equals about {((30 * usage) / 100).toFixed(1)} rental days per month. Monthly operating costs {money(costs.operating)} · Finance cash payment {money(costs.finance)} · Estimated finance interest {money(costs.financeInterest)} · Historical deduction default {historicalDeduction.toFixed(1)}%</span></div></div>
     <section className="panel" aria-labelledby="break-even-heading"><h3 id="break-even-heading">Monthly break-even · hypothetical only</h3><p>Assumptions: 30 available vehicle days, entered rate/utilization, current monthly recurring operating costs, configured monthly finance payment and interest, and entered per-day/per-km costs. Platform deductions reduce rental revenue; depreciation and finance interest are economic costs, while the full finance payment is a cash cost. Rental days are shown to two decimal places and rates to the nearest cent.</p><div className="metrics">
       <div className="metric-card"><span className="metric-top">Cash-flow break-even</span><strong className="metric-value">{breakEven.cashBreakEvenDays == null ? "Not reachable" : `${breakEven.cashBreakEvenDays} rental days`}</strong><small>Required at the entered rate</small></div>
@@ -114,6 +133,9 @@ export function HypotheticalsPage({ context }: { context: Context }) {
       <div className="metric-card"><span className="metric-top">Cash flow at entered utilization</span><strong className={`metric-value ${breakEven.projectedMonthlyCashFlowCents >= 0 ? "positive" : "negative"}`}>{money(breakEven.projectedMonthlyCashFlowCents / 100)}</strong><small>After configured finance payments</small></div>
     </div></section>
     <div className="hypothetical-grid">{results.map((scenario) => <ScenarioCard key={scenario.label} scenario={scenario} />)}</div>
+    <details className="panel hypothetical-controls"><summary>Purchase, sale, and booking-channel scenarios</summary><p className="cell-sub">All results are hypothetical. Acquisition and sale cash figures exclude operating costs, taxes, and transaction fees.</p><div className="form-grid">
+      {([["purchasePrice", "Purchase price (CAD)"], ["downPayment", "Down payment (CAD)"], ["apr", "Annual loan rate (%)"], ["termMonths", "Loan term (months)"], ["monthsHeld", "Months until sale"], ["salePrice", "Expected sale price (CAD)"], ["platformShare", "Bookings through platform (%)"], ["platformFee", "Platform fee (%)"]] as const).map(([key, label]) => <label className="field" key={key}><span>{label}</span><NumericInput min={key === "termMonths" ? "1" : "0"} max={key === "apr" || key === "platformShare" || key === "platformFee" ? "100" : key === "termMonths" || key === "monthsHeld" ? "600" : undefined} step={key === "apr" || key === "platformShare" || key === "platformFee" ? "0.1" : "1"} value={acquisition[key]} onChange={(event) => setAcquisition((current) => ({ ...current, [key]: event.target.value }))} /></label>)}
+    </div><section className="financial-lines"><div><strong>Acquisition and exit</strong><span>Financed principal</span><b>{money(acquisitionResult.financedPrincipalCents / 100)}</b><span>Scheduled monthly payment</span><b>{money(acquisitionResult.scheduledMonthlyPaymentCents / 100)}</b><span>Interest through sale</span><b>{money(acquisitionResult.interestPaidCents / 100)}</b><span>Loan balance at sale</span><b>{money(acquisitionResult.loanBalanceAtSaleCents / 100)}</b><span>Sale equity after loan payoff</span><b>{money(acquisitionResult.saleEquityCents / 100)}</b></div><div><strong>Cash invested through sale</strong><span>Cash purchase net at sale</span><b>{money(acquisitionResult.cashPurchaseNetAtSaleCents / 100)}</b><span>Financed net at sale</span><b>{money(acquisitionResult.financedNetAtSaleCents / 100)}</b><span>Difference from financing interest</span><b>{money((acquisitionResult.financedNetAtSaleCents - acquisitionResult.cashPurchaseNetAtSaleCents) / 100)}</b></div><div><strong>Booking channel mix · {((30 * usage) / 100).toFixed(1)} rental days</strong><span>All direct net</span><b>{money(channelResult.allDirectNetRevenueCents / 100)}</b><span>All platform net</span><b>{money(channelResult.allPlatformNetRevenueCents / 100)}</b><span>Blended platform fees</span><b>{money(channelResult.platformFeesCents / 100)}</b><span>Blended net revenue</span><b>{money(channelResult.blendedNetRevenueCents / 100)}</b><span>Effective deduction</span><b>{channelResult.effectiveDeductionPercent.toFixed(1)}%</b></div></section></details>
     <DailyRateTester cars={cars} rentals={rentals} expenses={expenses} rentalGrossRevenue={rentalGrossRevenue} rentalRevenue={rentalRevenue} rentalDistance={rentalDistance} insuranceCostForMonth={insuranceCostForMonth} insuranceConfigured={insuranceConfigured} isManualFinanceEntry={isManualFinanceEntry} automaticFinanceForMonth={automaticLoanBreakdownForMonth} />
   </>;
 }

@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { calculateDashboardFinancials, dashboardRentalValue, type DashboardTransaction } from "../src/dashboardFinancials";
 import { validateVehicleAssignments } from "../src/rentalAssignments";
-import type { Car, Expense, Rental } from "../src/model";
+import type { Car, Expense, FleetAvailabilityBlock, Rental } from "../src/model";
 
 const car = (identification = 1): Car => ({
   identification, name: `Car ${identification}`, make_model: "Test", trim: "", province: "", postal_code: "", year: 2024,
@@ -28,10 +28,11 @@ const expense = (overrides: Partial<Expense> = {}): Expense => ({
 const tx = (type: string, amount_cents: number, source_type: "rental" | "expense" | "insurance", source_id: number, extra: Partial<DashboardTransaction> = {}): DashboardTransaction => ({
   transaction_date: "2026-12-20", type, amount_cents, source_type, source_id, vehicle_identification: 1, status: "posted", ...extra,
 });
-const calc = (options: { rentals?: Rental[]; expenses?: Expense[]; transactions?: DashboardTransaction[]; recognized?: { rental_identification: number; vehicle_identification: number; month: string; revenue_cents: number }[]; otherCashFlows?: { transaction_date: string; vehicle_identification: number | null; amount_cents: number }[]; period?: string; today?: string; cancelled?: number[]; cars?: Car[]; rentalValue?: (r: Rental) => number } = {}) => calculateDashboardFinancials({
+const calc = (options: { rentals?: Rental[]; expenses?: Expense[]; transactions?: DashboardTransaction[]; recognized?: { rental_identification: number; vehicle_identification: number; month: string; revenue_cents: number }[]; otherCashFlows?: { transaction_date: string; vehicle_identification: number | null; amount_cents: number }[]; availabilityBlocks?: FleetAvailabilityBlock[]; period?: string; today?: string; cancelled?: number[]; cars?: Car[]; rentalValue?: (r: Rental) => number } = {}) => calculateDashboardFinancials({
   cars: options.cars || [car()], rentals: options.rentals || [rental()], expenses: options.expenses || [], transactions: options.transactions || [],
   recognizedRentalRevenue: options.recognized,
   otherCashFlows: options.otherCashFlows,
+  availabilityBlocks: options.availabilityBlocks,
   period: options.period || "2026-12", today: options.today || "2026-12-31", cancelledRentalIds: options.cancelled,
   rentalValue: options.rentalValue || ((r) => Number(r.direct_total_income || 0)),
 });
@@ -224,6 +225,20 @@ test("multiple vehicles calculate utilization over available fleet-days", () => 
   assert.equal(result.bookedRentalDays, 27);
   assert.equal(result.vehicleDays, 62);
   assert.equal(result.utilization, 27 / 62);
+});
+
+test("utilization excludes active availability-block days without double-counting booked dates", () => {
+  const block = (identification: number, start_date: string, end_date: string, status: "active" | "cancelled" = "active"): FleetAvailabilityBlock => ({
+    identification, vehicle_identification: 1, block_type: "maintenance", start_date, end_date, title: "Service", notes: "", status,
+  });
+  const result = calc({ period: "2026-12", today: "2026-12-31", rentals: [rental({ start_date: "2026-12-01", end_date: "2026-12-11" })], availabilityBlocks: [
+    block(1, "2026-12-05", "2026-12-08"), block(2, "2026-12-15", "2026-12-18"), block(3, "2026-12-20", "2026-12-25", "cancelled"),
+  ] });
+  assert.equal(result.vehicleDays, 31);
+  assert.equal(result.blockedVehicleDays, 3);
+  assert.equal(result.availableVehicleDays, 28);
+  assert.equal(result.occupiedRentalDays, 10);
+  assert.equal(result.utilization, 10 / 28);
 });
 
 test("principal reduces cash flow but not operating profit; incurred and payment dates differ", () => {

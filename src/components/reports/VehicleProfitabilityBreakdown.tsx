@@ -5,7 +5,18 @@ import type { Car, VehiclePerformance } from "../../model";
 type Props = {
   cars: Car[];
   vehiclePerformanceFor: (car: Car) => VehiclePerformance;
+  assignmentMileageReviewRows?: {
+    rental_identification: number;
+    vehicle_identification: number;
+    source_kilometres: number;
+    assigned_kilometres: number;
+    discrepancy_kilometres: number;
+    vehicle_segment_kilometres: number;
+    vehicle_segment_estimated: boolean;
+  }[];
 };
+
+const kilometres = (value: number) => Number(value).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
 function Detail({
   label,
@@ -30,6 +41,7 @@ function Detail({
 export function VehicleProfitabilityBreakdown({
   cars,
   vehiclePerformanceFor,
+  assignmentMileageReviewRows = [],
 }: Props) {
   if (cars.length === 0) {
     return <div className="empty-inline">Add a vehicle to view individual profitability.</div>;
@@ -45,6 +57,7 @@ export function VehicleProfitabilityBreakdown({
         const completedNetIncomeTone =
           performance.completedNetIncome >= 0 ? "positive" : "negative";
         const cashFlowTone = performance.cashFlow >= 0 ? "positive" : "negative";
+        const mileageReviews = assignmentMileageReviewRows.filter((row) => row.vehicle_identification === car.identification);
         return (
           <section className="vehicle-profitability-card" key={car.identification}>
             <div className="vehicle-profitability-heading">
@@ -65,6 +78,8 @@ export function VehicleProfitabilityBreakdown({
                 <small>{performance.operatingMargin.toFixed(1)}% booked operating margin</small>
               </div>
             </div>
+
+            {mileageReviews.length > 0 && <div className="hint-box accounting-warning" role="status"><strong>Rental mileage totals need review</strong><ul>{mileageReviews.map((row) => <li key={row.rental_identification}>Rental #{row.rental_identification}: this vehicle segment has {kilometres(row.vehicle_segment_kilometres)} km ({row.vehicle_segment_estimated ? "includes estimated kilometres" : "recorded kilometres"}); all assigned segments total {kilometres(row.assigned_kilometres)} km against the rental total of {kilometres(row.source_kilometres)} km ({row.discrepancy_kilometres > 0 ? "+" : ""}{kilometres(row.discrepancy_kilometres)} km).</li>)}</ul></div>}
 
             <div className="vehicle-detail-section">
               <div className="vehicle-detail-section-heading">

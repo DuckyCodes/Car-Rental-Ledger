@@ -17,6 +17,7 @@ export function OverviewMetrics({ context }: { context: PageContext }) {
     transactions: cashData.transactions, cancelledRentalIds: cashData.cancelledRentalIds,
     recognizedRentalRevenue: cashData.recognizedRentalRevenue,
     otherCashFlows: cashData.otherCashFlows,
+    availabilityBlocks: context.availabilityBlocks || [],
     period: context.month, today: context.today(), allThroughToday: context.allTimeBasis === "through-today",
     vehicleId: context.vehicleFilter, rentalValue: (r) => dashboardRentalValue(r, context.rentalRevenue),
   });
@@ -41,7 +42,7 @@ export function OverviewMetrics({ context }: { context: PageContext }) {
         <Metric label="Active rental revenue earned this period" amount={dollars(report.activeRevenueEarnedCents)} />
         <Metric label="Remaining contracted revenue" amount={dollars(report.activeRemainingCents)} />
         <Metric label="Active rental days this period" amount={value(report.activeRentalDays)} />
-        <Metric label="Current vehicle utilization" amount={`${(report.utilization * 100).toFixed(1)}%`} note="Occupied days through today ÷ available fleet days" />
+        <Metric label="Current vehicle utilization" amount={`${(report.utilization * 100).toFixed(1)}%`} note={`${value(report.occupiedRentalDays)} occupied days ÷ ${value(report.availableVehicleDays)} available fleet days${report.blockedVehicleDays ? ` · ${value(report.blockedVehicleDays)} unavailable days excluded` : ""}`} />
       </div>
       {report.activeRentalRows.length ? <div className="table-wrap"><table><thead><tr><th>Vehicle / renter</th><th>Rental dates</th><th>Contract</th><th>Earned to date</th><th>Remaining</th><th>Collected</th><th>Outstanding</th><th>Days elapsed / left</th></tr></thead><tbody>
         {report.activeRentalRows.map(({ rental, totalCents, earnedCents, remainingCents, collectedCents, outstandingCents, daysElapsed, daysRemaining }: any) => {

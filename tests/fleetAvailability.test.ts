@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { validateAvailabilityBlock, validateAvailabilityBlockConflicts, type AvailabilityBlockRow } from "../server/fleetAvailabilityValidation";
+import { validateAvailabilityBlock, validateAvailabilityBlockConflicts, validateRentalAssignmentsAgainstAvailabilityBlocks, type AvailabilityBlockRow } from "../server/fleetAvailabilityValidation";
 
 const draft = (overrides: Record<string, unknown> = {}) => ({ vehicle_identification: 2, block_type: "maintenance", start_date: "2027-01-05", end_date: "2027-01-08", title: "Shop visit", notes: "", ...overrides });
 const vehicles = new Set([1, 2, 3]);
@@ -49,4 +49,15 @@ test("active blocks conflict per vehicle, cancelled blocks do not, and updates e
   assert.equal(validateAvailabilityBlockConflicts(parsed.block, vehicles, [], [block], 21).valid, true);
   assert.equal(validateAvailabilityBlockConflicts(parsed.block, vehicles, [], [{ ...block, status: "cancelled" }]).valid, true);
   assert.equal(validateAvailabilityBlockConflicts({ ...parsed.block, vehicle_identification: 3 }, vehicles, [], [block]).valid, true);
+});
+
+test("rental assignments reject active block overlap while allowing adjacent and cancelled blocks", () => {
+  const block: AvailabilityBlockRow = { identification: 31, vehicle_identification: 2, block_type: "maintenance", start_date: "2027-01-05", end_date: "2027-01-08", title: "", notes: "", status: "active" };
+  const overlapsBlock = [{ vehicle_identification: 2, start_date: "2027-01-07", end_date: "2027-01-09" }] as any;
+  assert.equal(validateRentalAssignmentsAgainstAvailabilityBlocks(overlapsBlock, [block]).valid, false);
+  const adjacent = [{ vehicle_identification: 2, start_date: "2027-01-08", end_date: "2027-01-10" }] as any;
+  assert.equal(validateRentalAssignmentsAgainstAvailabilityBlocks(adjacent, [block]).valid, true);
+  const sameDay = [{ vehicle_identification: 2, start_date: "2027-01-05", end_date: "2027-01-05" }] as any;
+  assert.equal(validateRentalAssignmentsAgainstAvailabilityBlocks(sameDay, [{ ...block, start_date: "2027-01-05", end_date: "2027-01-05" }]).valid, false);
+  assert.equal(validateRentalAssignmentsAgainstAvailabilityBlocks(overlapsBlock, [{ ...block, status: "cancelled" }]).valid, true);
 });

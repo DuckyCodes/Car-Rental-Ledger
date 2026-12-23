@@ -118,6 +118,7 @@ export function ReportsPage({ context }: { context: PageContext }) {
     depreciationDescription,
     performanceCars,
     vehiclePerformanceFor,
+    assignmentMileageReviewRows,
   } = context;
   const showCalculation = (details: {
     title: string;
@@ -127,6 +128,8 @@ export function ReportsPage({ context }: { context: PageContext }) {
   }) => setCalculationDetails(details);
 
   const bookingCount = monthRentals.length;
+  const selectedRentalVehicleKeys = new Set(monthRentals.map((rental: Rental & { __base_rental?: Rental }) => `${rental.__base_rental?.identification ?? rental.identification}|${rental.vehicle_identification}`));
+  const selectedMileageReviewRows = (assignmentMileageReviewRows || []).filter((row: any) => selectedRentalVehicleKeys.has(`${row.rental_identification}|${row.vehicle_identification}`));
   const calculationPeriod =
     month === "all" && allTimeBasis === "through-today"
       ? "all-through-today"
@@ -638,6 +641,7 @@ export function ReportsPage({ context }: { context: PageContext }) {
         <VehicleProfitabilityBreakdown
           cars={performanceCars}
           vehiclePerformanceFor={vehiclePerformanceFor}
+          assignmentMileageReviewRows={selectedMileageReviewRows}
         />
       </div>
       <div className="panel report-panel">

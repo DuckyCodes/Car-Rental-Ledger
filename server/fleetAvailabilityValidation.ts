@@ -67,3 +67,17 @@ export function validateAvailabilityBlockConflicts(
   if (conflict) return { valid: false, error: `Vehicle #${block.vehicle_identification} already has an active ${conflict.block_type.replaceAll("_", " ")} block during ${conflict.start_date} to ${conflict.end_date}.` };
   return { valid: true };
 }
+
+/** A booking assignment may not use a vehicle during an active operational block. */
+export function validateRentalAssignmentsAgainstAvailabilityBlocks(
+  assignments: VehicleAssignment[],
+  blocks: AvailabilityBlockRow[],
+): { valid: true } | { valid: false; error: string } {
+  for (const assignment of assignments) {
+    const conflict = blocks.find((block) => block.status === "active" &&
+      block.vehicle_identification === assignment.vehicle_identification &&
+      overlaps(assignment.start_date, assignment.end_date, block.start_date, block.end_date));
+    if (conflict) return { valid: false, error: `Vehicle #${assignment.vehicle_identification} is unavailable due to ${conflict.block_type.replaceAll("_", " ")} block #${conflict.identification} during ${conflict.start_date} to ${conflict.end_date}.` };
+  }
+  return { valid: true };
+}
