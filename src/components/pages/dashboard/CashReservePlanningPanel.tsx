@@ -58,16 +58,16 @@ export function CashReservePlanningPanel({ money }: { money: (amount: number) =>
 
   return <section className="panel cash-reserve-planner" aria-labelledby="cash-reserve-heading">
     <h3 id="cash-reserve-heading">Cash reserve forecast</h3>
-    <p>Planning only. Enter cash available at the forecast start; this tool does not read or change SQLite, posted accounting, or the business database. Refundable deposits reduce available cash as liabilities.</p>
+    <p>Planning only. Enter total cash held at the forecast start, including refundable deposits. The forecast subtracts deposits as liabilities to show available cash. This tool does not read or change SQLite, posted accounting, or the business database.</p>
     <div className="form-grid">
-      <MoneyField label="Starting cash available (CAD) · required" value={draft.startingCash} required onChange={(value) => update("startingCash", value)} />
+      <MoneyField label="Total starting cash, including refundable deposits (CAD) · required" value={draft.startingCash} required onChange={(value) => update("startingCash", value)} />
       <MoneyField label="Minimum reserve target (CAD)" value={draft.reserveTarget} onChange={(value) => update("reserveTarget", value)} />
       <MoneyField label="Refundable deposits held (CAD)" value={draft.deposits} onChange={(value) => update("deposits", value)} />
       <label className="field"><span>Forecast starts</span><input type="date" value={draft.forecastStartDate} onChange={(event) => update("forecastStartDate", event.target.value)} /></label>
       <label className="field"><span>Horizon (months)</span><input type="number" min="1" max="60" step="1" value={draft.horizon} onChange={(event) => update("horizon", event.target.value)} /></label>
     </div>
     <h4>Monthly obligations and planning assumptions</h4>
-    <p>Monthly amounts are reserved at the start of each forecast month.</p>
+    <p>Monthly amounts are reserved at the start of each forecast month. Dated outflow rows below are for additional one-off obligations only. Do not enter a payment there if it is already covered by these monthly assumptions.</p>
     <div className="form-grid">
       <MoneyField label="Other recurring obligations / month (CAD)" value={draft.recurring} onChange={(value) => update("recurring", value)} />
       <MoneyField label="Debt payments / month (CAD)" value={draft.loan} onChange={(value) => update("loan", value)} />
@@ -75,9 +75,9 @@ export function CashReservePlanningPanel({ money }: { money: (amount: number) =>
       <MoneyField label="Maintenance reserve set aside / month (CAD)" value={draft.maintenance} onChange={(value) => update("maintenance", value)} />
       <MoneyField label="Unexpected repair estimate / month (CAD)" value={draft.repair} onChange={(value) => update("repair", value)} />
     </div>
-    <div className="cash-reserve-flow-columns">
-      <section aria-labelledby="cash-inflows-heading"><h4 id="cash-inflows-heading">Dated rental receipts and receivables</h4>
-        {draft.inflows.map((row) => <div className="cash-reserve-flow-row" key={row.id}>
+    <div className="data-grid">
+      <section className="panel" aria-labelledby="cash-inflows-heading"><h4 id="cash-inflows-heading">Dated rental receipts and receivables</h4>
+        {draft.inflows.map((row) => <div className="form-grid" key={row.id}>
           <label className="field"><span>Date</span><input type="date" value={row.date} onChange={(event) => setDraft((current) => ({ ...current, inflows: current.inflows.map((item) => item.id === row.id ? { ...item, date: event.target.value } : item) }))} /></label>
           <label className="field"><span>Type</span><select value={row.kind} onChange={(event) => setDraft((current) => ({ ...current, inflows: current.inflows.map((item) => item.id === row.id ? { ...item, kind: event.target.value as FlowDraft["kind"] } : item) }))}><option value="rental">Rental receipt</option><option value="receivable">Expected receivable</option></select></label>
           <MoneyField label="Amount (CAD)" value={row.amount} onChange={(amount) => setDraft((current) => ({ ...current, inflows: current.inflows.map((item) => item.id === row.id ? { ...item, amount } : item) }))} />
@@ -85,8 +85,8 @@ export function CashReservePlanningPanel({ money }: { money: (amount: number) =>
         </div>)}
         <button type="button" className="secondary-button" onClick={() => setDraft((current) => ({ ...current, inflows: [...current.inflows, { id: id(), date: current.forecastStartDate, amount: "", kind: "rental" }] }))}>Add receipt or receivable</button>
       </section>
-      <section aria-labelledby="cash-outflows-heading"><h4 id="cash-outflows-heading">Dated scheduled outflows</h4>
-        {draft.outflows.map((row) => <div className="cash-reserve-flow-row" key={row.id}>
+      <section className="panel" aria-labelledby="cash-outflows-heading"><h4 id="cash-outflows-heading">Dated additional one-off outflows</h4>
+        {draft.outflows.map((row) => <div className="form-grid" key={row.id}>
           <label className="field"><span>Date</span><input type="date" value={row.date} onChange={(event) => setDraft((current) => ({ ...current, outflows: current.outflows.map((item) => item.id === row.id ? { ...item, date: event.target.value } : item) }))} /></label>
           <label className="field"><span>Type</span><select value={row.kind} onChange={(event) => setDraft((current) => ({ ...current, outflows: current.outflows.map((item) => item.id === row.id ? { ...item, kind: event.target.value as OutflowDraft["kind"] } : item) }))}><option value="loan">Loan payment</option><option value="insurance">Insurance</option><option value="recurring">Recurring obligation</option><option value="maintenance">Maintenance</option><option value="repair">Repair</option></select></label>
           <MoneyField label="Amount (CAD)" value={row.amount} onChange={(amount) => setDraft((current) => ({ ...current, outflows: current.outflows.map((item) => item.id === row.id ? { ...item, amount } : item) }))} />
@@ -102,9 +102,9 @@ export function CashReservePlanningPanel({ money }: { money: (amount: number) =>
         <div className="metric-card"><span className="metric-top">First reserve shortfall</span><strong className="metric-value">{formatDate(expected.firstReserveShortfallDate)}</strong><small>Amount below target at low water: {money(expected.reserveShortfallCents / 100)}</small></div>
         <div className="metric-card"><span className="metric-top">Cash runway</span><strong className="metric-value">{expected.cashRunwayMonths == null ? `Beyond ${horizon} months` : `${expected.cashRunwayMonths} month${expected.cashRunwayMonths === 1 ? "" : "s"}`}</strong><small>First negative balance: {formatDate(expected.firstNegativeCashDate)}</small></div>
       </div>
-      <h4>Scenario comparison</h4><p>Conservative assumes 75% of entered receipts and 1.5× repair costs; expected uses entered values; optimistic assumes 110% of receipts and 0.75× repair costs. These are planning assumptions, not booked forecasts.</p><div className="planning-scenario-results">{(["conservative", "expected", "optimistic"] as const).map((name) => {
+      <h4>Scenario comparison</h4><p>Conservative assumes 75% of entered receipts and 1.5× repair costs; expected uses entered values; optimistic assumes 110% of receipts and 0.75× repair costs. These are planning assumptions, not booked forecasts.</p><div className="data-grid">{(["conservative", "expected", "optimistic"] as const).map((name) => {
         const scenario = forecast!.scenarios[name];
-        return <div key={name}><strong>{name[0].toUpperCase() + name.slice(1)}</strong><span>Low-water available cash</span><b>{money(scenario.minimumAvailableCashCents / 100)}</b><span>First cash shortfall</span><b>{formatDate(scenario.firstNegativeCashDate)}</b><span>Reserve below target</span><b>{money(scenario.reserveShortfallCents / 100)}</b></div>;
+        return <div className="metric-card" key={name}><strong>{name[0].toUpperCase() + name.slice(1)}</strong><span>Low-water available cash</span><b>{money(scenario.minimumAvailableCashCents / 100)}</b><span>First cash shortfall</span><b>{formatDate(scenario.firstNegativeCashDate)}</b><span>Reserve below target</span><b>{money(scenario.reserveShortfallCents / 100)}</b></div>;
       })}</div>
       <div className="table-wrap"><table><caption>Monthly projected available cash by scenario</caption><thead><tr><th scope="col">Month</th><th scope="col">Opening</th><th scope="col">Expected ending</th><th scope="col">Conservative ending</th><th scope="col">Optimistic ending</th></tr></thead><tbody>{expected.months.map((month, index) => <tr key={month.month}><th scope="row">{month.month}</th><td>{money(month.openingAvailableCashCents / 100)}</td><td>{money(month.closingAvailableCashCents / 100)}</td><td>{money(forecast!.scenarios.conservative.months[index].closingAvailableCashCents / 100)}</td><td>{money(forecast!.scenarios.optimistic.months[index].closingAvailableCashCents / 100)}</td></tr>)}</tbody></table></div>
     </>}
