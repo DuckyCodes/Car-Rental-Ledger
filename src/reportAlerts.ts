@@ -11,7 +11,12 @@ export type VehicleProfitabilityAlert = {
 export function vehicleProfitabilityAlerts(
   performances: Pick<
     VehiclePerformance,
-    "car" | "bookings" | "estimatedProfit" | "operatingCosts" | "rentalKm"
+    | "car"
+    | "bookings"
+    | "estimatedProfit"
+    | "operatingCosts"
+    | "rentalKm"
+    | "estimatedRentalKm"
   >[],
 ): VehicleProfitabilityAlert[] {
   const alerts: VehicleProfitabilityAlert[] = [];
@@ -29,7 +34,8 @@ export function vehicleProfitabilityAlerts(
         amount: performance.estimatedProfit,
       });
     }
-    if (performance.bookings > 0 && performance.rentalKm <= 0) {
+    const recordedRentalKm = Math.max(0, performance.rentalKm - performance.estimatedRentalKm);
+    if (performance.bookings > 0 && recordedRentalKm <= 0.001) {
       alerts.push({
         vehicleId: performance.car.identification,
         vehicleLabel,
