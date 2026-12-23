@@ -89,6 +89,28 @@ test("missing actual results or targets remain unavailable instead of becoming z
   assert.equal(result.achievableWithinRemainingDays, null);
 });
 
+test("unset targets are excluded from aggregate days while configured targets still need complete actuals", () => {
+  const configuredProfitOnly = calculateTargetProgress({
+    actualRevenueCents: null, targetRevenueCents: null,
+    actualProfitCents: 0, targetProfitCents: 200,
+    actualCashFlowCents: null, targetCashFlowCents: null,
+    actualRentalDays: null, targetUtilizationPercent: null,
+    availableFleetDays: 20, remainingAvailableFleetDays: 10,
+    expectedRevenuePerAdditionalRentalDayCents: 2_000,
+    incrementalCashCostPerAdditionalRentalDayCents: null,
+    incrementalEconomicCostPerAdditionalRentalDayCents: 500,
+  });
+  assert.equal(configuredProfitOnly.revenueRemainingCents, null);
+  assert.equal(configuredProfitOnly.profitRentalDaysNeeded, 1);
+  assert.equal(configuredProfitOnly.cashFlowRentalDaysNeeded, null);
+  assert.equal(configuredProfitOnly.additionalRentalDaysNeeded, 1);
+  assert.equal(configuredProfitOnly.achievableWithinRemainingDays, true);
+
+  const noTargets = calculateTargetProgress({});
+  assert.equal(noTargets.additionalRentalDaysNeeded, null);
+  assert.equal(noTargets.achievableWithinRemainingDays, null);
+});
+
 test("maintenance reserve keeps history, tire, and service components separate and applies contingency once", () => {
   const result = calculateMaintenanceReserve({
     historicalMaintenanceCents: 12_001, historicalKm: 10_000,
