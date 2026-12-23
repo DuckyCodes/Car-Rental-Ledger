@@ -339,6 +339,30 @@ test("vehicle-filtered switched rentals keep booking cash and receivables unallo
   assert.equal(result.netCashFlowCents, null);
 });
 
+test("capital improvement cash stays with its recorded vehicle after the rental switches vehicles", () => {
+  const switched = rental({ identification: 46, start_date: "2027-01-25", end_date: "2027-02-05", direct_total_income: 1200,
+    vehicle_assignments_json: JSON.stringify([
+      { vehicle_identification: 1, start_date: "2027-01-25", end_date: "2027-02-01" },
+      { vehicle_identification: 2, start_date: "2027-02-01", end_date: "2027-02-05" },
+    ]) });
+  const improvement = expense({ identification: 46, vehicle_identification: 1, date: "2027-02-03", incurred_date: "2027-02-03",
+    category: "Vehicle improvement", amount: 50, treatment: "capital" });
+  const payment = tx("expense_payment", 5_000, "expense", improvement.identification, {
+    transaction_date: "2027-02-03", vehicle_identification: 1,
+    expense_category: "Vehicle improvement", expense_treatment: "capital",
+  });
+  const options = { rentals: [switched], expenses: [improvement], transactions: [payment], cars: [car(1), car(2)], period: "2027-02", today: "2027-02-28" };
+  const fleet = calc(options);
+  const originalVehicle = calc({ ...options, vehicleFilter: "1" });
+  const rentalVehicle = calc({ ...options, vehicleFilter: "2" });
+
+  assert.equal(fleet.capitalPaidCents, 5_000);
+  assert.equal(originalVehicle.capitalPaidCents, 5_000);
+  assert.equal(rentalVehicle.capitalPaidCents, 0);
+  assert.equal(fleet.operatingExpenseCents, 0, "capital improvements stay outside operating profit");
+  assert.equal(fleet.netCashFlowCents, -5_000, "the actual capital payment is included once in fleet cash flow");
+});
+
 test("confirmed future revenue excludes canceled and unconfirmed bookings", () => {
   const confirmedShort = rental({ identification: 50, start_date: "2027-01-01", end_date: "2027-01-11", direct_total_income: 1000, accounting_review_status: "confirmed" });
   const unconfirmedShort = rental({ identification: 51, start_date: "2027-01-01", end_date: "2027-01-11", direct_total_income: 2000, accounting_review_status: "unassigned" });
