@@ -27,7 +27,7 @@ import {
 } from "recharts";
 import { today, money, num, API } from "../../../../model";
 import type { Car, Rental, Expense, Valuation } from "../../../../model";
-import { getOverviewPeriod, getAvailableExpenseMonths } from "../overviewCalculations";
+import { getAvailableExpenseMonths } from "../overviewCalculations";
 import type { PageContext } from '../OverviewTypes';
 
 export function OverviewVisuals({ context }: { context: PageContext }) {
