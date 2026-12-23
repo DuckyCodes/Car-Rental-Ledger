@@ -82,12 +82,18 @@ export function calculateDashboardFinancials(input: {
   const allVehicleIds = new Set(input.cars.map((car) => car.identification));
   const cancelled = new Set(input.cancelledRentalIds || []);
   const assignmentReviewRows: { rental_identification: number; reason: string; unallocated_revenue_cents: number }[] = [];
+  const assignmentMileageReviewRows: { rental_identification: number; source_kilometres: number; assigned_kilometres: number; discrepancy_kilometres: number; has_estimated_mileage: boolean }[] = [];
   const expandedRentals = input.rentals.flatMap((r) => {
     const totalCents = Math.max(0, dollarsToCents(input.rentalValue(r)));
     const result = rentalAssignmentSegments(r, allVehicleIds, totalCents);
     if (result.validationError) {
       assignmentReviewRows.push({ rental_identification: r.identification, reason: result.validationError, unallocated_revenue_cents: result.unallocatedRevenueCents });
       return [];
+    }
+    if (result.mileageDiscrepancyKilometres != null && Math.abs(result.mileageDiscrepancyKilometres) > 0.01 && result.segments.some((segment) => carIds.has(segment.vehicle_identification))) {
+      assignmentMileageReviewRows.push({ rental_identification: r.identification, source_kilometres: result.sourceKilometres,
+        assigned_kilometres: result.assignedKilometres, discrepancy_kilometres: result.mileageDiscrepancyKilometres,
+        has_estimated_mileage: result.hasEstimatedMileage });
     }
     return result.segments.map((segment) => {
       return { ...segment, __split_vehicle_assignment: result.segments.length > 1,
@@ -243,7 +249,7 @@ export function calculateDashboardFinancials(input: {
   const activeRevenueEarnedCents = activeRentals.reduce((sum, r) => sum + earnedForPeriod(r), 0);
 
   return {
-    bounds, activeRows, activeCount: activeRows.length, assignmentReviewRows,
+    bounds, activeRows, activeCount: activeRows.length, assignmentReviewRows, assignmentMileageReviewRows,
     unallocatedAssignmentRevenueCents: assignmentReviewRows.reduce((sum, row) => sum + row.unallocated_revenue_cents, 0),
     bookedCents, earnedCents, rentalCollectedCents: rentalCollected,
     outstandingCents, earnedUnpaidCents, futureCents,

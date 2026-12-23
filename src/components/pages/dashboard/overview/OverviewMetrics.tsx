@@ -4,6 +4,7 @@ import type { PageContext } from "../OverviewTypes";
 const dollars = (cents: number) => `$${(cents / 100).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const dateLabel = (value: string) => value ? new Date(`${value}T12:00:00`).toLocaleDateString() : "—";
 const value = (n: number) => Number.isFinite(n) ? n.toLocaleString(undefined, { maximumFractionDigits: 1 }) : "0";
+const preciseValue = (n: number) => Number.isFinite(n) ? n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : "0.00";
 
 function Metric({ label, amount, note }: { label: string; amount: string; note?: string }) {
   return <article className="metric-card financial-metric"><span className="metric-top">{label}</span><strong className="metric-value">{amount}</strong>{note && <small className="metric-hint">{note}</small>}</article>;
@@ -22,6 +23,7 @@ export function OverviewMetrics({ context }: { context: PageContext }) {
   const selectedLabel = context.month === "all" ? "All time" : context.month;
   return <div className="financial-dashboard">
     {report.assignmentReviewRows.length > 0 && <section className="panel financial-section" role="alert"><div className="panel-heading"><div><h3>Vehicle assignment records need review</h3><p>{report.assignmentReviewRows.length} rental(s) have invalid timelines. {dollars(report.unallocatedAssignmentRevenueCents)} rental value is currently unallocated, not included in vehicle totals.</p></div></div><ul>{report.assignmentReviewRows.slice(0, 8).map((row: any) => <li key={row.rental_identification}>Rental #{row.rental_identification} · {dollars(row.unallocated_revenue_cents)} unallocated: {row.reason}</li>)}</ul></section>}
+    {report.assignmentMileageReviewRows.length > 0 && <section className="panel financial-section" role="status"><div className="panel-heading"><div><h3>Rental mileage totals need review</h3><p>Vehicle totals keep the recorded segment readings. These rentals do not reconcile to their rental-level kilometre totals.</p></div></div><ul>{report.assignmentMileageReviewRows.slice(0, 8).map((row: any) => <li key={row.rental_identification}>Rental #{row.rental_identification} · segment readings {value(row.assigned_kilometres)} km vs rental total {value(row.source_kilometres)} km ({row.discrepancy_kilometres > 0 ? "+" : ""}{preciseValue(row.discrepancy_kilometres)} km){row.has_estimated_mileage ? " · includes estimated segment mileage" : " · all segment mileage is recorded"}</li>)}</ul></section>}
     <section className="panel financial-section">
       <div className="panel-heading"><div><h3>Business overview</h3><p>{selectedLabel} · contract value is not the same as earned revenue or cash collected</p></div></div>
       <div className="metrics">

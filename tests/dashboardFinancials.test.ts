@@ -120,6 +120,22 @@ test("switched rental kilometres reconcile once across assignment segments", () 
   assert.equal(result.vehicleEconomics.reduce((sum, row: any) => sum + row.revenueCents, 0), result.earnedCents);
 });
 
+test("dashboard flags segment mileage totals that disagree with the rental total without changing recorded readings", () => {
+  const switched = rental({ start_date: "2026-12-01", end_date: "2026-12-11", manually_entered_total_kilometres: 1000,
+    vehicle_assignments_json: JSON.stringify([
+      { vehicle_identification: 1, start_date: "2026-12-01", end_date: "2026-12-05", kilometres: 400 },
+      { vehicle_identification: 2, start_date: "2026-12-05", end_date: "2026-12-11", kilometres: 650 },
+    ]) });
+  const result = calc({ rentals: [switched], cars: [car(1), car(2)], period: "all" });
+  assert.equal(result.rentalKm, 1050);
+  assert.equal(result.assignmentMileageReviewRows.length, 1);
+  assert.equal(result.assignmentMileageReviewRows[0].rental_identification, switched.identification);
+  assert.equal(result.assignmentMileageReviewRows[0].source_kilometres, 1000);
+  assert.equal(result.assignmentMileageReviewRows[0].assigned_kilometres, 1050);
+  assert.equal(result.assignmentMileageReviewRows[0].discrepancy_kilometres, 50);
+  assert.equal(result.assignmentMileageReviewRows[0].has_estimated_mileage, false);
+});
+
 test("invalid assignment timelines are surfaced and excluded instead of falling back to the base vehicle", () => {
   const switched = rental({ vehicle_assignments_json: JSON.stringify([
     { vehicle_identification: 1, start_date: "2026-12-15", end_date: "2026-12-20" },

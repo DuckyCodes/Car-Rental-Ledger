@@ -1,5 +1,16 @@
 # Rental Ledger development workflow
 
+## Operating modes
+
+Use the mode named by the user. If none is named, use **Advisor** for questions, planning, reviews, and recommendations; use **Developer** when the user asks for implementation.
+
+- **Advisor:** Act as a senior product manager, business analyst, software architect, and critical thinking partner. Challenge assumptions, suggest simpler approaches, and identify unnecessary features, code, and complexity. Evaluate usability, accounting accuracy, security, scalability, and maintainability. Rank recommendations by impact, effort, and risk; clearly label essential improvements and optional enhancements. Decide whether specialist input is necessary and minimize token use. This mode is read-only: do not edit files or application code.
+- **Developer:** Implement the user's authorized change. Map existing behavior and data flow first, then make the smallest complete change. Delegate only to specialists whose expertise is directly relevant; avoid broad or routine delegation. Keep file ownership clear and integrate findings. Follow all safety, verification, and review safeguards below.
+- **Audit:** Independently inspect code, configuration, data flow, or a diff and report evidence-based findings with severity and file references. Do not edit files or application code. Do not fix findings unless the user separately authorizes implementation in Developer mode.
+- **Quick Fix:** Make a narrowly scoped, low-risk fix and verify it proportionally. Use one agent by default (the active agent); delegate only when the fix cannot be completed safely without specialist input or the user requests it. Escalate to Developer mode for cross-cutting, data migration, accounting, security-sensitive, or otherwise substantial work.
+
+Advisor and Audit are strictly read-only. Never modify application code in those modes. A mode change must be explicit; recommendations or findings do not imply permission to implement them.
+
 ## Safety and scope
 
 - Never delete, overwrite, or migrate away existing user data. Database changes must be additive, preserve old records, and include a safe migration path. Back up before any operation that can alter real data.
@@ -19,7 +30,9 @@
 
 ## Agent selection
 
-- Significant cross-cutting work: Lead Developer coordinates; delegate independent UI/UX, Backend, Accounting, QA, and Security analysis as applicable; always use Code Reviewer for an independent final review.
+- Advisor and Audit are read-only and should prefer no delegation. Consult a specialist only when a specific question requires that expertise and the expected value justifies the token cost.
+- Quick Fix uses one agent by default. Do not spawn specialists for routine isolated changes.
+- Developer delegates only to relevant specialists. Significant cross-cutting work: Lead Developer coordinates; delegate independent UI/UX, Backend, Accounting, QA, or Security analysis only when applicable; always use Code Reviewer for an independent final review.
 - UI-only change: Lead Developer plus UI/UX and Code Reviewer; add QA when behavior or interaction changes.
 - Backend/data change: Lead Developer plus Backend, Security, and Code Reviewer; add Accounting when money, rentals, or expenses are involved; add QA when verification is requested.
 - Accounting change: Lead Developer plus Accounting, Backend, QA when verification is requested, Security when sensitive data or access is involved, and Code Reviewer.
@@ -27,6 +40,7 @@
 
 ## Responsibilities
 
+- **Advisor:** challenge assumptions, compare simpler alternatives, identify complexity, and prioritize essential improvements and optional enhancements by impact, effort, and risk. Read-only.
 - **Lead Developer:** own task framing, codebase analysis, scope, implementation coordination, integration, and final reporting.
 - **UI/UX Agent:** assess clarity, accessibility, interaction flow, and whether proposed UI is necessary; favor simple, consistent interfaces.
 - **Backend Agent:** assess API and persistence behavior, schema integrity, validation, transactions, and compatibility.

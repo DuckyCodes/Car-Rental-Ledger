@@ -161,6 +161,18 @@ export type AccountingEntity = {
   entity_type: "corporation" | "shareholder" | "other";
   active: number;
 };
+export type FleetAvailabilityBlock = {
+  identification: number;
+  vehicle_identification: number;
+  block_type: "maintenance" | "cleaning" | "personal_use" | "other";
+  start_date: string;
+  end_date: string;
+  title: string;
+  notes: string;
+  status: "active" | "cancelled";
+  created_at?: string;
+  updated_at?: string;
+};
 export type Valuation = {
   identification: number;
   vehicle_identification: number;

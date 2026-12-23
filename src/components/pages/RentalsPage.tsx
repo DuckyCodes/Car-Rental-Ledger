@@ -8,6 +8,7 @@ import {
   CarFront,
   ChartNoAxesCombined,
   CircleDollarSign,
+  Copy,
   FileText,
   Gauge,
   Receipt,
@@ -33,6 +34,7 @@ import { RentalPaymentPanel } from "./RentalPaymentPanel";
 import { api } from "../../api";
 import { InsuranceReimbursementPanel } from "./InsuranceReimbursementPanel";
 import { VehicleInsurancePremiumPanel } from "./VehicleInsurancePremiumPanel";
+import { createRentalDuplicateDraft } from "../../rentalDuplicate";
 
 type PageContext = {
   cars: Car[];
@@ -75,6 +77,7 @@ export function RentalsPage({ context }: { context: PageContext }) {
     valuations,
     setTab,
     openNew,
+    openNewRental,
     openEdit,
     remove,
     carName,
@@ -237,6 +240,17 @@ export function RentalsPage({ context }: { context: PageContext }) {
                           title="Edit rental"
                         >
                           <Settings2 size={16} />
+                        </button>
+                        <button
+                          className="icon-button"
+                          title="Duplicate booking"
+                          aria-label={`Duplicate booking for ${r.renter || `rental ${r.identification}`}`}
+                          onClick={() => {
+                            if (!window.confirm("Create a new unpaid draft from this booking? Payment history, odometer readings, and rental assignments will not be copied. The draft keeps the same dates and vehicle; change dates or vehicle if they overlap an existing booking.")) return;
+                            openNewRental(createRentalDuplicateDraft(r as Rental & Record<string, unknown>));
+                          }}
+                        >
+                          <Copy size={16} />
                         </button>
                         <button className="secondary compact-button" onClick={() => setPaymentRentalId(r.identification)}>
                           {r.rental_type === "monthly" ? "Manage contract" : "Payments"}

@@ -105,6 +105,9 @@ test("canonical assignment segments allocate revenue and estimated kilometres on
   assert.equal(result.segments.reduce((sum, segment) => sum + segment.allocatedRevenueCents, 0), 10001);
   assert.equal(result.segments.reduce((sum, segment) => sum + segment.assignedKilometres, 0), 1000);
   assert.ok(result.segments.every((segment) => segment.mileageEstimated && segment.validationError === null));
+  assert.equal(result.sourceKilometres, 1000);
+  assert.equal(result.mileageDiscrepancyKilometres, 0);
+  assert.equal(result.hasEstimatedMileage, true);
 });
 
 test("canonical assignment segments use actual odometers per vehicle and preserve invalid history for review", () => {
@@ -117,10 +120,28 @@ test("canonical assignment segments use actual odometers per vehicle and preserv
   const result = rentalAssignmentSegments(rental, new Set([1, 2]), 100000);
   assert.deepEqual(result.segments.map((segment) => segment.assignedKilometres), [400, 600]);
   assert.ok(result.segments.every((segment) => !segment.mileageEstimated));
+  assert.equal(result.mileageDiscrepancyKilometres, 0);
+  assert.equal(result.hasEstimatedMileage, false);
+  const mismatch = rentalAssignmentSegments({ ...rental, manually_entered_total_kilometres: 950 }, new Set([1, 2]), 100000);
+  assert.equal(mismatch.assignedKilometres, 1000);
+  assert.equal(mismatch.sourceKilometres, 950);
+  assert.equal(mismatch.mileageDiscrepancyKilometres, 50);
+  assert.equal(mismatch.hasEstimatedMileage, false);
+  assert.deepEqual(mismatch.segments.map((segment) => segment.assignedKilometres), [400, 600]);
+  const mixed = rentalAssignmentSegments({ ...rental, manually_entered_total_kilometres: 950,
+    vehicle_assignments_json: JSON.stringify([
+      { vehicle_identification: 1, start_date: "2026-12-01", end_date: "2026-12-05", start_km: 5000, end_km: 5400 },
+      { vehicle_identification: 2, start_date: "2026-12-05", end_date: "2026-12-11" },
+    ]) }, new Set([1, 2]), 100000);
+  assert.deepEqual(mixed.segments.map((segment) => segment.assignedKilometres), [400, 550]);
+  assert.equal(mixed.assignedKilometres, 950);
+  assert.equal(mixed.mileageDiscrepancyKilometres, 0);
+  assert.equal(mixed.hasEstimatedMileage, true);
   const invalid = rentalAssignmentSegments({ ...rental, vehicle_assignments_json: "[bad" }, new Set([1, 2]), 100000);
   assert.equal(invalid.segments.length, 0);
   assert.ok(invalid.validationError);
   assert.equal(invalid.unallocatedRevenueCents, 100000);
+  assert.equal(invalid.mileageDiscrepancyKilometres, null);
 });
 
 test("full 60-payment schedule reconciles paid principal, interest, and zero balance", () => {

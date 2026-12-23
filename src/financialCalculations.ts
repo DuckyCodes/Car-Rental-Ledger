@@ -15,6 +15,11 @@ export type RentalAssignmentExpansion = {
   segments: RentalAssignmentSegment[];
   validationError: string | null;
   unallocatedRevenueCents: number;
+  sourceKilometres: number;
+  assignedKilometres: number;
+  /** Positive means segment records exceed the rental total; negative means they fall short. */
+  mileageDiscrepancyKilometres: number | null;
+  hasEstimatedMileage: boolean;
 };
 
 /** Expand a rental on its canonical vehicle timeline; invalid persisted data never falls back. */
@@ -23,13 +28,13 @@ export function rentalAssignmentSegments(
   vehicleIds: ReadonlySet<number>,
   totalRevenueCents = 0,
 ): RentalAssignmentExpansion {
+  const sourceKm = Number(rental.manually_entered_total_kilometres) > 0 ? Number(rental.manually_entered_total_kilometres) : Math.max(0, Number(rental.end_km || 0) - Number(rental.start_km || 0));
   const validated = validateVehicleAssignments(rental, rental.vehicle_assignments_json || "[]", vehicleIds);
-  if (!validated.valid) return { segments: [], validationError: validated.error, unallocatedRevenueCents: Math.max(0, Math.round(totalRevenueCents)) };
+  if (!validated.valid) return { segments: [], validationError: validated.error, unallocatedRevenueCents: Math.max(0, Math.round(totalRevenueCents)), sourceKilometres: sourceKm, assignedKilometres: 0, mileageDiscrepancyKilometres: null, hasEstimatedMileage: false };
   const assignments = validated.assignments;
   const rentalDays = Math.max(1, Math.round((Date.parse(`${rental.end_date}T00:00:00Z`) - Date.parse(`${rental.start_date}T00:00:00Z`)) / 86_400_000));
   const knownKilometres = assignments.reduce((sum, a) => sum + (a.kilometres != null ? a.kilometres : a.start_km != null && a.end_km != null ? a.end_km - a.start_km : 0), 0);
   const unknownDays = assignments.reduce((sum, a) => sum + (a.kilometres == null && (a.start_km == null || a.end_km == null) ? assignmentDays(a) : 0), 0);
-  const sourceKm = Number(rental.manually_entered_total_kilometres) > 0 ? Number(rental.manually_entered_total_kilometres) : Math.max(0, Number(rental.end_km || 0) - Number(rental.start_km || 0));
   const estimatedPool = assignments.some((a) => a.kilometres != null || a.start_km != null && a.end_km != null) ? Math.max(0, sourceKm - knownKilometres) : sourceKm;
   let elapsedDays = 0; let elapsedCents = 0; let estimatedDays = 0; let estimatedAllocated = 0;
   const segments = assignments.map((assignment, index) => {
@@ -47,7 +52,10 @@ export function rentalAssignmentSegments(
       assignment, revenueShare: share, allocatedRevenueCents,
       assignedKilometres, mileageEstimated, validationError: null };
   });
-  return { segments, validationError: null, unallocatedRevenueCents: 0 };
+  const assignedKilometres = segments.reduce((sum, segment) => sum + segment.assignedKilometres, 0);
+  const mileageDiscrepancyKilometres = Math.round((assignedKilometres - sourceKm) * 100) / 100;
+  return { segments, validationError: null, unallocatedRevenueCents: 0, sourceKilometres: sourceKm, assignedKilometres,
+    mileageDiscrepancyKilometres, hasEstimatedMileage: segments.some((segment) => segment.mileageEstimated) };
 }
 
 export type LoanBreakdown = {

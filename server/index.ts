@@ -14,12 +14,13 @@ import { ensureRecurringExpenseColumns, insertExpenseBackupRow } from './expense
 import { suggestTreatmentForExpenseCategory, validateRecurringExpenseDates } from '../src/financialCalculations';
 import { isValidIsoDate } from './dateValidation';
 import { validateRentalAssignmentAvailability } from './vehicleAssignmentValidation';
+import { validateAvailabilityBlockConflicts, validateAvailabilityBlock } from './fleetAvailabilityValidation';
 import { validateVehicleAssignments } from '../src/rentalAssignments';
 import { MAX_BACKUP_BYTES, MAX_RECEIPT_BYTES, parseBackupJson, validateBackupReceipts } from './backupValidation';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(__dirname, '..');
-const dataDir = path.join(root, 'data');
+const dataDir = path.resolve(process.env.RENTAL_LEDGER_DATA_DIR||path.join(root,'data'));
 const receiptDir = path.join(dataDir, 'receipts');
 fs.mkdirSync(receiptDir, { recursive: true });
 const databasePath=path.resolve(process.env.RENTAL_LEDGER_DB_PATH||path.join(dataDir,'rental-ledger.sqlite'));
@@ -34,6 +35,18 @@ CREATE TABLE IF NOT EXISTS rentals (identification INTEGER PRIMARY KEY, vehicle_
 CREATE TABLE IF NOT EXISTS expenses (identification INTEGER PRIMARY KEY, vehicle_identification INTEGER REFERENCES cars(identification) ON DELETE SET NULL, rental_identification INTEGER REFERENCES rentals(identification) ON DELETE SET NULL, date TEXT NOT NULL, category TEXT NOT NULL, description TEXT DEFAULT '', amount REAL NOT NULL DEFAULT 0, treatment TEXT NOT NULL DEFAULT 'operating', receipt_path TEXT DEFAULT '', notes TEXT DEFAULT '', created_at TEXT DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS valuations (identification INTEGER PRIMARY KEY, vehicle_identification INTEGER NOT NULL REFERENCES cars(identification) ON DELETE CASCADE, date TEXT NOT NULL, odometer_km REAL DEFAULT 0, market_value REAL NOT NULL DEFAULT 0, notes TEXT DEFAULT '', created_at TEXT DEFAULT CURRENT_TIMESTAMP);
 `);
+db.exec(`CREATE TABLE IF NOT EXISTS fleet_availability_blocks (
+  identification INTEGER PRIMARY KEY,
+  vehicle_identification INTEGER NOT NULL REFERENCES cars(identification) ON DELETE RESTRICT,
+  block_type TEXT NOT NULL CHECK(block_type IN ('maintenance','cleaning','personal_use','other')),
+  start_date TEXT NOT NULL,
+  end_date TEXT NOT NULL,
+  title TEXT NOT NULL DEFAULT '',
+  notes TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','cancelled')),
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);`);
 const rentalColumns = db.prepare('PRAGMA table_info(rentals)').all() as {name:string}[];
 if (!rentalColumns.some(column => column.name === 'manually_entered_total_kilometres')) db.exec('ALTER TABLE rentals ADD COLUMN manually_entered_total_kilometres REAL NOT NULL DEFAULT 0');
 if (!rentalColumns.some(column => column.name === 'commercial_insurance_used')) db.exec('ALTER TABLE rentals ADD COLUMN commercial_insurance_used INTEGER NOT NULL DEFAULT 0');
@@ -262,6 +275,20 @@ const validateRentalAssignmentsForSave = (rental:any, rawAssignments:unknown, ex
   if(result.assignments[0]?.vehicle_identification!==Number(rental.vehicle_identification))
     throw new Error('The primary vehicle must match the first dated vehicle assignment.');
   return JSON.stringify(result.assignments);
+};
+const validateFleetAvailabilityBlockForSave = (raw:unknown, excludedBlockId?:number) => {
+  const parsed=validateAvailabilityBlock(raw);
+  if(!parsed.valid) throw new Error(parsed.error);
+  const vehicleIds=new Set((db.prepare('SELECT identification FROM cars').all() as {identification:number}[]).map((row)=>Number(row.identification)));
+  if(!vehicleIds.has(parsed.block.vehicle_identification)) throw new Error('Choose a vehicle that exists in the fleet.');
+  const rentals=db.prepare('SELECT identification,vehicle_identification,start_date,end_date,vehicle_assignments_json FROM rentals WHERE deleted_at IS NULL').all() as any[];
+  const existingBlocks=db.prepare('SELECT * FROM fleet_availability_blocks').all() as any[];
+  const cancelledRentalIds=new Set((db.prepare(`SELECT e.rental_identification FROM rental_contract_events e
+    WHERE e.identification=(SELECT MAX(x.identification) FROM rental_contract_events x WHERE x.rental_identification=e.rental_identification)
+      AND e.event_type='cancelled'`).all() as any[]).map((row)=>Number(row.rental_identification)));
+  const conflicts=validateAvailabilityBlockConflicts(parsed.block,vehicleIds,rentals,existingBlocks,excludedBlockId,cancelledRentalIds);
+  if(!conflicts.valid) throw new Error(conflicts.error);
+  return parsed.block;
 };
 const normalizeExpensePayload = (input:any, existing:any = {}) => {
   const body = { ...existing, ...input };
@@ -753,6 +780,46 @@ function saveInsuranceRecord(req:any,res:any,id?:number) {
       db.prepare('INSERT INTO insurance_record_audit(insurance_identification,action,previous_payload,new_payload) VALUES (?,?,?,?)').run(id,before?'updated':'created',before?JSON.stringify(before):null,JSON.stringify(row)); return row; })(); res.json(saved);
   } catch(e:any) {res.status(400).json({error:e.message});}
 }
+app.get('/api/availability-blocks', (req,res) => {
+  const includeCancelled=req.query.include_cancelled==='1';
+  const rows=db.prepare(`SELECT * FROM fleet_availability_blocks ${includeCancelled?'':'WHERE status=\'active\' '}ORDER BY start_date,identification`).all();
+  return res.json(rows);
+});
+app.post('/api/availability-blocks', (req,res) => {
+  try {
+    requireRole('staff');
+    const saved=db.transaction(()=>{
+      const block=validateFleetAvailabilityBlockForSave(req.body);
+      const result=db.prepare('INSERT INTO fleet_availability_blocks(vehicle_identification,block_type,start_date,end_date,title,notes,status) VALUES (?,?,?,?,?,?,?)').run(block.vehicle_identification,block.block_type,block.start_date,block.end_date,block.title,block.notes,block.status);
+      return db.prepare('SELECT * FROM fleet_availability_blocks WHERE identification=?').get(result.lastInsertRowid);
+    })();
+    return res.status(201).json(saved);
+  } catch(e:any) { return res.status(400).json({error:e.message}); }
+});
+app.put('/api/availability-blocks/:identification', (req,res) => {
+  const id=Number(req.params.identification);
+  if(!Number.isSafeInteger(id)||id<=0) return res.status(400).json({error:'Availability block ID is invalid.'});
+  try {
+    requireRole('staff');
+    const saved=db.transaction(()=>{
+      const existing:any=db.prepare('SELECT * FROM fleet_availability_blocks WHERE identification=?').get(id);
+      if(!existing) throw new Error('Availability block not found.');
+      const block=validateFleetAvailabilityBlockForSave({...existing,...req.body},id);
+      db.prepare('UPDATE fleet_availability_blocks SET vehicle_identification=?,block_type=?,start_date=?,end_date=?,title=?,notes=?,status=?,updated_at=CURRENT_TIMESTAMP WHERE identification=?').run(block.vehicle_identification,block.block_type,block.start_date,block.end_date,block.title,block.notes,block.status,id);
+      return db.prepare('SELECT * FROM fleet_availability_blocks WHERE identification=?').get(id);
+    })();
+    return res.json(saved);
+  } catch(e:any) { return res.status(400).json({error:e.message}); }
+});
+const backupTables=['accounting_entities','accounts','financial_accounts','cars','fleet_availability_blocks','valuations','rentals','expenses',...insuranceBackupTables,'rental_contract_terms','contract_adjustments','monthly_contract_terms','rental_billing_schedule','rental_mileage_ledger','rental_adjustments','rental_payments','rental_installments','rental_installment_adjustments','rental_payment_allocations','rental_insurance_charges','rental_contract_events','rental_authorization_audit','expense_payments','journal_entries','journal_lines','accounting_review_flags','source_record_audit'];
+app.get('/api/backup', (_req,res) => {
+  const out:any={exportedAt:new Date().toISOString(),version:2,tables:{}};
+  for(const table of backupTables) out.tables[table]=db.prepare(`SELECT * FROM ${table}`).all();
+  out.receipts=fs.readdirSync(receiptDir).filter((name)=>/^[a-zA-Z0-9._-]+$/.test(name)).map((name)=>({name,data:fs.readFileSync(path.join(receiptDir,name)).toString('base64')}));
+  const serialized=JSON.stringify(out);
+  if(Buffer.byteLength(serialized)>MAX_BACKUP_BYTES) return res.status(413).json({error:'This backup exceeds the 128 MB supported export size. Export receipts separately or reduce attachment size before retrying.'});
+  res.setHeader('Content-Disposition','attachment; filename="rental-ledger-backup.json"'); res.type('application/json').send(serialized);
+});
 app.get('/api/:table', (req,res) => { const t=req.params.table; if(!allowed.has(t)) return res.status(404).json({error:'Not found'}); const where=['cars','rentals','expenses'].includes(t)?'WHERE deleted_at IS NULL':''; const rows=db.prepare(`SELECT * FROM ${t} ${where} ORDER BY identification DESC`).all(); res.json(rows); });
 app.get('/api/rentals/:identification/monthly-ledger', (req,res) => {
   const id=Number(req.params.identification);
@@ -796,8 +863,24 @@ app.post('/api/rentals/:identification/monthly-ledger/odometer', (req,res) => {
     })(); res.json(saved);
   } catch(e:any) {res.status(400).json({error:e.message});}
 });
-app.post('/api/:table', (req,res) => {
+app.post('/api/receipt', (req,res) => {
+  const {name,data}=req.body ?? {};
+  if(typeof data!=='string'||!data.startsWith('data:')) return res.status(400).json({error:'Invalid receipt'});
+  const match=data.match(/^data:([^;]+);base64,(.+)$/);
+  if(!match||!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(match[2])) return res.status(400).json({error:'Invalid file data'});
+  const ext=({ 'application/pdf':'pdf','image/jpeg':'jpg','image/png':'png','image/webp':'webp' } as Record<string,string>)[match[1]];
+  if(!ext) return res.status(400).json({error:'Use PDF, JPG, PNG, or WEBP receipts'});
+  const bytes=Buffer.from(match[2],'base64');
+  if(bytes.length>MAX_RECEIPT_BYTES) return res.status(413).json({error:'Receipts must be 12 MB or smaller'});
+  const safe=String(name||'receipt').replace(/[^a-zA-Z0-9._-]/g,'_').replace(/\.\./g,'_').slice(0,80);
+  const filename=`${randomUUID()}-${safe}.${ext}`;
+  try { fs.writeFileSync(path.join(receiptDir,filename),bytes,{flag:'wx'}); }
+  catch { return res.status(500).json({error:'Receipt could not be saved'}); }
+  return res.json({path:`data/receipts/${filename}`});
+});
+app.post('/api/:table', (req,res,next) => {
   const t=req.params.table;
+  if(t==='restore') return next();
   if(!allowed.has(t)) return res.status(404).json({error:'Not found'});
   let body:any;
   try { body=normalizeSqlitePayload(t,req.body??{},db.prepare(`PRAGMA table_info(${t})`).all() as any[],`POST /api/${t}`); if(t==='expenses') body=normalizeExpensePayload(body); }
@@ -955,46 +1038,25 @@ app.delete('/api/:table/:identification', (req,res) => {
     res.json({ok:true});
   } catch(e:any) { res.status(400).json({error:e.message}); }
 });
-app.post('/api/receipt', (req,res) => {
-  const {name,data}=req.body ?? {};
-  if(typeof data!=='string'||!data.startsWith('data:')) return res.status(400).json({error:'Invalid receipt'});
-  const match=data.match(/^data:([^;]+);base64,(.+)$/);
-  if(!match||!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(match[2])) return res.status(400).json({error:'Invalid file data'});
-  const ext=({ 'application/pdf':'pdf','image/jpeg':'jpg','image/png':'png','image/webp':'webp' } as Record<string,string>)[match[1]];
-  if(!ext) return res.status(400).json({error:'Use PDF, JPG, PNG, or WEBP receipts'});
-  const bytes=Buffer.from(match[2],'base64');
-  if(bytes.length>MAX_RECEIPT_BYTES) return res.status(413).json({error:'Receipts must be 12 MB or smaller'});
-  const safe=String(name||'receipt').replace(/[^a-zA-Z0-9._-]/g,'_').replace(/\.\./g,'_').slice(0,80);
-  const filename=`${randomUUID()}-${safe}.${ext}`;
-  try { fs.writeFileSync(path.join(receiptDir,filename),bytes,{flag:'wx'}); }
-  catch { return res.status(500).json({error:'Receipt could not be saved'}); }
-  return res.json({path:`data/receipts/${filename}`});
-});
 app.get('/api/receipt/:filename', (req,res) => { const f=path.basename(req.params.filename); const full=path.join(receiptDir,f); if(!fs.existsSync(full)) return res.sendStatus(404); res.sendFile(full); });
-const backupTables=['accounting_entities','accounts','financial_accounts','cars','valuations','rentals','expenses',...insuranceBackupTables,'rental_contract_terms','contract_adjustments','monthly_contract_terms','rental_billing_schedule','rental_mileage_ledger','rental_adjustments','rental_payments','rental_installments','rental_installment_adjustments','rental_payment_allocations','rental_insurance_charges','rental_contract_events','rental_authorization_audit','expense_payments','journal_entries','journal_lines','accounting_review_flags','source_record_audit'];
-app.get('/api/backup', (_req,res) => {
-  const out:any={exportedAt:new Date().toISOString(),version:2,tables:{}};
-  for(const table of backupTables) out.tables[table]=db.prepare(`SELECT * FROM ${table}`).all();
-  out.receipts=fs.readdirSync(receiptDir).filter((name)=>/^[a-zA-Z0-9._-]+$/.test(name)).map((name)=>({name,data:fs.readFileSync(path.join(receiptDir,name)).toString('base64')}));
-  const serialized=JSON.stringify(out);
-  if(Buffer.byteLength(serialized)>MAX_BACKUP_BYTES) return res.status(413).json({error:'This backup exceeds the 128 MB supported export size. Export receipts separately or reduce attachment size before retrying.'});
-  res.setHeader('Content-Disposition','attachment; filename="rental-ledger-backup.json"'); res.type('application/json').send(serialized);
-});
 app.post('/api/restore', (req,res) => {
   try { requireRole('manager'); } catch(e:any) { return res.status(403).json({error:e.message}); }
   const parsed=parseBackupJson(Buffer.isBuffer(req.body)?req.body:Buffer.from(JSON.stringify(req.body??{})));
   if(!parsed.valid) return res.status(400).json({error:parsed.error});
   const input=parsed.input;
   const required=['cars','rentals','expenses','valuations'];
-  if(!input||required.some((table)=>!Array.isArray(input[table]))) return res.status(400).json({error:'Invalid backup file'});
+  const inputTables=input?.version===2?input.tables:input;
+  if(!input||!inputTables||required.some((table)=>!Array.isArray(inputTables[table]))) return res.status(400).json({error:'Invalid backup file'});
   const receiptValidation=validateBackupReceipts(input);
   if(!receiptValidation.valid) return res.status(400).json({error:receiptValidation.error});
   const hasAccounting=Number((db.prepare(`SELECT
     (SELECT COUNT(*) FROM journal_entries)+(SELECT COUNT(*) FROM rental_payments)+(SELECT COUNT(*) FROM expense_payments)+
     (SELECT COUNT(*) FROM contract_adjustments)+(SELECT COUNT(*) FROM rental_contract_terms)+(SELECT COUNT(*) FROM source_record_audit) AS count`).get() as any).count)>0;
+  const hasAvailabilityBlocks=Number((db.prepare('SELECT COUNT(*) AS count FROM fleet_availability_blocks').get() as any).count)>0;
   if(input.version!==2&&hasAccounting) return res.status(409).json({error:'This legacy backup does not contain accounting journals or payment history. Export a version 2 backup before restoring.'});
-  const optionalBackupTables=['insurance_records','insurance_record_audit','insurance_reimbursements','insurance_reimbursement_audit','vehicle_insurance_premiums','rental_insurance_charges','monthly_contract_terms','rental_billing_schedule','rental_mileage_ledger','rental_adjustments','rental_installments','rental_installment_adjustments','rental_payment_allocations','rental_contract_events','rental_authorization_audit'];
-  if(input.version===2&&(!input.tables||backupTables.some((table)=>!Array.isArray(input.tables[table])&&!optionalBackupTables.includes(table)))) return res.status(400).json({error:'Accounting backup is incomplete'});
+  if(hasAvailabilityBlocks&&(input.version!==2||!Array.isArray(inputTables.fleet_availability_blocks))) return res.status(409).json({error:'This backup does not contain restorable fleet availability blocks. Export a current version 2 backup before restoring.'});
+  const optionalBackupTables=['fleet_availability_blocks','insurance_records','insurance_record_audit','insurance_reimbursements','insurance_reimbursement_audit','vehicle_insurance_premiums','rental_insurance_charges','monthly_contract_terms','rental_billing_schedule','rental_mileage_ledger','rental_adjustments','rental_installments','rental_installment_adjustments','rental_payment_allocations','rental_contract_events','rental_authorization_audit'];
+  if(input.version===2&&backupTables.some((table)=>!Array.isArray(inputTables[table])&&!optionalBackupTables.includes(table))) return res.status(400).json({error:'Accounting backup is incomplete'});
   const backupDir=path.join(dataDir,'backups'); fs.mkdirSync(backupDir,{recursive:true});
   const before:any={exportedAt:new Date().toISOString(),version:2,tables:{}};
   for(const table of backupTables) before.tables[table]=db.prepare(`SELECT * FROM ${table}`).all();
@@ -1020,12 +1082,12 @@ app.post('/api/restore', (req,res) => {
       }
     }
     const restore=db.transaction(()=>{
-    const tablesToClear=['journal_lines','journal_entries','rental_insurance_charges','rental_payment_allocations','rental_installment_adjustments','rental_installments','rental_contract_events','rental_authorization_audit','rental_payments','expense_payments','rental_adjustments','rental_mileage_ledger','rental_billing_schedule','monthly_contract_terms','insurance_reimbursement_audit','insurance_reimbursements','contract_adjustments','rental_contract_terms','insurance_record_audit','insurance_records','vehicle_insurance_premiums','source_record_audit','accounting_review_flags','financial_accounts','expenses','rentals','valuations','cars'];
+    const tablesToClear=['journal_lines','journal_entries','rental_insurance_charges','rental_payment_allocations','rental_installment_adjustments','rental_installments','rental_contract_events','rental_authorization_audit','rental_payments','expense_payments','rental_adjustments','rental_mileage_ledger','rental_billing_schedule','monthly_contract_terms','insurance_reimbursement_audit','insurance_reimbursements','contract_adjustments','rental_contract_terms','insurance_record_audit','insurance_records','vehicle_insurance_premiums','fleet_availability_blocks','source_record_audit','accounting_review_flags','financial_accounts','expenses','rentals','valuations','cars'];
       if(input.version===2) tablesToClear.push('accounts','accounting_entities');
       for(const table of tablesToClear) db.prepare(`DELETE FROM ${table}`).run();
       if(input.version===2) {
-        for(const table of ['accounting_entities','accounts','financial_accounts','cars','valuations','rentals','expenses','insurance_records','insurance_record_audit','insurance_reimbursements','insurance_reimbursement_audit','vehicle_insurance_premiums','rental_contract_terms','contract_adjustments','monthly_contract_terms','rental_billing_schedule','rental_mileage_ledger','rental_adjustments','rental_payments','rental_installments','rental_installment_adjustments','rental_payment_allocations','rental_insurance_charges','rental_contract_events','rental_authorization_audit','expense_payments','journal_entries','journal_lines','accounting_review_flags','source_record_audit']) {
-          const rows=(input.tables[table]||[]) as Record<string,unknown>[];
+        for(const table of ['accounting_entities','accounts','financial_accounts','cars','fleet_availability_blocks','valuations','rentals','expenses','insurance_records','insurance_record_audit','insurance_reimbursements','insurance_reimbursement_audit','vehicle_insurance_premiums','rental_contract_terms','contract_adjustments','monthly_contract_terms','rental_billing_schedule','rental_mileage_ledger','rental_adjustments','rental_payments','rental_installments','rental_installment_adjustments','rental_payment_allocations','rental_insurance_charges','rental_contract_events','rental_authorization_audit','expense_payments','journal_entries','journal_lines','accounting_review_flags','source_record_audit']) {
+          const rows=(inputTables[table]||[]) as Record<string,unknown>[];
           for(const row of rows) {
             if(table==='expenses') { insertExpenseBackupRow(db,row); continue; }
             const safeRow=normalizeSqlitePayload(table,row,db.prepare(`PRAGMA table_info(${table})`).all() as any[],`POST /api/restore tables.${table}`,undefined,true);
@@ -1040,7 +1102,7 @@ app.post('/api/restore', (req,res) => {
           rentals:db.prepare('INSERT INTO rentals (identification,vehicle_identification,renter,start_date,end_date,start_km,end_km,daily_rate,extra_km_rate,included_km_per_day,extra_km_revenue,other_revenue,notes) VALUES (@identification,@vehicle_identification,@renter,@start_date,@end_date,@start_km,@end_km,@daily_rate,@extra_km_rate,@included_km_per_day,@extra_km_revenue,@other_revenue,@notes)'),
           valuations:db.prepare('INSERT INTO valuations (identification,vehicle_identification,date,odometer_km,market_value,notes) VALUES (@identification,@vehicle_identification,@date,@odometer_km,@market_value,@notes)')
         };
-        for(const table of required) for(const row of input[table]) {
+        for(const table of required) for(const row of inputTables[table]) {
           if(table==='expenses') { insertExpenseBackupRow(db,row); continue; }
           const safeRow=normalizeSqlitePayload(table,row,db.prepare(`PRAGMA table_info(${table})`).all() as any[],`POST /api/restore tables.${table}`,undefined,true);
           inserts[table].run(table==='cars'?{...safeRow,loan_current_balance:safeRow.loan_current_balance??0,loan_balance_effective_date:safeRow.loan_balance_effective_date??null}:safeRow);
