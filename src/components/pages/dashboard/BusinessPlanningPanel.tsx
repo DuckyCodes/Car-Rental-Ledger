@@ -177,6 +177,9 @@ export function BusinessPlanningPanel(props: Props) {
 /** Compact monthly fleet target readout for existing dashboard and reports pages. */
 export function FleetMonthlyTargetSummary({ context }: { context: any }) {
   if (context.vehicleFilter && context.vehicleFilter !== "all") return null;
+  // This editor stores one current-month target set. A custom range must not
+  // display that target beside actuals aggregated across a different period.
+  if (context.reportMonthRange) return null;
   const targets = loadPlanning(null).monthly;
   const currentMonth = new Date().toISOString().slice(0, 7);
   const targetMonth = /^\d{4}-\d{2}$/.test(context.month) ? context.month : new Date().toISOString().slice(0, 7);
