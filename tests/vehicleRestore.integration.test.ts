@@ -60,6 +60,8 @@ test("vehicle restore is manager-only, restores only the archived car, and retai
   cleanups.unshift(() => stopServer(staff.child));
   const staffResponse = await fetch(`${staff.base}/api/cars/recently-deleted`);
   assert.equal(staffResponse.status, 403);
+  const staffRestoreResponse = await fetch(`${staff.base}/api/cars/1/restore`, { method: "POST" });
+  assert.equal(staffRestoreResponse.status, 403);
   await stopServer(staff.child);
 
   const manager = await startServer("administrator", managerData);
@@ -73,7 +75,7 @@ test("vehicle restore is manager-only, restores only the archived car, and retai
     ...(body === undefined ? {} : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
   });
 
-  const createdCar = await send("/api/cars", "POST", { name: "Synthetic restore car", make_model: "Test vehicle", year: 2026 });
+  const createdCar = await send("/api/cars", "POST", { name: "Synthetic restore car", make_model: "Test vehicle", year: 2026, accounting_review_status: "confirmed" });
   assert.equal(createdCar.status, 200, JSON.stringify(createdCar.value));
   const vehicleId = Number(createdCar.value.identification);
   const rental = await send("/api/rentals", "POST", { rental_type: "short_term", vehicle_identification: vehicleId,
@@ -93,6 +95,7 @@ test("vehicle restore is manager-only, restores only the archived car, and retai
   const restored = await send(`/api/cars/${vehicleId}/restore`, "POST");
   assert.equal(restored.status, 200, JSON.stringify(restored.value));
   assert.equal(restored.value.deleted_at, null);
+  assert.equal(restored.value.accounting_review_status, "confirmed");
   assert.equal((await request("/api/cars")).value.some((row: any) => row.identification === vehicleId), true);
   assert.equal((await request("/api/cars/recently-deleted")).value.length, 0);
   const rentals = await request("/api/rentals");

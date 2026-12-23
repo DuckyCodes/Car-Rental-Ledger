@@ -897,8 +897,9 @@ app.get('/api/cars/recently-deleted', (req,res) => {
 app.post('/api/cars/:identification/restore', (req,res) => {
   const id=Number(req.params.identification);
   if(!Number.isSafeInteger(id)||id<=0) return res.status(400).json({error:'Vehicle ID is invalid.'});
+  try { requireRole('manager'); }
+  catch(error:any) { return res.status(403).json({error:error.message}); }
   try {
-    requireRole('manager');
     const restored=db.transaction(()=>{
       const before:any=db.prepare('SELECT * FROM cars WHERE identification=? AND deleted_at IS NOT NULL').get(id);
       if(!before) { const error:any=new Error('Archived vehicle not found.'); error.statusCode=404; throw error; }

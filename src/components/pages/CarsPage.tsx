@@ -127,6 +127,7 @@ export function CarsPage({ context }: { context: PageContext }) {
   } = context;
   const loadArchivedCars = async () => {
     setArchivedCarsError("");
+    setArchivedCarsLoaded(false);
     try {
       setArchivedCars(await api<typeof archivedCars>("/cars/recently-deleted"));
       setArchivedCarsLoaded(true);
@@ -183,7 +184,7 @@ export function CarsPage({ context }: { context: PageContext }) {
         </select></label>
         {(vehicleQuery || ownershipFilter !== "all") && <button type="button" className="secondary" onClick={() => { setVehicleQuery(""); setOwnershipFilter("all"); }}>Clear filters</button>}
       </section>}
-      <details className="panel secondary-workflows" onToggle={(event) => { if (event.currentTarget.open && !archivedCarsLoaded) void loadArchivedCars(); }}>
+      <details className="panel secondary-workflows" onToggle={(event) => { if (event.currentTarget.open) void loadArchivedCars(); }}>
         <summary>Recently deleted vehicles</summary>
         <div className="secondary-workflows-content">
           <p>Restore an archived vehicle record. Linked bookings, expenses, and accounting history are retained and are not rewritten.</p>
