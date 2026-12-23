@@ -32,7 +32,7 @@ import { money, monthKey, monthsBetween } from "../../model";
 import type { Car, Rental, Expense, Valuation } from "../../model";
 import { cashFlowMetricDetails } from "../financialMetricDefinitions";
 import { vehicleProfitabilityAlerts } from "../../reportAlerts";
-import { monthRangeBounds, monthKeysInclusive } from "../../reportPeriodRange";
+import { completedRentalDaysInPeriod, monthRangeBounds, monthKeysInclusive } from "../../reportPeriodRange";
 import { VehicleEquityTable } from "../reports/VehicleEquityTable";
 
 type PageContext = {
@@ -161,13 +161,16 @@ export function ReportsPage({ context }: { context: PageContext }) {
   const customBounds = isCustomMonthRange ? monthRangeBounds(reportMonthRange!) : null;
   const periodStart = customBounds?.startDate || (month === "all" ? monthRentals.map((r) => r.start_date).sort()[0] || new Date().toISOString().slice(0, 10) : `${month}-01`);
   const periodEnd = customBounds?.endDate || (month === "all" ? new Date().toISOString().slice(0, 10) : new Date(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0).toISOString().slice(0, 10));
-  const completedRentalDays = monthRentals
-    .filter((rental) => rental.end_date <= periodEnd)
-    .reduce((total, rental) => {
-      const start = rental.start_date > periodStart ? rental.start_date : periodStart;
-      const end = rental.end_date < periodEnd ? rental.end_date : periodEnd;
-      return total + Math.max(0, Math.floor((new Date(`${end}T12:00:00`).getTime() - new Date(`${start}T12:00:00`).getTime()) / 86400000));
-    }, 0);
+  const completedRentalDays = monthRentals.reduce(
+    (total, rental) => total + completedRentalDaysInPeriod(
+      rental.start_date,
+      rental.end_date,
+      periodStart,
+      periodEnd,
+      new Date().toISOString().slice(0, 10),
+    ),
+    0,
+  );
   const periodDays = Math.max(1, Math.floor((new Date(`${periodEnd}T12:00:00`).getTime() - new Date(`${periodStart}T12:00:00`).getTime()) / 86400000) + 1);
   const bookedDaysPercentage = performanceCars.length ? (rentalDays / (periodDays * performanceCars.length)) * 100 : 0;
   const availableMonths = Array.from(

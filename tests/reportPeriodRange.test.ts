@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { monthKeysInclusive, monthRangeBounds, vehicleEquityValue } from "../src/reportPeriodRange";
+import { completedRentalDaysInPeriod, monthKeysInclusive, monthRangeBounds, vehicleEquityValue } from "../src/reportPeriodRange";
 
 test("custom report ranges include every complete month across years", () => {
   const range = { startMonth: "2026-11", endMonth: "2027-02" };
@@ -20,4 +20,12 @@ test("vehicle equity is unavailable for missing inputs and preserves negative eq
   assert.equal(vehicleEquityValue(null, 0), null);
   assert.equal(vehicleEquityValue(15_000, undefined), null);
   assert.equal(vehicleEquityValue(Number.NaN, 0), null);
+});
+
+test("future-period completed days exclude future bookings and cap active rentals at today", () => {
+  const periodStart = "2027-01-01";
+  const periodEnd = "2027-03-31";
+  const asOf = "2027-02-15";
+  assert.equal(completedRentalDaysInPeriod("2027-03-10", "2027-03-12", periodStart, periodEnd, asOf), 0);
+  assert.equal(completedRentalDaysInPeriod("2027-02-12", "2027-02-20", periodStart, periodEnd, asOf), 4);
 });
