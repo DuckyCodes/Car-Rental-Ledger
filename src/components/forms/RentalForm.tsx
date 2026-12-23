@@ -15,7 +15,7 @@ import type { Car, Rental, Expense, Valuation } from "../../model";
 import type { AccountingEntity } from "../../model";
 import { calculateRentalContractCents } from "../../accountingCore";
 import { calculateShortTermPrice } from "../../rentalModels";
-import { validateVehicleAssignments, type VehicleAssignment } from "../../rentalAssignments";
+import { shouldPersistVehicleAssignments, validateVehicleAssignments, type VehicleAssignment } from "../../rentalAssignments";
 
 const initialAssignments = (initial: any): VehicleAssignment[] => {
   try {
@@ -35,15 +35,18 @@ export function RentalForm({
   initial,
   cars,
   entities,
+  saveError,
   onSave,
   onCancel,
 }: {
   initial: any;
   cars: Car[];
   entities: AccountingEntity[];
+  saveError?: string;
   onSave: (d: any) => void;
   onCancel: () => void;
 }) {
+  const reschedulePreview = initial.__calendarReschedulePreview;
   const initialFormState = { ...blankRental, ...initial };
   const initialContractAmount =
     initial.contract_amount_cents == null
@@ -107,11 +110,13 @@ export function RentalForm({
         const checked = validateVehicleAssignments(d, timeline, new Set(cars.map((car) => car.identification)));
         if (!checked.valid) { setAssignmentError(checked.error); return; }
         setAssignmentError("");
+        const payload = { ...d };
+        delete payload.__calendarReschedulePreview;
         onSave({
-          ...d,
+          ...payload,
           rental_type: d.rental_type || "short_term",
           vehicle_identification: num(d.vehicle_identification),
-          vehicle_assignments_json: checked.assignments.length > 1 ? JSON.stringify(checked.assignments) : "[]",
+          vehicle_assignments_json: shouldPersistVehicleAssignments(checked.assignments) ? JSON.stringify(checked.assignments) : "[]",
           start_km: num(d.start_km),
           end_km: num(d.end_km),
           manually_entered_total_kilometres: num(
@@ -162,6 +167,12 @@ export function RentalForm({
         });
       }}
     >
+      {saveError && <p className="error-banner wide" role="alert">{saveError} Your rental draft is still open; review the conflict or change the schedule before trying again.</p>}
+      {reschedulePreview && <section className="calendar-reschedule-preview wide" aria-label="Reschedule preview">
+        <strong>Reschedule preview · Rental #{reschedulePreview.rental_identification}</strong>
+        <p>{reschedulePreview.previous_start_date}–{reschedulePreview.previous_end_date} moves to {reschedulePreview.next_start_date}–{reschedulePreview.next_end_date} ({reschedulePreview.day_delta > 0 ? `${reschedulePreview.day_delta} days later` : `${Math.abs(reschedulePreview.day_delta)} days earlier`}). Vehicle segments and recorded distances stay attached to their original assignments.</p>
+        <div className="table-panel"><table><thead><tr><th>Vehicle</th><th>Current segment</th><th>Proposed segment</th></tr></thead><tbody>{reschedulePreview.previous_assignments.map((assignment: any, index: number) => <tr key={`${assignment.vehicle_identification}-${index}`}><td>{cars.find((car) => car.identification === Number(assignment.vehicle_identification))?.name || `Vehicle #${assignment.vehicle_identification}`}</td><td>{assignment.start_date}–{assignment.end_date}</td><td>{reschedulePreview.next_assignments[index]?.start_date}–{reschedulePreview.next_assignments[index]?.end_date}</td></tr>)}</tbody></table></div>
+      </section>}
       <Field label="Vehicle">
         <select
           required

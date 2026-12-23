@@ -240,12 +240,14 @@ function App() {
     refresh();
   }, []);
   const openNew = (which: string) => {
+    setError("");
     setEditing(null);
     setNewRentalDraft(null);
     setModal(which);
   };
-  const openNewRental = (draft: any) => { setEditing(null); setNewRentalDraft(draft); setModal("rental"); };
+  const openNewRental = (draft: any) => { setError(""); setEditing(null); setNewRentalDraft(draft); setModal("rental"); };
   const openEdit = (which: string, row: any) => {
+    setError("");
     setNewRentalDraft(null);
     setEditing(row);
     setModal(which);
@@ -568,6 +570,7 @@ function App() {
                     : modal === "payment" ? "Record payment" : "Data & backups"
           }
           onClose={() => {
+            setError("");
             setModal("");
             setEditing(null);
             setNewRentalDraft(null);
@@ -593,6 +596,7 @@ function App() {
               }
               cars={cars}
               entities={entities}
+              saveError={error}
               onSave={(d) => save("rentals", d)}
               onCancel={requestModalClose}
             />

@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { addCalendarMonths, bookingSpanInRange, calendarRange, fleetCalendarRows } from "../src/fleetCalendar";
+import { addCalendarMonths, bookingSpanInRange, calendarRange, fleetCalendarRows, rentalFirstVehicleId, shiftRentalSchedule } from "../src/fleetCalendar";
+import { shouldPersistVehicleAssignments } from "../src/rentalAssignments";
 import type { Car, Rental } from "../src/model";
 
 const car = (identification: number): Car => ({ identification, name: `Car ${identification}`, make_model: "Test vehicle" } as Car);
@@ -63,4 +64,61 @@ test("same-day rental stays visible as one service-day booking", () => {
   const booking = result.rows[0].bookings[0];
   assert.equal(booking.status, "active");
   assert.deepEqual(bookingSpanInRange(booking.assignment, { start: "2026-12-10", end: "2026-12-13" }), { offsetDays: 1, durationDays: 1, start: "2026-12-11", end: "2026-12-11" });
+});
+
+test("rescheduling a multi-vehicle booking shifts every segment and preserves distances", () => {
+  const switched = rental({ vehicle_assignments_json: JSON.stringify([
+    { vehicle_identification: 1, start_date: "2026-12-07", end_date: "2026-12-11", kilometres: 120 },
+    { vehicle_identification: 2, start_date: "2026-12-11", end_date: "2026-12-17", start_km: 1200, end_km: 1390 },
+  ]) });
+  const moved = shiftRentalSchedule(switched, "2026-12-09", new Set([1, 2]));
+  assert.equal(moved.dayDelta, 2);
+  assert.equal(moved.rental.start_date, "2026-12-09");
+  assert.equal(moved.rental.end_date, "2026-12-19");
+  assert.deepEqual(JSON.parse(moved.rental.vehicle_assignments_json || "[]"), [
+    { vehicle_identification: 1, start_date: "2026-12-09", end_date: "2026-12-13", kilometres: 120 },
+    { vehicle_identification: 2, start_date: "2026-12-13", end_date: "2026-12-19", start_km: 1200, end_km: 1390 },
+  ]);
+});
+
+test("reschedule target vehicle follows the first validated assignment segment", () => {
+  const switched = rental({ vehicle_identification: 2, vehicle_assignments_json: JSON.stringify([
+    { vehicle_identification: 1, start_date: "2026-12-07", end_date: "2026-12-11" },
+    { vehicle_identification: 2, start_date: "2026-12-11", end_date: "2026-12-17" },
+  ]) });
+  assert.equal(rentalFirstVehicleId(switched), 1);
+  const moved = shiftRentalSchedule(switched, "2026-12-09", new Set([1, 2]));
+  assert.equal(moved.rental.vehicle_identification, 1);
+  assert.equal(rentalFirstVehicleId(moved.rental), moved.nextAssignments[0].vehicle_identification);
+});
+
+test("rescheduling a same-day booking preserves its one-day calendar presence", () => {
+  const sameDay = rental({ start_date: "2026-12-11", end_date: "2026-12-11" });
+  const moved = shiftRentalSchedule(sameDay, "2026-12-15", new Set([1]));
+  assert.equal(moved.rental.start_date, "2026-12-15");
+  assert.equal(moved.rental.end_date, "2026-12-15");
+  const result = fleetCalendarRows({ cars: [car(1)], rentals: [moved.rental], start: "2026-12-14", end: "2026-12-17", today: "2026-12-15" });
+  assert.equal(result.rows[0].bookings[0].status, "active");
+});
+
+test("rescheduling a one-segment explicit timeline preserves its distance fields", () => {
+  const explicit = rental({ vehicle_assignments_json: JSON.stringify([
+    { vehicle_identification: 1, start_date: "2026-12-07", end_date: "2026-12-17", kilometres: 255 },
+  ]) });
+  const moved = shiftRentalSchedule(explicit, "2026-12-08", new Set([1]));
+  assert.deepEqual(JSON.parse(moved.rental.vehicle_assignments_json || "[]"), [
+    { vehicle_identification: 1, start_date: "2026-12-08", end_date: "2026-12-18", kilometres: 255 },
+  ]);
+  assert.equal(shouldPersistVehicleAssignments(JSON.parse(moved.rental.vehicle_assignments_json || "[]")), true);
+});
+
+test("single-segment timelines are persisted when they contain measured or estimated distance", () => {
+  assert.equal(shouldPersistVehicleAssignments([{ vehicle_identification: 1, start_date: "2026-12-07", end_date: "2026-12-17", kilometres: 255 }]), true);
+  assert.equal(shouldPersistVehicleAssignments([{ vehicle_identification: 1, start_date: "2026-12-07", end_date: "2026-12-17", mileage_estimated: true }]), true);
+  assert.equal(shouldPersistVehicleAssignments([{ vehicle_identification: 1, start_date: "2026-12-07", end_date: "2026-12-17", start_km: null, end_km: null, kilometres: null }]), false);
+});
+
+test("rescheduling refuses malformed saved timelines and impossible target dates", () => {
+  assert.throws(() => shiftRentalSchedule(rental({ vehicle_assignments_json: "not-json" }), "2026-12-20", new Set([1])), /malformed/);
+  assert.throws(() => shiftRentalSchedule(rental(), "2026-02-30", new Set([1])), /valid start date/);
 });

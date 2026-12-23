@@ -68,3 +68,9 @@ export function validateVehicleAssignments(
 export function assignmentDays(assignment: Pick<VehicleAssignment, "start_date" | "end_date">) {
   return assignment.start_date === assignment.end_date ? 1 : Math.max(0, Math.round((Date.parse(`${assignment.end_date}T00:00:00Z`) - Date.parse(`${assignment.start_date}T00:00:00Z`)) / 86_400_000));
 }
+
+export function shouldPersistVehicleAssignments(assignments: ReadonlyArray<VehicleAssignment>) {
+  return assignments.length > 1 || assignments.some((assignment) =>
+    assignment.start_km != null || assignment.end_km != null || assignment.kilometres != null || assignment.mileage_estimated,
+  );
+}
