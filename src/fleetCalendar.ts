@@ -1,4 +1,5 @@
 import type { Car, Rental } from "./model";
+import { isValidIsoDate as calendarDateIsValid } from "./dateValidation";
 import { assignmentDays, validateVehicleAssignments, type VehicleAssignment } from "./rentalAssignments";
 
 export type FleetCalendarBooking = {
@@ -44,12 +45,6 @@ export function rentalFirstVehicleId(rental: Rental) {
     return Number(rental.vehicle_identification);
   }
 }
-
-const calendarDateIsValid = (value: string) => {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
-  const date = new Date(`${value}T00:00:00.000Z`);
-  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
-};
 
 const calendarDayDifference = (from: string, to: string) => {
   return Math.round((Date.parse(`${to}T00:00:00.000Z`) - Date.parse(`${from}T00:00:00.000Z`)) / 86_400_000);
