@@ -55,7 +55,7 @@ export function ActualChannelComparison({ bookings, availableVehicleDays, period
   return <section className="actual-channel-comparison" aria-labelledby="actual-channel-heading">
     <div className="panel">
       <h3 id="actual-channel-heading">Direct vs Turo · actuals</h3>
-      <p>{periodLabel}. Channel fees are disclosed separately and are not deducted again from net revenue. Vehicle ownership costs stay with their vehicle; the caller allocates shared costs across channels by rental activity.</p>
+      <p>{periodLabel}. Channel fees are disclosed separately and are not deducted again from net revenue. Each vehicle’s operating and insurance costs are allocated among only that vehicle’s channel rentals by rental days; depreciation follows the assignment segment. Channel cash flow is unavailable because receipts and payments are not linked to booking channel.</p>
       {result.invalidSourceRecordCount > 0 && <p role="status">{result.invalidSourceRecordCount} booking source value(s) are excluded until corrected.</p>}
     </div>
     <div className="hypothetical-grid">

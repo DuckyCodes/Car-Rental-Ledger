@@ -34,6 +34,8 @@ import { cashFlowMetricDetails } from "../financialMetricDefinitions";
 import { vehicleProfitabilityAlerts } from "../../reportAlerts";
 import { completedRentalDaysInPeriod, monthRangeBounds, monthKeysInclusive } from "../../reportPeriodRange";
 import { VehicleEquityTable } from "../reports/VehicleEquityTable";
+import { ActualChannelComparison } from "../reports/ActualChannelComparison";
+import { allocateVehicleCostsToChannelRentals } from "../../channelReportAllocation";
 
 type PageContext = {
   cars: Car[];
@@ -180,6 +182,34 @@ export function ReportsPage({ context }: { context: PageContext }) {
     ]),
   ).sort().reverse();
   const profitabilityAlerts = vehicleProfitabilityAlerts(performanceCars.map(vehiclePerformanceFor));
+  const channelSourceRows = monthRentals.map((segment: any) => {
+    const base = segment.__base_rental || segment;
+    const share = Number.isFinite(Number(segment.revenueShare)) ? Number(segment.revenueShare) : 1;
+    const fees = String(base.booking_source).toLowerCase() === "turo" && Number(base.turo_gross_income) > 0
+      ? [base.turo_fee, base.turo_provincial_sales_tax, base.turo_goods_services_tax, base.on_trip_charging_fee, base.post_trip_charging_fee]
+        .reduce((sum, value) => sum + Math.round(Math.max(0, Number(value || 0) * share) * 100), 0)
+      : 0;
+    const rentalDays = context.rentalDaysForSelectedPeriod(segment);
+    const netRevenueCents = Math.round(rentalRevenueForSelectedPeriod(segment) * 100);
+    return { segment, base, vehicleId: Number(segment.vehicle_identification), channel: String(base.booking_source), rentalDays,
+      netRevenueCents, feesCents: fees, depreciationCents: Math.round(rentalDepreciationForSelectedPeriod(segment) * 100), mileageKm: rentalDistance(segment) };
+  });
+  const channelCostRows = performanceCars.map((vehicle: Car) => {
+    const performance = vehiclePerformanceFor(vehicle);
+    const insurance = Number(context.insuranceCostForSelectedPeriod(vehicle) || 0);
+    return { vehicleId: vehicle.identification, operatingCostsCents: Math.round((Number(performance.operatingCosts || 0) - insurance) * 100), insuranceCostsCents: Math.round(insurance * 100) };
+  });
+  const channelRentalRows = channelSourceRows.map((row) => ({ vehicleId: row.vehicleId, channel: row.channel,
+    rentalDays: row.rentalDays, depreciationCents: row.depreciationCents }));
+  const channelAllocations = allocateVehicleCostsToChannelRentals(channelRentalRows, channelCostRows);
+  const actualChannelBookings = channelSourceRows.map((row, index) => {
+    const allocated = channelAllocations.get(channelRentalRows[index]);
+    return { bookingSource: row.channel, grossRevenueCents: row.netRevenueCents + row.feesCents,
+      netRevenueAfterRecordedChannelFeesCents: row.netRevenueCents, recordedChannelFeesCents: row.feesCents,
+      rentalDays: row.rentalDays, mileageKm: row.mileageKm,
+      operatingCostsCents: allocated?.operatingCostsCents ?? null, insuranceCostsCents: allocated?.insuranceCostsCents ?? null,
+      depreciationCents: allocated?.depreciationCents ?? null, cashFlowCents: null };
+  });
   return (
     <>
       <div className="hint-box accounting-warning">This report is an operational estimate based on bookings, configured recurring expenses, and vehicle schedules. It is not the posted accounting Profit and Loss or Cash Flow Statement; use the Accounting tab for those statements.</div>
@@ -679,6 +709,7 @@ export function ReportsPage({ context }: { context: PageContext }) {
             : "has no rental distance recorded in this period. Add readings after trips finish or review the assignment timeline; per-kilometre results remain unavailable."}
         </li>)}</ul>
       </section>}
+      {vehicleFilter === "all" && <ActualChannelComparison bookings={actualChannelBookings} availableVehicleDays={periodDays * performanceCars.length} periodLabel={calculationPeriod === "custom-range" ? `${reportMonthRange?.startMonth} through ${reportMonthRange?.endMonth}` : month === "all" ? "all time" : month} money={money} />}
       <div className="panel report-panel">
         <h3>Current vehicle equity snapshot</h3>
         <p>Uses the latest saved vehicle value and loan principal calculated through the current month. Equity is unavailable when either value or loan balance information is missing; negative equity is preserved.</p>
