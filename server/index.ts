@@ -933,6 +933,40 @@ app.post('/api/cars/:identification/restore', (req,res) => {
     return res.json(restored);
   } catch(error:any) { return res.status(Number(error?.statusCode)||400).json({error:error.message}); }
 });
+app.get('/api/rentals/recently-deleted', (_req,res) => {
+  try { requireRole('manager'); }
+  catch(error:any) { return res.status(403).json({error:error.message}); }
+  const rows=db.prepare('SELECT identification,renter,vehicle_identification,start_date,end_date,deleted_at FROM rentals WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC,identification DESC').all();
+  return res.json(rows);
+});
+app.post('/api/rentals/:identification/restore', (req,res) => {
+  const id=Number(req.params.identification);
+  if(!Number.isSafeInteger(id)||id<=0) return res.status(400).json({error:'Rental ID is invalid.'});
+  try { requireRole('manager'); }
+  catch(error:any) { return res.status(403).json({error:error.message}); }
+  try {
+    const restored=db.transaction(()=>{
+      const before:any=db.prepare('SELECT * FROM rentals WHERE identification=? AND deleted_at IS NOT NULL').get(id);
+      if(!before) { const error:any=new Error('Archived rental not found.'); error.statusCode=404; throw error; }
+      try {
+        validateRentalAssignmentsForSave(before,before.vehicle_assignments_json||'[]',id,false);
+      } catch(error:any) {
+        const conflict:any=new Error(`Rental cannot be restored until its vehicle availability conflict is resolved: ${error.message}`);
+        conflict.statusCode=409;
+        throw conflict;
+      }
+      db.prepare("UPDATE rentals SET deleted_at=NULL,accounting_review_status='unassigned' WHERE identification=? AND deleted_at IS NOT NULL").run(id);
+      const after:any=db.prepare('SELECT * FROM rentals WHERE identification=?').get(id);
+      const voidedPayments=Number((db.prepare("SELECT COUNT(*) AS count FROM rental_payments WHERE rental_identification=? AND status='void'").get(id) as any).count);
+      db.prepare('INSERT INTO rental_authorization_audit(actor_name,actor_role,action,rental_identification,previous_payload,new_payload,reason) VALUES (?,?,\'rental_restored\',?,?,?,?)')
+        .run(actorName,actorRole,id,JSON.stringify(before),JSON.stringify(after),'Archived rental restored; prior payments remain void and accounting requires review');
+      db.prepare("INSERT INTO source_record_audit(source_type,source_identification,action,previous_payload,new_payload,reason) VALUES ('rentals',?, 'updated',?,?,?)")
+        .run(id,JSON.stringify(before),JSON.stringify(after),'Archived rental restored; prior payments remain void and journal history was not changed');
+      return {rental:after,voided_payment_count: voidedPayments, accounting_review_required:true, journal_history_changed:false};
+    })();
+    return res.json(restored);
+  } catch(error:any) { return res.status(Number(error?.statusCode)||400).json({error:error.message}); }
+});
 app.get('/api/:table', (req,res) => { const t=req.params.table; if(!allowed.has(t)) return res.status(404).json({error:'Not found'}); const where=['cars','rentals','expenses'].includes(t)?'WHERE deleted_at IS NULL':''; const rows=db.prepare(`SELECT * FROM ${t} ${where} ORDER BY identification DESC`).all(); res.json(rows); });
 app.get('/api/rentals/:identification/monthly-ledger', (req,res) => {
   const id=Number(req.params.identification);
