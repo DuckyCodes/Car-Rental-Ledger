@@ -1,4 +1,6 @@
 import { Metric, Empty } from "../Ui";
+import { useState } from "react";
+import { api } from "../../api";
 import {
   Activity,
   ArrowDownToLine,
@@ -40,6 +42,10 @@ type PageContext = {
 };
 
 export function ValuationsPage({ context }: { context: PageContext }) {
+  const [archivedValuations, setArchivedValuations] = useState<{ identification: number; vehicle_identification: number; vehicle_name: string | null; date: string; market_value: number; deleted_at: string }[]>([]);
+  const [archivedValuationsLoaded, setArchivedValuationsLoaded] = useState(false);
+  const [archivedValuationsError, setArchivedValuationsError] = useState("");
+  const [restoringValuationId, setRestoringValuationId] = useState<number | null>(null);
   const {
     month,
     monthRentals,
@@ -111,6 +117,25 @@ export function ValuationsPage({ context }: { context: PageContext }) {
     vehicleCostSummary,
     publicEstimates,
   } = context;
+  const loadArchivedValuations = async () => {
+    setArchivedValuationsError("");
+    setArchivedValuationsLoaded(false);
+    try {
+      setArchivedValuations(await api<typeof archivedValuations>("/valuations/recently-deleted"));
+      setArchivedValuationsLoaded(true);
+    } catch (error: any) { setArchivedValuationsError(error.message || "Could not load archived valuations."); }
+  };
+  const restoreArchivedValuation = async (valuation: typeof archivedValuations[number]) => {
+    if (!window.confirm(`Restore valuation #${valuation.identification} for ${valuation.vehicle_name || `vehicle #${valuation.vehicle_identification}`}?`)) return;
+    setRestoringValuationId(valuation.identification);
+    setArchivedValuationsError("");
+    try {
+      await api(`/valuations/${valuation.identification}/restore`, { method: "POST" });
+      await refresh();
+      await loadArchivedValuations();
+    } catch (error: any) { setArchivedValuationsError(error.message || "Could not restore this valuation."); }
+    finally { setRestoringValuationId(null); }
+  };
   return (
     <>
       <div className="toolbar">
@@ -137,6 +162,18 @@ export function ValuationsPage({ context }: { context: PageContext }) {
           </p>
         </div>
       </div>
+      <details className="panel secondary-workflows" onToggle={(event) => { if (event.currentTarget.open) void loadArchivedValuations(); }}>
+        <summary>Recently deleted valuations</summary>
+        <div className="secondary-workflows-content">
+          <p>Restore an archived valuation entry. This does not change the vehicle record or accounting journals.</p>
+          {archivedValuationsError && <p className="error-banner" role="alert">{archivedValuationsError}</p>}
+          {!archivedValuationsLoaded && !archivedValuationsError && <p className="cell-sub">Loading archived valuations…</p>}
+          {archivedValuationsLoaded && archivedValuations.length === 0 && <p className="empty-inline">No archived valuations.</p>}
+          {archivedValuationsLoaded && archivedValuations.length > 0 && <div className="table-panel"><table><thead><tr><th>Vehicle</th><th>Date</th><th>Market value</th><th>Archived</th><th>Action</th></tr></thead><tbody>
+            {archivedValuations.map((valuation) => <tr key={valuation.identification}><td>{valuation.vehicle_name || `Vehicle #${valuation.vehicle_identification}`}<span className="cell-sub">#{valuation.identification}</span></td><td>{valuation.date}</td><td>{money(num(valuation.market_value))}</td><td>{valuation.deleted_at}</td><td><button type="button" className="secondary compact-button" disabled={restoringValuationId !== null} onClick={() => void restoreArchivedValuation(valuation)}>{restoringValuationId === valuation.identification ? "Restoring…" : "Restore valuation"}</button></td></tr>)}
+          </tbody></table></div>}
+        </div>
+      </details>
       <div className="panel table-panel">
         <table>
           <thead>
