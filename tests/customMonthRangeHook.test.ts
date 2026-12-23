@@ -85,3 +85,18 @@ test("whole-month range reconciles service allocation, recurring costs, insuranc
   assert.equal(range.totalLoanBalance, range.loanStateThroughMonth(car, "2027-02").balance);
   assert.notEqual(range.totalLoanBalance, january.totalLoanBalance + february.totalLoanBalance);
 });
+
+test("vehicle-owned loan, insurance, and recurring costs stay with their vehicle after a rental swap", () => {
+  const february = calculate("2027-02");
+  const originalVehicle = february.vehiclePerformanceFor(car);
+  const rentalVehicle = february.vehiclePerformanceFor(switchedCar);
+
+  assert.equal(originalVehicle.revenue, 0);
+  assert.ok(rentalVehicle.revenue > 0);
+  assert.ok(originalVehicle.loanBalance > 0);
+  assert.ok(originalVehicle.principal > 0);
+  assert.equal(rentalVehicle.loanBalance, 0);
+  assert.equal(rentalVehicle.principal, 0);
+  assert.ok(originalVehicle.operatingCosts >= 140, "car 1 retains its monthly insurance and assigned recurring cost");
+  assert.equal(rentalVehicle.operatingCosts, 0, "car 2 does not inherit car 1 ownership costs from the rental swap");
+});
