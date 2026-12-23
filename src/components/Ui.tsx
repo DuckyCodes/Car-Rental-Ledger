@@ -2,8 +2,8 @@ import { CarFront, Info, Plus, X } from "lucide-react";
 import { useEffect, useRef } from "react";
 import type { ReactNode } from "react";
 
-const modalCloseStack: Array<() => void> = [];
-export function requestModalClose() { modalCloseStack.at(-1)?.(); }
+const modalCloseStack: Array<() => boolean> = [];
+export function requestModalClose() { return modalCloseStack.at(-1)?.() ?? true; }
 
 export type CalculationDetail = { label: string; value: string };
 
@@ -141,8 +141,9 @@ export function Modal({
     const requestClose = () => {
       const current = JSON.stringify(snapshot());
       const initial = initialFormState.current;
-      if (initial !== null && current !== initial && !window.confirm("You have unsaved changes. Close without saving?")) return;
+      if (initial !== null && current !== initial && !window.confirm("You have unsaved changes. Close without saving?")) return false;
       closeRef.current();
+      return true;
     };
     modalCloseStack.push(requestClose);
     const first = dialog?.querySelector<HTMLElement>('button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])');

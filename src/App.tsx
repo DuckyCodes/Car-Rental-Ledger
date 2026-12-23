@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { CalculationModal, Metric, Empty, Modal, requestModalClose } from "./components/Ui";
+import { useUnsavedChangesInOtherTabs } from "./hooks/useUnsavedTabChanges";
 import {
   Activity,
   ArrowDownToLine,
@@ -53,6 +54,7 @@ import {
 } from "./components/forms";
 function App() {
   const [tab, setTab] = useState<Tab>("Overview");
+  const hasUnsavedChangesInOtherTabs = useUnsavedChangesInOtherTabs();
   const [depreciationCarIdentification, setDepreciationCarIdentification] =
     useState(0);
   const [cars, setCars] = useState<Car[]>([]);
@@ -248,6 +250,10 @@ function App() {
     setEditing(row);
     setModal(which);
   };
+  const navigateToTab = (nextTab: Tab) => {
+    if (modal && !requestModalClose()) return;
+    setTab(nextTab);
+  };
   async function save(table: string, data: any) {
     try {
       if (editing?.identification)
@@ -365,7 +371,7 @@ function App() {
     valuations,
     entities,
     publicEstimates,
-    setTab,
+    setTab: navigateToTab,
     openNew,
     openNewRental,
     openEdit,
@@ -461,11 +467,12 @@ function App() {
     <div className="app-shell">
       <AppSidebar
         tab={tab}
-        setTab={setTab}
+        setTab={navigateToTab}
         expensesCount={expenses.length}
         openData={() => setModal("data")}
       />
       <main className="main">
+        {hasUnsavedChangesInOtherTabs && <div className="hint-box accounting-warning" role="status">A record form in another Rental Ledger tab has unsaved changes. Finish or discard it before editing the same records here.</div>}
         <header className="topbar">
           <div>
             <div className="eyebrow">FLEET MANAGEMENT / FINANCES</div>

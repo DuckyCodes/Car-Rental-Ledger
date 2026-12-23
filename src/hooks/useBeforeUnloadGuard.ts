@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { useBroadcastUnsavedForm } from "./useUnsavedTabChanges";
 
 type BeforeUnloadTarget = Pick<Window, "addEventListener" | "removeEventListener">;
 
@@ -14,5 +15,6 @@ export function registerBeforeUnloadGuard(target: BeforeUnloadTarget, isDirty: b
 }
 
 export function useBeforeUnloadGuard(isDirty: boolean) {
+  useBroadcastUnsavedForm(isDirty);
   useEffect(() => registerBeforeUnloadGuard(window, isDirty), [isDirty]);
 }
