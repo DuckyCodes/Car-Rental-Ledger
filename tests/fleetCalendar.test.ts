@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { addCalendarMonths, bookingSpanInRange, calendarRange, fleetCalendarRows, rentalFirstVehicleId, shiftRentalSchedule } from "../src/fleetCalendar";
+import { addCalendarMonths, bookingSpanInRange, calendarAssignmentDateDescription, calendarRange, fleetCalendarRows, rentalFirstVehicleId, shiftRentalSchedule } from "../src/fleetCalendar";
 import { shouldPersistVehicleAssignments } from "../src/rentalAssignments";
 import type { Car, Rental } from "../src/model";
 
@@ -64,6 +64,21 @@ test("same-day rental stays visible as one service-day booking", () => {
   const booking = result.rows[0].bookings[0];
   assert.equal(booking.status, "active");
   assert.deepEqual(bookingSpanInRange(booking.assignment, { start: "2026-12-10", end: "2026-12-13" }), { offsetDays: 1, durationDays: 1, start: "2026-12-11", end: "2026-12-11" });
+});
+
+test("calendar booking labels distinguish pickup, exclusive return/handoff, and same-day service dates", () => {
+  assert.equal(
+    calendarAssignmentDateDescription({ start_date: "2026-12-10", end_date: "2026-12-15" }, { start_date: "2026-12-10", end_date: "2026-12-12" }),
+    "Pickup: 2026-12-10; Vehicle handoff: 2026-12-12 (exclusive; last occupied date 2026-12-11)",
+  );
+  assert.equal(
+    calendarAssignmentDateDescription({ start_date: "2026-12-10", end_date: "2026-12-15" }, { start_date: "2026-12-12", end_date: "2026-12-15" }),
+    "Vehicle handoff starts: 2026-12-12; Return: 2026-12-15 (exclusive; last occupied date 2026-12-14)",
+  );
+  assert.equal(
+    calendarAssignmentDateDescription({ start_date: "2026-12-12", end_date: "2026-12-12" }, { start_date: "2026-12-12", end_date: "2026-12-12" }),
+    "Pickup and return: 2026-12-12 (same-day rental; occupies this service date)",
+  );
 });
 
 test("rescheduling a multi-vehicle booking shifts every segment and preserves distances", () => {

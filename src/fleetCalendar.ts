@@ -10,6 +10,7 @@ export type FleetCalendarBooking = {
 
 export type FleetCalendarRow = { car: Car; bookings: FleetCalendarBooking[] };
 export type InvalidCalendarAssignment = { rental_identification: number; reason: string };
+export type CalendarAvailabilityBlock = { vehicle_identification: number; start_date: string; end_date: string; status: "active" | "cancelled" };
 
 export const addCalendarDays = (date: string, days: number) => {
   const value = new Date(`${date}T00:00:00.000Z`);
@@ -141,10 +142,67 @@ export function fleetCalendarRows(input: {
   };
 }
 
+/** Find cars free for every service date in the inclusive requested range. */
+export function findVehiclesAvailableDuring(input: {
+  cars: Car[];
+  rentals: Rental[];
+  blocks: CalendarAvailabilityBlock[];
+  start: string;
+  through: string;
+  cancelledRentalIds?: ReadonlySet<number>;
+}): { availableVehicleIds: number[]; invalidRentalIds: number[] } {
+  if (!calendarDateIsValid(input.start) || !calendarDateIsValid(input.through) || input.through < input.start)
+    return { availableVehicleIds: [], invalidRentalIds: [] };
+
+  const queryEnd = addCalendarDays(input.through, 1);
+  const cancelled = input.cancelledRentalIds || new Set<number>();
+  const invalidRentalIds: number[] = [];
+  const unavailableVehicleIds = new Set<number>();
+  const overlaps = (start: string, end: string) => {
+    const occupiedEnd = end === start ? addCalendarDays(end, 1) : end;
+    return start < queryEnd && input.start < occupiedEnd;
+  };
+  const vehicleIds = new Set(input.cars.map((car) => car.identification));
+
+  for (const rental of input.rentals) {
+    if (cancelled.has(rental.identification)) continue;
+    const checked = validateVehicleAssignments(rental, rental.vehicle_assignments_json || "[]", vehicleIds);
+    if (!checked.valid) {
+      const datesAreValid = calendarDateIsValid(rental.start_date) && calendarDateIsValid(rental.end_date) && rental.end_date >= rental.start_date;
+      if (!datesAreValid || overlaps(rental.start_date, rental.end_date)) {
+        invalidRentalIds.push(rental.identification);
+        for (const car of input.cars) unavailableVehicleIds.add(car.identification);
+      }
+      continue;
+    }
+    for (const assignment of checked.assignments) {
+      if (overlaps(assignment.start_date, assignment.end_date)) unavailableVehicleIds.add(assignment.vehicle_identification);
+    }
+  }
+
+  for (const block of input.blocks) {
+    if (block.status === "active" && overlaps(block.start_date, block.end_date)) unavailableVehicleIds.add(block.vehicle_identification);
+  }
+
+  return {
+    availableVehicleIds: input.cars.filter((car) => !unavailableVehicleIds.has(car.identification)).map((car) => car.identification),
+    invalidRentalIds,
+  };
+}
+
 export function bookingSpanInRange(assignment: VehicleAssignment, range: { start: string; end: string }) {
   const start = assignment.start_date > range.start ? assignment.start_date : range.start;
   const end = assignment.end_date < range.end ? assignment.end_date : range.end;
   const offsetDays = assignmentDays({ start_date: range.start, end_date: start });
   const durationDays = assignmentDays({ start_date: start, end_date: end });
   return { start, end, offsetDays, durationDays };
+}
+
+export function calendarAssignmentDateDescription(rental: Pick<Rental, "start_date" | "end_date">, assignment: Pick<VehicleAssignment, "start_date" | "end_date">) {
+  if (rental.start_date === rental.end_date && assignment.start_date === assignment.end_date)
+    return `Pickup and return: ${assignment.start_date} (same-day rental; occupies this service date)`;
+
+  const pickupLabel = assignment.start_date === rental.start_date ? "Pickup" : "Vehicle handoff starts";
+  const returnLabel = assignment.end_date === rental.end_date ? "Return" : "Vehicle handoff";
+  return `${pickupLabel}: ${assignment.start_date}; ${returnLabel}: ${assignment.end_date} (exclusive; last occupied date ${addCalendarDays(assignment.end_date, -1)})`;
 }
