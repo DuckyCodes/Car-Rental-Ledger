@@ -1,6 +1,7 @@
 import { CarFront } from "lucide-react";
 import { money } from "../../model";
 import type { Car, VehiclePerformance } from "../../model";
+import { vehicleUnitEconomics } from "../../vehicleUnitEconomics";
 
 type Props = {
   cars: Car[];
@@ -51,6 +52,7 @@ export function VehicleProfitabilityBreakdown({
     <div className="vehicle-profitability-list">
       {cars.map((car) => {
         const performance = vehiclePerformanceFor(car);
+        const unitEconomics = vehicleUnitEconomics(performance);
         const vehicleLabel =
           car.name || `${car.make_model} ${car.year || ""}`.trim();
         const profitTone = performance.estimatedProfit >= 0 ? "positive" : "negative";
@@ -121,6 +123,9 @@ export function VehicleProfitabilityBreakdown({
                 <Detail label="Daily average kilometres" value={`${Math.round(performance.averageDailyKilometres).toLocaleString()} km`} hint="Per rental day" />
                 <Detail label="Average booking length" value={`${performance.averageBookingLength.toFixed(1)} days`} hint="Per booking" />
                 <Detail label="Revenue per kilometre" value={money(performance.revenuePerKilometre)} hint="Average earned per km" />
+                <Detail label="Operating cost per rental km" value={unitEconomics.operatingCostPerRentalKm == null ? "N/A" : `${money(unitEconomics.operatingCostPerRentalKm)}/km`} hint="Selected-period operating costs ÷ assigned rental km" />
+                <Detail label="Estimated profit per rental km" value={unitEconomics.estimatedProfitPerRentalKm == null ? "N/A" : `${money(unitEconomics.estimatedProfitPerRentalKm)}/km`} hint="Selected-period estimated profit ÷ assigned rental km" tone={unitEconomics.estimatedProfitPerRentalKm == null ? "" : unitEconomics.estimatedProfitPerRentalKm >= 0 ? "positive" : "negative"} />
+                <Detail label="Estimated profit per rental day" value={unitEconomics.estimatedProfitPerRentalDay == null ? "N/A" : `${money(unitEconomics.estimatedProfitPerRentalDay)}/day`} hint="Selected-period estimated profit ÷ assigned rental days" tone={unitEconomics.estimatedProfitPerRentalDay == null ? "" : unitEconomics.estimatedProfitPerRentalDay >= 0 ? "positive" : "negative"} />
               </div>
             </div>
 
@@ -137,7 +142,7 @@ export function VehicleProfitabilityBreakdown({
                 <Detail label="Completed cash flow" value={money(performance.completedCashFlow)} hint={`${performance.completedCashFlowMargin.toFixed(1)}% after loan payments`} tone={performance.completedCashFlow >= 0 ? "positive" : "negative"} />
                 <Detail label="Cash flow after loan payments" value={money(performance.cashFlow)} hint={`${performance.cashFlowMargin.toFixed(1)}% of booked revenue`} tone={cashFlowTone} />
                 <Detail label="Cash-flow margin" value={`${performance.cashFlowMargin.toFixed(1)}%`} hint="Cash flow as a share of booked revenue" tone={performance.cashFlowMargin >= 0 ? "positive" : "negative"} />
-                <Detail label="Distance recorded" value={`${performance.rentalKm.toLocaleString()} km`} hint={`Current odometer ${performance.currentOdometer.toLocaleString()} km`} />
+                <Detail label="Rental distance" value={`${performance.rentalKm.toLocaleString()} km`} hint={`${Math.max(0, performance.rentalKm - performance.estimatedRentalKm).toLocaleString()} km recorded · ${performance.estimatedRentalKm.toLocaleString()} km estimated`} />
                 <Detail label="Estimated depreciation" value={money(performance.depreciation)} hint={`${performance.completedRentalDays} completed rental days`} />
               </div>
             </div>
