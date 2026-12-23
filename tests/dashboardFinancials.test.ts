@@ -28,12 +28,13 @@ const expense = (overrides: Partial<Expense> = {}): Expense => ({
 const tx = (type: string, amount_cents: number, source_type: "rental" | "expense" | "insurance", source_id: number, extra: Partial<DashboardTransaction> = {}): DashboardTransaction => ({
   transaction_date: "2026-12-20", type, amount_cents, source_type, source_id, vehicle_identification: 1, status: "posted", ...extra,
 });
-const calc = (options: { rentals?: Rental[]; expenses?: Expense[]; transactions?: DashboardTransaction[]; recognized?: { rental_identification: number; vehicle_identification: number; month: string; revenue_cents: number }[]; otherCashFlows?: { transaction_date: string; vehicle_identification: number | null; amount_cents: number }[]; availabilityBlocks?: FleetAvailabilityBlock[]; period?: string; today?: string; cancelled?: number[]; cars?: Car[]; rentalValue?: (r: Rental) => number } = {}) => calculateDashboardFinancials({
+const calc = (options: { rentals?: Rental[]; expenses?: Expense[]; transactions?: DashboardTransaction[]; recognized?: { rental_identification: number; vehicle_identification: number; month: string; revenue_cents: number }[]; otherCashFlows?: { transaction_date: string; vehicle_identification: number | null; amount_cents: number }[]; availabilityBlocks?: FleetAvailabilityBlock[]; period?: string; today?: string; cancelled?: number[]; cars?: Car[]; vehicleFilter?: string; rentalValue?: (r: Rental) => number } = {}) => calculateDashboardFinancials({
   cars: options.cars || [car()], rentals: options.rentals || [rental()], expenses: options.expenses || [], transactions: options.transactions || [],
   recognizedRentalRevenue: options.recognized,
   otherCashFlows: options.otherCashFlows,
   availabilityBlocks: options.availabilityBlocks,
   period: options.period || "2026-12", today: options.today || "2026-12-31", cancelledRentalIds: options.cancelled,
+  vehicleId: options.vehicleFilter || "all",
   rentalValue: options.rentalValue || ((r) => Number(r.direct_total_income || 0)),
 });
 
@@ -252,10 +253,57 @@ test("confirmed future revenue follows selected periods and assignment service d
   const december = calc({ rentals, cars: [car(1), car(2)], period: "2026-12", today: "2026-12-20" });
   const january = calc({ rentals: [switched], cars: [car(1), car(2)], period: "2027-01", today: "2026-12-20" });
   const allFuture = calc({ rentals: [switched], cars: [car(1), car(2)], period: "all", today: "2026-12-20" });
+  const firstVehicle = calc({ rentals: [switched], cars: [car(1), car(2)], period: "all", today: "2026-12-20", vehicleFilter: "1" });
+  const secondVehicle = calc({ rentals: [switched], cars: [car(1), car(2)], period: "all", today: "2026-12-20", vehicleFilter: "2" });
   assert.equal(december.confirmedFutureRevenueCents, 76_000);
   assert.equal(january.confirmedFutureRevenueCents, 78_000);
   assert.equal(allFuture.confirmedFutureRevenueCents, 144_000);
   assert.equal(december.forecastRevenueCents, 144_000);
+  assert.equal(firstVehicle.confirmedFutureRevenueCents, 24_000);
+  assert.equal(secondVehicle.confirmedFutureRevenueCents, 120_000);
+  assert.equal(firstVehicle.confirmedFutureRevenueCents + secondVehicle.confirmedFutureRevenueCents, allFuture.confirmedFutureRevenueCents);
+  assert.equal(firstVehicle.forecastRevenueCents + secondVehicle.forecastRevenueCents, allFuture.forecastRevenueCents);
+});
+
+test("switched rental cash and receivables are counted once at fleet level", () => {
+  const switched = rental({ identification: 44, start_date: "2026-12-15", end_date: "2027-01-14", direct_total_income: 1800,
+    accounting_review_status: "confirmed", vehicle_assignments_json: JSON.stringify([
+      { vehicle_identification: 1, start_date: "2026-12-15", end_date: "2026-12-25" },
+      { vehicle_identification: 2, start_date: "2026-12-25", end_date: "2027-01-14" },
+    ]) });
+  const result = calc({ rentals: [switched], cars: [car(1), car(2)], today: "2026-12-20", period: "all",
+    transactions: [tx("rental_receipt", 50_000, "rental", switched.identification)] });
+
+  assert.equal(result.outstandingCents, 130_000);
+  assert.equal(result.earnedUnpaidCents, 52_000);
+  assert.equal(result.futureCents, 78_000);
+  assert.equal(result.activeCount, 1);
+  assert.equal(result.activeRentalRows.length, 1);
+  assert.equal(result.activeRentalRows[0].totalCents, 180_000);
+  assert.equal(result.activeRentalRows[0].collectedCents, 50_000);
+  assert.equal(result.activeRentalRows[0].outstandingCents, 130_000);
+  assert.equal(result.activeRentalRows[0].vehicleLabel, "Car 1, Car 2");
+});
+
+test("vehicle-filtered switched rentals keep booking cash and receivables unallocated", () => {
+  const switched = rental({ identification: 45, start_date: "2026-12-15", end_date: "2027-01-14", direct_total_income: 1800,
+    accounting_review_status: "confirmed", vehicle_assignments_json: JSON.stringify([
+      { vehicle_identification: 1, start_date: "2026-12-15", end_date: "2026-12-25" },
+      { vehicle_identification: 2, start_date: "2026-12-25", end_date: "2027-01-14" },
+    ]) });
+  const result = calc({ rentals: [switched], cars: [car(1), car(2)], today: "2026-12-20", period: "all", vehicleFilter: "1",
+    transactions: [tx("rental_receipt", 50_000, "rental", switched.identification)] });
+
+  assert.equal(result.activeCount, 1);
+  assert.equal(result.activeRentalRows.length, 1);
+  assert.equal(result.activeRentalRows[0].totalCents, 60_000);
+  assert.equal(result.activeRentalRows[0].collectedCents, null);
+  assert.equal(result.activeRentalRows[0].outstandingCents, null);
+  assert.equal(result.rentalCollected, null);
+  assert.equal(result.outstandingCents, null);
+  assert.equal(result.earnedUnpaidCents, null);
+  assert.equal(result.futureCents, null);
+  assert.equal(result.netCashFlowCents, null);
 });
 
 test("confirmed future revenue excludes canceled and unconfirmed bookings", () => {
