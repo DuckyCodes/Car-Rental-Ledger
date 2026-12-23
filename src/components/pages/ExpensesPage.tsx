@@ -33,6 +33,7 @@ import type { AccountingEntity } from "../../model";
 import { ExpensePaymentPanel } from "./ExpensePaymentPanel";
 import { orderExpenses, type ExpenseSortMode } from "../../expenseOrdering";
 import { archiveExpenseBatch } from "../../expenseBulkArchive";
+import { appendExpenseNoteBatch } from "../../expenseBulkNotes";
 
 type PageContext = {
   cars: Car[];
@@ -57,6 +58,12 @@ export function ExpensesPage({ context }: { context: PageContext }) {
   const [bulkArchiveSummary, setBulkArchiveSummary] = useState("");
   const [bulkArchiveError, setBulkArchiveError] = useState("");
   const [bulkArchiveRefreshError, setBulkArchiveRefreshError] = useState("");
+  const [bulkNoteOpen, setBulkNoteOpen] = useState(false);
+  const [bulkNoteDraft, setBulkNoteDraft] = useState("");
+  const [appendingExpenseNotes, setAppendingExpenseNotes] = useState(false);
+  const [bulkNoteSummary, setBulkNoteSummary] = useState("");
+  const [bulkNoteError, setBulkNoteError] = useState("");
+  const [bulkNoteRefreshError, setBulkNoteRefreshError] = useState("");
   const [archivedExpensesOpen, setArchivedExpensesOpen] = useState(false);
   const {
     month,
@@ -185,6 +192,41 @@ export function ExpensesPage({ context }: { context: PageContext }) {
     if (!window.confirm(`Archive expense #${expense.identification}? This reverses active accounting journal entries and voids posted expense payments while preserving their history. Restoring it reopens the expense for accounting review.`)) return;
     await runExpenseArchive([expense.identification]);
   };
+  const appendNotesToSelectedExpenses = async () => {
+    const identifiers = selectedVisibleExpenses.map((expense) => expense.identification);
+    if (!identifiers.length || appendingExpenseNotes) return;
+    setAppendingExpenseNotes(true);
+    setBulkNoteSummary("");
+    setBulkNoteError("");
+    setBulkNoteRefreshError("");
+    try {
+      const result = await appendExpenseNoteBatch(identifiers, bulkNoteDraft, async (identification, note) => {
+        try {
+          await api(`/expenses/${identification}/notes`, { method: "PATCH", body: JSON.stringify({ note }) });
+        } catch (error: any) {
+          if (String(error.message || "").toLowerCase().includes("manager")) throw new Error("Manager access required to add expense notes.");
+          throw error;
+        }
+      });
+      const appendedIds = new Set(result.appended);
+      setSelectedExpenseIds((current) => new Set([...current].filter((identification) => !appendedIds.has(identification))));
+      setBulkNoteSummary(`${result.appended.length} expense note${result.appended.length === 1 ? "" : "s"} appended.${result.failed.length ? ` ${result.failed.length} failed; those expenses remain selected.` : ""}`);
+      setBulkNoteError(result.failed.map((failure) => `Expense #${failure.identification}: ${failure.error}`).join(" "));
+      if (result.appended.length > 0) {
+        try {
+          await refresh();
+        } catch (error: any) {
+          setBulkNoteRefreshError(error.message || "Notes were appended, but the ledger could not refresh.");
+        }
+      }
+      if (result.failed.length === 0) {
+        setBulkNoteOpen(false);
+        setBulkNoteDraft("");
+      }
+    } finally {
+      setAppendingExpenseNotes(false);
+    }
+  };
   return (
     <>
       <div className="toolbar">
@@ -248,10 +290,16 @@ export function ExpensesPage({ context }: { context: PageContext }) {
         <button type="button" className="secondary compact-button" disabled={selectedVisibleExpenses.length === 0 || archivingExpenses} onClick={() => void archiveSelectedExpenses()}>
           <Trash2 size={14} />{archivingExpenses ? "Archiving…" : `Archive selected (${selectedVisibleExpenses.length})`}
         </button>
+        <button type="button" className="secondary compact-button" disabled={selectedVisibleExpenses.length === 0 || archivingExpenses || appendingExpenseNotes} onClick={() => { setBulkNoteDraft(""); setBulkNoteSummary(""); setBulkNoteError(""); setBulkNoteRefreshError(""); setBulkNoteOpen(true); }}>
+          Append note ({selectedVisibleExpenses.length})
+        </button>
       </div>
       {bulkArchiveSummary && <p className="expense-bulk-status" role="status">{bulkArchiveSummary}</p>}
       {bulkArchiveError && <p className="error-banner expense-bulk-error" role="alert">{bulkArchiveError}</p>}
       {bulkArchiveRefreshError && <p className="error-banner expense-bulk-error" role="alert">{bulkArchiveRefreshError}</p>}
+      {bulkNoteSummary && <p className="expense-bulk-status" role="status">{bulkNoteSummary}</p>}
+      {bulkNoteError && <p className="error-banner expense-bulk-error" role="alert">{bulkNoteError}</p>}
+      {bulkNoteRefreshError && <p className="error-banner expense-bulk-error" role="alert">{bulkNoteRefreshError}</p>}
       <div className="expense-totals">
         <div>
           <span>Visible transactions</span>
@@ -381,6 +429,15 @@ export function ExpensesPage({ context }: { context: PageContext }) {
       </div>
       {paymentExpenseId !== null && <Modal title={`Expense payments · #${paymentExpenseId}`} onClose={() => setPaymentExpenseId(null)}>
         <ExpensePaymentPanel expenseId={paymentExpenseId} entities={entities as AccountingEntity[]} onChanged={refresh} />
+      </Modal>}
+      {bulkNoteOpen && <Modal title="Append note to selected expenses" onClose={() => { if (!appendingExpenseNotes) setBulkNoteOpen(false); }}>
+        <p>Append this note to {selectedVisibleExpenses.length} selected expense{selectedVisibleExpenses.length === 1 ? "" : "s"}. Existing notes will be kept. This action does not change amounts, dates, payments, or accounting entries.</p>
+        <label className="field"><span>Note to append</span><textarea value={bulkNoteDraft} maxLength={500} rows={4} onChange={(event) => setBulkNoteDraft(event.target.value)} placeholder="For example: Receipt verified on Dec 18" /></label>
+        <p className="cell-sub">{bulkNoteDraft.length}/500 characters · Manager access required</p>
+        {bulkNoteSummary && <p role="status">{bulkNoteSummary}</p>}
+        {bulkNoteError && <p className="error-banner" role="alert">{bulkNoteError}</p>}
+        {bulkNoteRefreshError && <p className="error-banner" role="alert">{bulkNoteRefreshError}</p>}
+        <div className="modal-actions"><button type="button" className="secondary" disabled={appendingExpenseNotes} onClick={() => setBulkNoteOpen(false)}>Cancel</button><button type="button" disabled={appendingExpenseNotes || !bulkNoteDraft.trim() || selectedVisibleExpenses.length === 0} onClick={() => void appendNotesToSelectedExpenses()}>{appendingExpenseNotes ? "Appending…" : `Append to ${selectedVisibleExpenses.length} expense${selectedVisibleExpenses.length === 1 ? "" : "s"}`}</button></div>
       </Modal>}
     </>
   );

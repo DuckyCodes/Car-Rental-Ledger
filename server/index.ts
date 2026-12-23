@@ -1136,6 +1136,32 @@ app.post('/api/:table', (req,res,next) => {
     res.json(result);
   } catch(e:any) { res.status(400).json({error:e.message}); }
 });
+app.patch('/api/expenses/:identification/notes', (req,res) => {
+  try {
+    requireRole('manager');
+    const identification=Number(req.params.identification);
+    if(!Number.isSafeInteger(identification)||identification<=0) return res.status(400).json({error:'Expense ID must be a positive safe integer'});
+    if(!req.body||typeof req.body!=='object'||Array.isArray(req.body)) return res.status(400).json({error:'Request body must be an object'});
+    if(typeof req.body.note!=='string') return res.status(400).json({error:'Note must be text'});
+    const note=String(req.body.note).trim();
+    if(!note||note.length>500) return res.status(400).json({error:'Enter a note between 1 and 500 characters'});
+    const result=db.transaction(()=>{
+      const before:any=db.prepare('SELECT * FROM expenses WHERE identification=? AND deleted_at IS NULL').get(identification);
+      if(!before) throw Object.assign(new Error('Expense not found'),{status:404});
+      const previousNotes=String(before.notes||'');
+      const notes=previousNotes?`${previousNotes}\n${note}`:note;
+      if(notes.length>10000) throw Object.assign(new Error('Existing notes are at the maximum length; shorten them before appending'),{status:400});
+      db.prepare('UPDATE expenses SET notes=? WHERE identification=? AND deleted_at IS NULL').run(notes,identification);
+      db.prepare('INSERT INTO source_record_audit(source_type,source_identification,action,previous_payload,new_payload,reason) VALUES (?,?,?,?,?,?)')
+        .run('expense',identification,'updated',JSON.stringify({notes:previousNotes}),JSON.stringify({notes}), 'Bulk expense note appended');
+      return {identification,notes};
+    })();
+    res.json(result);
+  } catch(e:any) {
+    const status=Number(e.status)||(String(e.message||'').includes('requires manager')?403:400);
+    res.status(status).json({error:e.message||'Could not append expense note'});
+  }
+});
 app.put('/api/:table/:identification', (req,res) => {
   const t=req.params.table;
   if(!allowed.has(t)) return res.status(404).json({error:'Not found'});
