@@ -80,19 +80,21 @@ test("keep versus sell separates operating profit from principal and includes la
     replacementDownPaymentCents: 500_000,
     replacementMonthlyOperatingCashBeforeFinancingCents: 42_000,
     replacementMonthlyDepreciationCents: 7_000, replacementMonthlyLoanInterestCents: 3_500,
+    replacementMonthlyPrincipalPaydownCents: 10_000,
     replacementFutureMarketValueCents: 2_800_000, replacementLoanBalanceAtHorizonCents: 800_000,
   });
   assert.equal(result.currentEquityCents, 1_800_000);
   assert.equal(result.sellNowNetProceedsCents, 1_620_000);
   assert.equal(result.keepHorizonOperatingProfitCents, 336_000);
+  assert.equal(result.keepHorizonCashFlowCents, 252_000);
   assert.equal(result.projectedMarketValueAtHorizonCents, 2_400_000);
   assert.equal(result.projectedLoanBalanceAtHorizonCents, 1_020_000);
   assert.equal(result.sellLaterNetProceedsCents, 1_236_000);
-  assert.equal(result.keepTotalValueAtHorizonCents, 1_572_000);
-  assert.equal(result.keepAdvantageVsSellNowCents, -48_000);
+  assert.equal(result.keepTotalValueAtHorizonCents, 1_488_000);
+  assert.equal(result.keepAdvantageVsSellNowCents, -132_000);
   assert.equal(result.replacementOperatingProfitCents, 378_000);
   assert.equal(result.replacementTerminalEquityCents, 1_832_000);
-  assert.equal(result.replacementTotalValueAtHorizonCents, 3_330_000);
+  assert.equal(result.replacementTotalValueAtHorizonCents, 3_294_000);
   assert.ok(Number.isFinite(result.keepReturnOnCurrentEquityPercent));
 });
 
@@ -109,9 +111,25 @@ test("keep versus sell projects only explicit value/debt assumptions and handles
   assert.equal(missing.projectedLoanBalanceAtHorizonCents, null);
   assert.equal(missing.sellLaterNetProceedsCents, null);
   assert.equal(missing.keepHorizonOperatingProfitCents, 42_000);
+  assert.equal(missing.keepHorizonCashFlowCents, null);
   assert.equal(missing.keepReturnOnCurrentEquityPercent, null);
   assert.equal(missing.replacementTotalValueAtHorizonCents, null);
   for (const value of Object.values(missing)) assert.ok(value == null || Number.isFinite(value));
+});
+
+test("terminal keep value does not double-count depreciation or ignore principal paid", () => {
+  const result = calculateKeepSellScenario({
+    currentMarketValueCents: 1_000_000, currentLoanBalanceCents: 500_000, sellingCostPercent: 0,
+    monthlyOperatingCashBeforeFinancingCents: 100_000, monthlyDepreciationCents: 20_000,
+    monthlyLoanInterestCents: 0, monthlyPrincipalPaydownCents: 10_000, horizonMonths: 5,
+    monthlyMarketValueDeclineCents: 20_000,
+  });
+  // Cash kept is 5 * (100k - 10k); sale equity is (1m - 100k) - (500k - 50k).
+  // Depreciation equals market decline and is not subtracted a second time from wealth.
+  assert.equal(result.keepHorizonOperatingProfitCents, 400_000);
+  assert.equal(result.keepHorizonCashFlowCents, 450_000);
+  assert.equal(result.sellLaterNetProceedsCents, 450_000);
+  assert.equal(result.keepTotalValueAtHorizonCents, 900_000);
 });
 
 test("keep versus sell returns null when current ownership or profit assumptions are unavailable", () => {
