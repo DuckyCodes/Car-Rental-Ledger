@@ -176,6 +176,16 @@ test("assignment reconciliation moves linked P&L expense by service date and lea
   assert.deepEqual(afterFinancePreview.tables.accounts, beforeFinancePreview.tables.accounts, "finance blockers must not mutate account definitions or balances");
   assert.deepEqual(afterFinancePreview.tables.journal_entries, beforeFinancePreview.tables.journal_entries, "blocked finance previews must not post any history");
   assert.deepEqual(afterFinancePreview.tables.journal_lines, beforeFinancePreview.tables.journal_lines, "blocked finance previews must not mutate journal lines");
+  const financeApproval = await send(`/api/rentals/${secondId}/assignment-reconciliation/decision`, "POST", { decision: "approve",
+    vehicle_assignments_json: secondProposed, preview_hash: blocked.value.preview_hash,
+    idempotency_key: "blocked-finance-allocation-test", reason: "Asset and debt allocation need explicit records" });
+  assert.equal(financeApproval.status, 409, JSON.stringify(financeApproval.value));
+  const afterFinanceApproval = (await request("/api/backup")).value;
+  assert.deepEqual(afterFinanceApproval.tables.accounts, afterFinancePreview.tables.accounts, "blocked finance approval must not change accounts or balances");
+  assert.deepEqual(afterFinanceApproval.tables.journal_entries, afterFinancePreview.tables.journal_entries, "blocked finance approval must not post journal entries");
+  assert.deepEqual(afterFinanceApproval.tables.journal_lines, afterFinancePreview.tables.journal_lines, "blocked finance approval must not mutate journal lines");
+  assert.deepEqual(afterFinanceApproval.tables.rental_assignment_reconciliation_actions, afterFinancePreview.tables.rental_assignment_reconciliation_actions,
+    "blocked finance approval must not record a reconciliation action");
 
   const thirdRentalStart = "2026-06-01", thirdRentalEnd = "2026-06-11";
   const thirdRental = await send("/api/rentals", "POST", { rental_type: "short_term", vehicle_identification: car1,
