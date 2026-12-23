@@ -75,8 +75,12 @@ export function calculateTargetProgress(input: TargetProgressInputs): TargetProg
     revenuePerDay !== null && incrementalEconomicCost !== null ? revenuePerDay - incrementalEconomicCost : null);
   const cashFlowRentalDaysNeeded = daysForGap(cashFlowRemainingCents,
     revenuePerDay !== null && incrementalCashCost !== null ? revenuePerDay - incrementalCashCost : null);
-  const dayRequirements = [revenueRentalDaysNeeded, profitRentalDaysNeeded, cashFlowRentalDaysNeeded, utilizationDaysNeeded];
-  const additionalRentalDaysNeeded = dayRequirements.every((value) => value !== null)
+  const dayRequirements: Array<number | null> = [];
+  if (targetRevenue !== null) dayRequirements.push(revenueRentalDaysNeeded);
+  if (targetProfit !== null) dayRequirements.push(profitRentalDaysNeeded);
+  if (targetCashFlow !== null) dayRequirements.push(cashFlowRentalDaysNeeded);
+  if (targetUtilizationPercent !== null) dayRequirements.push(utilizationDaysNeeded);
+  const additionalRentalDaysNeeded = dayRequirements.length > 0 && dayRequirements.every((value) => value !== null)
     ? Math.max(...dayRequirements as number[]) : null;
   const achievableWithinRemainingDays = additionalRentalDaysNeeded === null || remainingAvailableFleetDays === null
     ? null : additionalRentalDaysNeeded <= remainingAvailableFleetDays;
