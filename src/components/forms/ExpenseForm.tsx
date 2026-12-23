@@ -14,6 +14,7 @@ import {
 import type { Car, Rental, Expense, Valuation } from "../../model";
 import type { AccountingEntity } from "../../model";
 import { expenseTreatmentIsConsistent, suggestTreatmentForExpenseCategory } from "../../financialCalculations";
+import { shouldOpenExpenseTaxDetails } from "../../expenseFormOptions";
 
 export function ExpenseForm({
   initial,
@@ -41,6 +42,7 @@ export function ExpenseForm({
     rental_identification: initial.rental_identification ?? "",
   };
   const [d, setD] = useState(initialFormState);
+  const [taxDetailsOpen, setTaxDetailsOpen] = useState(() => shouldOpenExpenseTaxDetails(initialFormState));
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   const initialAccountingConfirmed = initial.accounting_review_status === "confirmed";
@@ -126,6 +128,7 @@ export function ExpenseForm({
           onChange={(e) => {
             const category = e.target.value;
             set("category", category);
+            if (shouldOpenExpenseTaxDetails({ ...d, category })) setTaxDetailsOpen(true);
             if(d.treatment!=="shareholder_advance")set("treatment",suggestTreatmentForExpenseCategory(category));
             setClassificationConfirmed(false);
           }}
@@ -161,22 +164,29 @@ export function ExpenseForm({
       <Field label="Vendor">
         <input value={d.vendor || ""} onChange={(e) => set("vendor", e.target.value)} placeholder="Supplier / payee" />
       </Field>
-      <Field label="Tax amount (CAD)">
-        <NumericInput min="0" step="0.01" value={d.tax_amount_cents == null ? "" : Number(d.tax_amount_cents) / 100} onChange={(e) => set("tax_amount_cents", e.target.value)} />
-      </Field>
-      <Field label="GST amount (CAD)"><NumericInput min="0" step="0.01" value={d.gst_amount_cents==null?"":Number(d.gst_amount_cents)/100} onChange={e=>set("gst_amount_cents",e.target.value)}/></Field>
-      <Field label="PST amount (CAD)"><NumericInput min="0" step="0.01" value={d.pst_amount_cents==null?"":Number(d.pst_amount_cents)/100} onChange={e=>set("pst_amount_cents",e.target.value)}/></Field>
-      <Field label="Tax treatment">
-        <select value={d.tax_treatment || "review"} onChange={(e) => set("tax_treatment", e.target.value)}>
-          <option value="review">Needs accountant review</option>
-          <option value="taxable">Taxable sale / purchase</option>
-          <option value="exempt">Exempt</option>
-          <option value="zero_rated">Zero-rated</option>
-          <option value="not_applicable">Not applicable</option>
-          <option value="input_tax_credit_review">Potential input tax credit — review</option>
-        </select>
-      </Field>
-      <Field label="Input tax credit status"><select value={d.input_tax_credit_status||"pending_review"} onChange={e=>set("input_tax_credit_status",e.target.value)}><option value="pending_review">Pending review</option><option value="eligible">Eligible</option><option value="not_eligible">Not eligible</option><option value="not_applicable">Not applicable</option></select><small>Tax credit eligibility requires review. The app does not automatically claim credits.</small></Field>
+      <div className="field wide">
+        <details open={taxDetailsOpen} onToggle={(event) => setTaxDetailsOpen(event.currentTarget.open)}>
+          <summary style={{ cursor: "pointer", fontWeight: 600, padding: "8px 0" }}>Tax details</summary>
+          <div className="form-grid">
+            <Field label="Tax amount (CAD)">
+              <NumericInput min="0" step="0.01" value={d.tax_amount_cents == null ? "" : Number(d.tax_amount_cents) / 100} onChange={(e) => set("tax_amount_cents", e.target.value)} />
+            </Field>
+            <Field label="GST amount (CAD)"><NumericInput min="0" step="0.01" value={d.gst_amount_cents==null?"":Number(d.gst_amount_cents)/100} onChange={e=>set("gst_amount_cents",e.target.value)}/></Field>
+            <Field label="PST amount (CAD)"><NumericInput min="0" step="0.01" value={d.pst_amount_cents==null?"":Number(d.pst_amount_cents)/100} onChange={e=>set("pst_amount_cents",e.target.value)}/></Field>
+            <Field label="Tax treatment">
+              <select value={d.tax_treatment || "review"} onChange={(e) => set("tax_treatment", e.target.value)}>
+                <option value="review">Needs accountant review</option>
+                <option value="taxable">Taxable sale / purchase</option>
+                <option value="exempt">Exempt</option>
+                <option value="zero_rated">Zero-rated</option>
+                <option value="not_applicable">Not applicable</option>
+                <option value="input_tax_credit_review">Potential input tax credit — review</option>
+              </select>
+            </Field>
+            <Field label="Input tax credit status"><select value={d.input_tax_credit_status||"pending_review"} onChange={e=>set("input_tax_credit_status",e.target.value)}><option value="pending_review">Pending review</option><option value="eligible">Eligible</option><option value="not_eligible">Not eligible</option><option value="not_applicable">Not applicable</option></select><small>Tax credit eligibility requires review. The app does not automatically claim credits.</small></Field>
+          </div>
+        </details>
+      </div>
       <Field label="Confirm entity and accounting classification">
         <input type="checkbox" checked={accountingConfirmed} onChange={(e) => setAccountingConfirmed(e.target.checked)} />
         <small>Entity selection does not confirm accounting. Check this only after reviewing the entity and treatment.</small>
