@@ -1,0 +1,22 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { archiveVehicleBatch, resetVehicleSelection, selectionAfterVehicleArchive, visibleVehicleSelection } from "../src/vehicleBulkArchive";
+
+test("vehicle archive deduplicates IDs and reports partial failures by vehicle", async () => {
+  const attempted: number[] = [];
+  const result = await archiveVehicleBatch([5, 5, 6, 7], async (identification) => {
+    attempted.push(identification);
+    if (identification === 6) throw new Error("Vehicle is already archived.");
+  });
+  assert.deepEqual(attempted, [5, 6, 7]);
+  assert.deepEqual(result.archived, [5, 7]);
+  assert.deepEqual(result.failed, [{ identification: 6, error: "Vehicle is already archived." }]);
+});
+
+test("visible vehicle selection ignores hidden IDs and successful archives clear only archived IDs", () => {
+  const selected = new Set([4, 5, 6]);
+  assert.deepEqual(visibleVehicleSelection([4, 6, 8], selected), [4, 6]);
+  assert.deepEqual([...selectionAfterVehicleArchive(selected, [4])], [5, 6]);
+  assert.deepEqual([...resetVehicleSelection()], []);
+  assert.deepEqual(visibleVehicleSelection([8, 9], resetVehicleSelection()), []);
+});
