@@ -170,3 +170,151 @@ export function calculateChannelRevenue(input: ChannelRevenueInputs): ChannelRev
     effectiveDeductionPercent: gross ? fees / gross * 100 : 0,
   };
 }
+
+export type KeepSellScenarioInputs = {
+  /** Current market value and debt balance are explicit user-reviewed assumptions. */
+  currentMarketValueCents: number | null;
+  currentLoanBalanceCents: number | null;
+  sellingCostPercent: number;
+  /** Monthly rental income less expected operating expenses, before depreciation, loan interest and principal. */
+  monthlyOperatingCashBeforeFinancingCents: number | null;
+  monthlyDepreciationCents: number | null;
+  monthlyLoanInterestCents: number | null;
+  monthlyPrincipalPaydownCents: number | null;
+  horizonMonths: number;
+  /** Supply either a future market value or an estimated monthly market-value decline. */
+  expectedFutureSaleMarketValueCents?: number | null;
+  monthlyMarketValueDeclineCents?: number | null;
+  replacementDownPaymentCents?: number | null;
+  replacementMonthlyOperatingCashBeforeFinancingCents?: number | null;
+  replacementMonthlyDepreciationCents?: number | null;
+  replacementMonthlyLoanInterestCents?: number | null;
+  replacementMonthlyPrincipalPaydownCents?: number | null;
+  replacementFutureMarketValueCents?: number | null;
+  replacementLoanBalanceAtHorizonCents?: number | null;
+};
+
+export type KeepSellScenarioResults = {
+  currentEquityCents: number | null;
+  sellNowNetProceedsCents: number | null;
+  keepHorizonOperatingProfitCents: number | null;
+  keepHorizonCashFlowCents: number | null;
+  projectedMarketValueAtHorizonCents: number | null;
+  projectedLoanBalanceAtHorizonCents: number | null;
+  sellLaterNetProceedsCents: number | null;
+  keepTotalValueAtHorizonCents: number | null;
+  keepAdvantageVsSellNowCents: number | null;
+  replacementOperatingProfitCents: number | null;
+  replacementTerminalEquityCents: number | null;
+  replacementTotalValueAtHorizonCents: number | null;
+  sellNowReturnOnCurrentEquityPercent: number | null;
+  keepReturnOnCurrentEquityPercent: number | null;
+  replacementReturnOnCurrentEquityPercent: number | null;
+};
+
+const finiteOrNull = (value: number | null | undefined): number | null =>
+  typeof value === "number" && Number.isFinite(value) ? value : null;
+const nonNegativeOrNull = (value: number | null | undefined): number | null => {
+  const finite = finiteOrNull(value);
+  return finite == null ? null : Math.max(0, Math.round(finite));
+};
+const signedCentsOrNull = (value: number | null | undefined): number | null => {
+  const finite = finiteOrNull(value);
+  return finite == null ? null : Math.round(finite);
+};
+const moneyProduct = (monthlyCents: number | null, months: number): number | null =>
+  monthlyCents == null ? null : Math.round(monthlyCents * months);
+const equityReturnPercent = (scenarioValueCents: number | null, currentEquityCents: number | null) =>
+  scenarioValueCents == null || currentEquityCents == null || currentEquityCents <= 0
+    ? null
+    : (scenarioValueCents - currentEquityCents) / currentEquityCents * 100;
+
+/**
+ * Compare an immediate sale with retaining the vehicle through an assumed horizon,
+ * plus an optional replacement. All money is integer cents. Cash from rental
+ * operations is supplied before depreciation, loan interest, or principal; profit
+ * deducts depreciation and interest. Terminal wealth uses cash flow after interest
+ * and principal plus sale proceeds, so market decline and loan paydown are not counted twice.
+ * The model is an undiscounted estimate and never represents posted accounting.
+ */
+export function calculateKeepSellScenario(input: KeepSellScenarioInputs): KeepSellScenarioResults {
+  const currentMarketValue = nonNegativeOrNull(input.currentMarketValueCents);
+  const currentLoanBalance = nonNegativeOrNull(input.currentLoanBalanceCents);
+  const sellingCostPercent = Math.min(100, Math.max(0, finiteOrNull(input.sellingCostPercent) ?? 0));
+  const months = Math.min(600, Math.max(0, Math.floor(finiteOrNull(input.horizonMonths) ?? 0)));
+  const currentEquity = currentMarketValue == null || currentLoanBalance == null
+    ? null
+    : currentMarketValue - currentLoanBalance;
+  const saleCost = currentMarketValue == null ? null : Math.round(currentMarketValue * sellingCostPercent / 100);
+  const sellNowNetProceeds = currentEquity == null || saleCost == null ? null : currentEquity - saleCost;
+
+  const operatingCash = signedCentsOrNull(input.monthlyOperatingCashBeforeFinancingCents);
+  const depreciation = nonNegativeOrNull(input.monthlyDepreciationCents);
+  const interest = nonNegativeOrNull(input.monthlyLoanInterestCents);
+  const principalPaydown = nonNegativeOrNull(input.monthlyPrincipalPaydownCents);
+  const keepOperatingProfit = operatingCash == null || depreciation == null || interest == null
+    ? null
+    : moneyProduct(operatingCash - depreciation - interest, months);
+  const keepCashFlow = operatingCash == null || interest == null || principalPaydown == null
+    ? null
+    : moneyProduct(operatingCash - interest - principalPaydown, months);
+
+  const suppliedFutureValue = nonNegativeOrNull(input.expectedFutureSaleMarketValueCents);
+  const monthlyDecline = nonNegativeOrNull(input.monthlyMarketValueDeclineCents);
+  const projectedMarketValue = suppliedFutureValue != null
+    ? suppliedFutureValue
+    : currentMarketValue != null && monthlyDecline != null
+      ? Math.max(0, currentMarketValue - monthlyDecline * months)
+      : null;
+  const projectedLoanBalance = currentLoanBalance == null || principalPaydown == null
+    ? null
+    : Math.max(0, currentLoanBalance - principalPaydown * months);
+  const projectedSaleCost = projectedMarketValue == null ? null : Math.round(projectedMarketValue * sellingCostPercent / 100);
+  const sellLaterNetProceeds = projectedMarketValue == null || projectedLoanBalance == null || projectedSaleCost == null
+    ? null
+    : projectedMarketValue - projectedLoanBalance - projectedSaleCost;
+  const keepTotalValue = keepCashFlow == null || sellLaterNetProceeds == null
+    ? null
+    : keepCashFlow + sellLaterNetProceeds;
+  const keepAdvantage = keepTotalValue == null || sellNowNetProceeds == null
+    ? null
+    : keepTotalValue - sellNowNetProceeds;
+
+  const replacementOperatingCash = signedCentsOrNull(input.replacementMonthlyOperatingCashBeforeFinancingCents);
+  const replacementDepreciation = nonNegativeOrNull(input.replacementMonthlyDepreciationCents);
+  const replacementInterest = nonNegativeOrNull(input.replacementMonthlyLoanInterestCents);
+  const replacementPrincipal = nonNegativeOrNull(input.replacementMonthlyPrincipalPaydownCents);
+  const replacementDownPayment = nonNegativeOrNull(input.replacementDownPaymentCents);
+  const replacementFutureValue = nonNegativeOrNull(input.replacementFutureMarketValueCents);
+  const replacementLoanBalance = nonNegativeOrNull(input.replacementLoanBalanceAtHorizonCents);
+  const replacementOperatingProfit = replacementOperatingCash == null || replacementDepreciation == null || replacementInterest == null
+    ? null
+    : moneyProduct(replacementOperatingCash - replacementDepreciation - replacementInterest, months);
+  const replacementCashFlow = replacementOperatingCash == null || replacementInterest == null || replacementPrincipal == null
+    ? null
+    : moneyProduct(replacementOperatingCash - replacementInterest - replacementPrincipal, months);
+  const replacementTerminalEquity = replacementFutureValue == null || replacementLoanBalance == null
+    ? null
+    : replacementFutureValue - replacementLoanBalance - Math.round(replacementFutureValue * sellingCostPercent / 100);
+  const replacementTotalValue = sellNowNetProceeds == null || replacementDownPayment == null || replacementCashFlow == null || replacementTerminalEquity == null
+    ? null
+    : sellNowNetProceeds - replacementDownPayment + replacementCashFlow + replacementTerminalEquity;
+
+  return {
+    currentEquityCents: currentEquity,
+    sellNowNetProceedsCents: sellNowNetProceeds,
+    keepHorizonOperatingProfitCents: keepOperatingProfit,
+    keepHorizonCashFlowCents: keepCashFlow,
+    projectedMarketValueAtHorizonCents: projectedMarketValue,
+    projectedLoanBalanceAtHorizonCents: projectedLoanBalance,
+    sellLaterNetProceedsCents: sellLaterNetProceeds,
+    keepTotalValueAtHorizonCents: keepTotalValue,
+    keepAdvantageVsSellNowCents: keepAdvantage,
+    replacementOperatingProfitCents: replacementOperatingProfit,
+    replacementTerminalEquityCents: replacementTerminalEquity,
+    replacementTotalValueAtHorizonCents: replacementTotalValue,
+    sellNowReturnOnCurrentEquityPercent: equityReturnPercent(sellNowNetProceeds, currentEquity),
+    keepReturnOnCurrentEquityPercent: equityReturnPercent(keepTotalValue, currentEquity),
+    replacementReturnOnCurrentEquityPercent: equityReturnPercent(replacementTotalValue, currentEquity),
+  };
+}
