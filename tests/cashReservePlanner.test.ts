@@ -87,7 +87,8 @@ test("conservative, expected, and optimistic scenarios expose shortfall and cash
   assert.equal(conservative.reserveShortfallCents, 20_500);
   assert.ok(conservative.minimumAvailableCashCents < expected.minimumAvailableCashCents);
   assert.ok(optimistic.minimumAvailableCashCents > expected.minimumAvailableCashCents);
-  assert.equal(expected.firstNegativeCashMonth, "2027-02");
+  assert.equal(expected.firstNegativeCashMonth, "2027-01");
+  assert.equal(expected.firstNegativeCashDate, "2027-01-20");
 });
 
 test("invalid fixed assumptions reject the forecast and horizon is bounded", () => {
@@ -103,4 +104,22 @@ test("negative starting cash is visible and has no runway", () => {
   assert.equal(result.scenarios.expected.firstNegativeCashMonth, "2027-01");
   assert.equal(result.scenarios.expected.cashRunwayMonths, 0);
   assert.equal(result.scenarios.expected.firstReserveShortfallMonth, "2027-01");
+});
+
+test("chronological low-water balance reveals an early-month shortage before a later receipt", () => {
+  const input = baseInputs();
+  input.startingCashCents = 100_000;
+  input.reserveTargetCents = 40_000;
+  input.scheduledOutflows = [{ date: "2027-01-22", amountCents: 150_000, kind: "loan", sourceKey: "loan:jan" }];
+  input.expectedInflows = [{ date: "2027-01-30", amountCents: 100_000, kind: "rental", sourceKey: "rental:late-jan" }];
+
+  const expected = calculateCashReserveForecast(input)!.scenarios.expected;
+  assert.equal(expected.months[0].closingAvailableCashCents, 50_000);
+  assert.equal(expected.firstNegativeCashDate, "2027-01-22");
+  assert.equal(expected.firstNegativeCashMonth, "2027-01");
+  assert.equal(expected.firstReserveShortfallDate, "2027-01-22");
+  assert.equal(expected.firstReserveShortfallMonth, "2027-01");
+  assert.equal(expected.minimumAvailableCashCents, -50_000);
+  assert.equal(expected.minimumAvailableCashDate, "2027-01-22");
+  assert.equal(expected.cashRunwayMonths, 1);
 });

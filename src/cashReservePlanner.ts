@@ -50,7 +50,10 @@ export type CashReserveScenarioProjection = {
   months: CashReserveMonthProjection[];
   minimumAvailableCashCents: number;
   firstReserveShortfallMonth: string | null;
+  firstReserveShortfallDate: string | null;
   firstNegativeCashMonth: string | null;
+  firstNegativeCashDate: string | null;
+  minimumAvailableCashDate: string;
   /** Null means available cash remained nonnegative for the full requested horizon. */
   cashRunwayMonths: number | null;
   reserveShortfallCents: number;
@@ -132,7 +135,12 @@ export function calculateCashReserveForecast(input: CashReservePlannerInputs): C
   const scenarios = Object.fromEntries((Object.keys(SCENARIOS) as CashReserveScenarioName[]).map((name) => {
     const assumptions = SCENARIOS[name];
     let balance = startingAvailableCash;
-    const months: CashReserveMonthProjection[] = monthKeys.map((month) => {
+    let minimumAvailableCash = startingAvailableCash;
+    let minimumAvailableCashDate = input.forecastStartDate;
+    let firstNegativeCashDate: string | null = startingAvailableCash < 0 ? input.forecastStartDate : null;
+    let firstReserveShortfallDate: string | null = startingAvailableCash < reserveTarget ? input.forecastStartDate : null;
+    const months: CashReserveMonthProjection[] = monthKeys.map((month, monthIndex) => {
+      const monthStart = monthIndex === 0 ? input.forecastStartDate : `${month}-01`;
       const opening = balance;
       const monthInflows = inflows.rows
         .filter((flow) => monthKey(flow.date) === month)
@@ -141,7 +149,37 @@ export function calculateCashReserveForecast(input: CashReservePlannerInputs): C
         .filter((flow) => monthKey(flow.date) === month)
         .reduce((sum, flow) => sum + (flow.kind === "repair" ? Math.round(flow.amountCents * assumptions.repairMultiplier) : flow.amountCents), 0);
       const repairAssumption = Math.round(repairMonthly * assumptions.repairMultiplier);
-      balance += monthInflows - monthOutflows - recurringMonthly - maintenanceMonthly - repairAssumption;
+      const monthlyBaselineOutflow = recurringMonthly + maintenanceMonthly + repairAssumption;
+      const datedEvents = [
+        ...outflows.rows.filter((flow) => monthKey(flow.date) === month).map((flow) => ({
+          date: flow.date,
+          amountCents: flow.kind === "repair" ? Math.round(flow.amountCents * assumptions.repairMultiplier) : flow.amountCents,
+          inflow: false,
+        })),
+        ...inflows.rows.filter((flow) => monthKey(flow.date) === month).map((flow) => ({
+          date: flow.date,
+          amountCents: Math.round(flow.amountCents * assumptions.inflowMultiplier),
+          inflow: true,
+        })),
+      ].sort((left, right) => left.date.localeCompare(right.date) || Number(left.inflow) - Number(right.inflow));
+
+      // Reserve monthly operating and maintenance assumptions at the start of
+      // each month. On a shared date, outflows are applied before receipts so
+      // an optimistic same-day receipt cannot hide an earlier cash shortage.
+      balance -= monthlyBaselineOutflow;
+      const observeBalance = (date: string) => {
+        if (balance < minimumAvailableCash) {
+          minimumAvailableCash = balance;
+          minimumAvailableCashDate = date;
+        }
+        if (firstNegativeCashDate === null && balance < 0) firstNegativeCashDate = date;
+        if (firstReserveShortfallDate === null && balance < reserveTarget) firstReserveShortfallDate = date;
+      };
+      observeBalance(monthStart);
+      for (const event of datedEvents) {
+        balance += event.inflow ? event.amountCents : -event.amountCents;
+        observeBalance(event.date);
+      }
       return {
         month,
         openingAvailableCashCents: opening,
@@ -153,18 +191,17 @@ export function calculateCashReserveForecast(input: CashReservePlannerInputs): C
         closingAvailableCashCents: balance,
       };
     });
-    const negativeIndex = months.findIndex((projection) => projection.closingAvailableCashCents < 0);
-    const firstReserveShortfall = startingAvailableCash < reserveTarget
-      ? monthKeys[0]
-      : months.find((projection) => projection.closingAvailableCashCents < reserveTarget)?.month ?? null;
-    const minimumAvailableCash = Math.min(startingAvailableCash, ...months.map((projection) => projection.closingAvailableCashCents));
+    const negativeIndex = firstNegativeCashDate === null ? -1 : monthKeys.findIndex((month) => monthKey(firstNegativeCashDate!) === month);
     const result: CashReserveScenarioProjection = {
       name,
       ...assumptions,
       months,
       minimumAvailableCashCents: minimumAvailableCash,
-      firstReserveShortfallMonth: firstReserveShortfall,
-      firstNegativeCashMonth: negativeIndex >= 0 ? months[negativeIndex].month : null,
+      minimumAvailableCashDate,
+      firstReserveShortfallDate,
+      firstReserveShortfallMonth: firstReserveShortfallDate === null ? null : monthKey(firstReserveShortfallDate),
+      firstNegativeCashDate,
+      firstNegativeCashMonth: firstNegativeCashDate === null ? null : monthKey(firstNegativeCashDate),
       cashRunwayMonths: startingAvailableCash < 0 ? 0 : negativeIndex >= 0 ? negativeIndex + 1 : null,
       reserveShortfallCents: Math.max(0, reserveTarget - minimumAvailableCash),
     };
