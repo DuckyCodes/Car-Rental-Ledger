@@ -286,8 +286,10 @@ export function ExpensesPage({ context }: { context: PageContext }) {
           </tbody></table></div>}
         </div>
       </details>
-      <div className="panel table-panel">
-        <table>
+      <div className="panel table-panel expense-table-panel">
+        <p className="expense-table-hint">On smaller screens, swipe horizontally to see every column.</p>
+        <div className="expense-table-scroll" role="region" aria-label="Expense records table" tabIndex={0}>
+        <table className="expense-record-table">
           <thead>
             <tr>
               <th scope="col">Select</th>
@@ -372,6 +374,7 @@ export function ExpensesPage({ context }: { context: PageContext }) {
             ))}
           </tbody>
         </table>
+        </div>
         {visibleExpenses.length === 0 && (
           <div className="empty-inline">No expenses match these filters.</div>
         )}
