@@ -1,5 +1,54 @@
-import type { Car, Expense } from "./model";
+import type { Car, Expense, Rental } from "./model";
 import { num, monthKey } from "./model";
+import { assignmentDays, validateVehicleAssignments, type VehicleAssignment } from "./rentalAssignments";
+
+export type RentalAssignmentSegment = Rental & {
+  __base_rental: Rental;
+  assignment: VehicleAssignment;
+  revenueShare: number;
+  allocatedRevenueCents: number;
+  assignedKilometres: number;
+  mileageEstimated: boolean;
+  validationError: string | null;
+};
+export type RentalAssignmentExpansion = {
+  segments: RentalAssignmentSegment[];
+  validationError: string | null;
+  unallocatedRevenueCents: number;
+};
+
+/** Expand a rental on its canonical vehicle timeline; invalid persisted data never falls back. */
+export function rentalAssignmentSegments(
+  rental: Rental,
+  vehicleIds: ReadonlySet<number>,
+  totalRevenueCents = 0,
+): RentalAssignmentExpansion {
+  const validated = validateVehicleAssignments(rental, rental.vehicle_assignments_json || "[]", vehicleIds);
+  if (!validated.valid) return { segments: [], validationError: validated.error, unallocatedRevenueCents: Math.max(0, Math.round(totalRevenueCents)) };
+  const assignments = validated.assignments;
+  const rentalDays = Math.max(1, Math.round((Date.parse(`${rental.end_date}T00:00:00Z`) - Date.parse(`${rental.start_date}T00:00:00Z`)) / 86_400_000));
+  const knownKilometres = assignments.reduce((sum, a) => sum + (a.kilometres != null ? a.kilometres : a.start_km != null && a.end_km != null ? a.end_km - a.start_km : 0), 0);
+  const unknownDays = assignments.reduce((sum, a) => sum + (a.kilometres == null && (a.start_km == null || a.end_km == null) ? assignmentDays(a) : 0), 0);
+  const sourceKm = Number(rental.manually_entered_total_kilometres) > 0 ? Number(rental.manually_entered_total_kilometres) : Math.max(0, Number(rental.end_km || 0) - Number(rental.start_km || 0));
+  const estimatedPool = assignments.some((a) => a.kilometres != null || a.start_km != null && a.end_km != null) ? Math.max(0, sourceKm - knownKilometres) : sourceKm;
+  let elapsedDays = 0; let elapsedCents = 0; let estimatedDays = 0; let estimatedAllocated = 0;
+  const segments = assignments.map((assignment, index) => {
+    const days = assignmentDays(assignment); elapsedDays += days;
+    const share = days / rentalDays;
+    const cumulativeTargetCents = index === assignments.length - 1 ? Math.max(0, Math.round(totalRevenueCents)) : Math.round(Math.round(totalRevenueCents) * elapsedDays / rentalDays);
+    const allocatedRevenueCents = cumulativeTargetCents - elapsedCents; elapsedCents += allocatedRevenueCents;
+    const mileageEstimated = assignment.kilometres == null && (assignment.start_km == null || assignment.end_km == null);
+    if (mileageEstimated) estimatedDays += days;
+    const cumulativeKmTarget = !mileageEstimated ? estimatedAllocated : estimatedDays === unknownDays ? estimatedPool : Math.round(estimatedPool * estimatedDays / Math.max(1, unknownDays) * 100) / 100;
+    const estimateKm = mileageEstimated ? cumulativeKmTarget - estimatedAllocated : 0;
+    estimatedAllocated += estimateKm;
+    const assignedKilometres = assignment.kilometres != null ? assignment.kilometres : assignment.start_km != null && assignment.end_km != null ? assignment.end_km - assignment.start_km : estimateKm;
+    return { ...rental, vehicle_identification: assignment.vehicle_identification, start_date: assignment.start_date, end_date: assignment.end_date, __base_rental: rental,
+      assignment, revenueShare: share, allocatedRevenueCents,
+      assignedKilometres, mileageEstimated, validationError: null };
+  });
+  return { segments, validationError: null, unallocatedRevenueCents: 0 };
+}
 
 export type LoanBreakdown = {
   payment: number;

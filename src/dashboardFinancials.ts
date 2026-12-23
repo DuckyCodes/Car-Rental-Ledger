@@ -1,5 +1,5 @@
 import type { Car, Expense, Rental } from "./model";
-import { assignmentDays, validateVehicleAssignments } from "./rentalAssignments";
+import { rentalAssignmentSegments } from "./financialCalculations";
 
 export type DashboardTransaction = {
   transaction_date: string;
@@ -83,33 +83,16 @@ export function calculateDashboardFinancials(input: {
   const cancelled = new Set(input.cancelledRentalIds || []);
   const assignmentReviewRows: { rental_identification: number; reason: string; unallocated_revenue_cents: number }[] = [];
   const expandedRentals = input.rentals.flatMap((r) => {
-    const result = validateVehicleAssignments(r, r.vehicle_assignments_json || "[]", allVehicleIds);
-    if (!result.valid) { assignmentReviewRows.push({ rental_identification: r.identification, reason: result.error, unallocated_revenue_cents: Math.max(0, dollarsToCents(input.rentalValue(r))) }); return []; }
-    const assignments = result.assignments;
-    const totalDays = rentalDays(r);
     const totalCents = Math.max(0, dollarsToCents(input.rentalValue(r)));
-    let assignedDays = 0;
-    let allocatedCents = 0;
-    const sourceDistance = distance(r);
-    const knownKm = assignments.reduce((sum, a) => sum + (a.kilometres != null ? Number(a.kilometres) : a.start_km != null && a.end_km != null ? Number(a.end_km) - Number(a.start_km) : 0), 0);
-    const unknownDays = assignments.reduce((sum, a) => sum + (a.kilometres == null && (a.start_km == null || a.end_km == null) ? assignmentDays(a) : 0), 0);
-    const estimatedKmPool = assignments.some((a) => a.kilometres != null || a.start_km != null && a.end_km != null) ? Math.max(0, sourceDistance - knownKm) : sourceDistance;
-    let allocatedUnknownDays = 0;
-    let allocatedEstimatedKm = 0;
-    return assignments.map((a, index) => {
-      const segmentDays = assignmentDays(a);
-      assignedDays += segmentDays;
-      const cumulativeTarget = index === assignments.length - 1 ? totalCents : Math.round(totalCents * assignedDays / totalDays);
-      const segmentCents = cumulativeTarget - allocatedCents;
-      allocatedCents += segmentCents;
-      const hasOdometer = a.start_km != null && a.end_km != null;
-      const isEstimated = a.kilometres == null && !hasOdometer;
-      if (isEstimated) allocatedUnknownDays += segmentDays;
-      const estimatedCumulativeTarget = !isEstimated ? allocatedEstimatedKm : allocatedUnknownDays === unknownDays ? estimatedKmPool : Math.round(estimatedKmPool * allocatedUnknownDays / unknownDays * 100) / 100;
-      const estimatedSegmentKm = isEstimated ? estimatedCumulativeTarget - allocatedEstimatedKm : 0;
-      allocatedEstimatedKm += estimatedSegmentKm;
-      const segmentKm = a.kilometres != null ? Number(a.kilometres) : hasOdometer ? Number(a.end_km) - Number(a.start_km) : estimatedSegmentKm;
-      return { ...r, vehicle_identification: a.vehicle_identification, start_date: a.start_date, end_date: a.end_date, __split_vehicle_assignment: assignments.length > 1, __assigned_revenue_cents: segmentCents, __assigned_km: segmentKm, __mileage_estimated: isEstimated } as Rental & { __split_vehicle_assignment: boolean; __assigned_revenue_cents: number; __assigned_km: number; __mileage_estimated: boolean };
+    const result = rentalAssignmentSegments(r, allVehicleIds, totalCents);
+    if (result.validationError) {
+      assignmentReviewRows.push({ rental_identification: r.identification, reason: result.validationError, unallocated_revenue_cents: result.unallocatedRevenueCents });
+      return [];
+    }
+    return result.segments.map((segment) => {
+      return { ...segment, __split_vehicle_assignment: result.segments.length > 1,
+        __assigned_revenue_cents: segment.allocatedRevenueCents, __assigned_km: segment.assignedKilometres,
+        __mileage_estimated: segment.mileageEstimated } as Rental & { __split_vehicle_assignment: boolean; __assigned_revenue_cents: number; __assigned_km: number; __mileage_estimated: boolean };
     });
   });
   const rentals = expandedRentals.filter((r) => carIds.has(r.vehicle_identification) && !isCancelled(r, cancelled) && !(r.rental_type === "monthly" && r.accounting_review_status !== "confirmed"));

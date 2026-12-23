@@ -61,6 +61,7 @@ export function RentalPaymentPanel({
     entity_identification: String(entities[0]?.identification || ""),
     status: "posted",
     notes: "",
+    idempotency_key: crypto.randomUUID(),
   });
   const [adjustment, setAdjustment] = useState({ effective_date: today(), new_end_date: "", delta: "", reason: "" });
   const load = async () => {
@@ -104,10 +105,9 @@ export function RentalPaymentPanel({
           ...draft,
           amount_cents: moneyToCents(Number(draft.amount)),
           entity_identification: Number(draft.entity_identification),
-          idempotency_key: crypto.randomUUID(),
         }),
       });
-      setDraft((previous) => ({ ...previous, amount: "", transaction_reference: "", notes: "" }));
+      setDraft((previous) => ({ ...previous, amount: "", transaction_reference: "", notes: "", idempotency_key: crypto.randomUUID() }));
       await load();
       onChanged();
     } catch (e: any) {

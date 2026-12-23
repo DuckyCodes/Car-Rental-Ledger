@@ -23,6 +23,7 @@ import {
   rentalDaysWithinMonth,
   recurringExpenseAppliesToMonth,
   recurringExpenseMonthCount,
+  rentalAssignmentSegments,
 } from "../financialCalculations";
 
 type Inputs = {
@@ -60,12 +61,6 @@ export function useLedgerCalculations({
     vehicleFilter === "all"
       ? cars
       : cars.filter((car) => String(car.identification) === vehicleFilter);
-  const performanceRentals =
-    vehicleFilter === "all"
-      ? rentals
-      : rentals.filter(
-          (rental) => String(rental.vehicle_identification) === vehicleFilter,
-        );
   const performanceExpenses =
     vehicleFilter === "all"
       ? expenses
@@ -90,7 +85,8 @@ export function useLedgerCalculations({
       : month;
   const carName = (identification: number | null | undefined) =>
     cars.find((c) => c.identification === identification)?.name || "Unassigned";
-  const rentalGrossRevenue = (r: Rental) => {
+  const rentalGrossRevenue = (r: Rental): number => {
+    if ("__base_rental" in r) return rentalGrossRevenue((r as any).__base_rental) * Number((r as any).revenueShare || 0);
     if (r.rental_type === "monthly") return r.contract_amount_cents != null ? Number(r.contract_amount_cents) / 100 : calculateMonthlyContractTotal(r.start_date,r.end_date,num(r.monthly_rate));
     const directBaseIncome =
       num(r.direct_total_income) > 0
@@ -134,16 +130,25 @@ export function useLedgerCalculations({
         num(r.extra_km_rate)
     );
   };
-  const rentalTuroAdjustments = (r: Rental) =>
-    num(r.turo_gross_income) > 0
+  const rentalTuroAdjustments = (r: Rental): number =>
+    "__base_rental" in r
+      ? rentalTuroAdjustments((r as any).__base_rental) * Number((r as any).revenueShare || 0)
+      : num(r.turo_gross_income) > 0
       ? num(r.turo_fee) +
         num(r.turo_provincial_sales_tax) +
         num(r.turo_goods_services_tax) +
         num(r.on_trip_charging_fee) +
         num(r.post_trip_charging_fee)
       : 0;
-  const rentalRevenue = (r: Rental) =>
-    Math.max(0, rentalGrossRevenue(r) - rentalTuroAdjustments(r));
+  const rentalRevenue = (r: Rental) => "__base_rental" in r
+    ? Number((r as any).allocatedRevenueCents || 0) / 100
+    : Math.max(0, rentalGrossRevenue(r) - rentalTuroAdjustments(r));
+  const assignmentExpansions = rentals.map((rental) => rentalAssignmentSegments(rental, new Set(cars.map((car) => car.identification)), Math.round(rentalRevenue(rental) * 100)));
+  const performanceRentals = assignmentExpansions.flatMap((expansion) => expansion.segments)
+    .filter((rental) => vehicleFilter === "all" || String(rental.vehicle_identification) === vehicleFilter);
+  const assignmentReviewRows = assignmentExpansions.flatMap((expansion, index) => expansion.validationError
+    ? [{ rental_identification: rentals[index].identification, reason: expansion.validationError, unallocated_revenue_cents: expansion.unallocatedRevenueCents }]
+    : []);
   const rentalEarnings = (r: Rental) => rentalRevenue(r);
   const rentalPlatformCosts = (_r: Rental) => 0;
   // A recurring expense applies once per month from its recorded start date
@@ -191,7 +196,9 @@ export function useLedgerCalculations({
     selectedMonth !== "all" ||
     Boolean(expense.recurring_monthly) ||
     expense.date <= today();
-  const rentalDistance = (r: Rental) =>
+  const rentalDistance = (r: Rental) => "__base_rental" in r
+    ? Number((r as any).assignedKilometres || 0)
+    :
     num(r.manually_entered_total_kilometres) > 0
       ? num(r.manually_entered_total_kilometres)
       : Math.max(0, num(r.end_km) - num(r.start_km));
@@ -293,12 +300,8 @@ export function useLedgerCalculations({
     const personalMonthly = num(c.personal_insurance_monthly),
       personalDaily = personalMonthly / daysInMonth(monthKeyValue),
       commercialDaily = num(c.commercial_insurance_daily);
-    const commercialRentalDays = rentals
-      .filter(
-        (r) =>
-          r.vehicle_identification === c.identification &&
-          Boolean(r.commercial_insurance_used),
-      )
+    const commercialRentalDays = performanceRentals
+      .filter((r) => r.vehicle_identification === c.identification && Boolean(r.commercial_insurance_used))
       .reduce((sum, r) => sum + rentalDaysInMonth(r, monthKeyValue), 0);
     return Math.max(
       0,
@@ -1142,5 +1145,6 @@ export function useLedgerCalculations({
     chartData,
     depreciationCar,
     depreciationChartData,
+    assignmentReviewRows,
   };
 }

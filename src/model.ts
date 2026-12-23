@@ -188,6 +188,7 @@ export type Tab =
   | "Overview"
   | "Cars"
   | "Rentals"
+  | "Calendar"
   | "Expenses"
   | "Valuations"
   | "Reports"

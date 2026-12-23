@@ -15,6 +15,7 @@ import { suggestTreatmentForExpenseCategory, validateRecurringExpenseDates } fro
 import { isValidIsoDate } from './dateValidation';
 import { validateRentalAssignmentAvailability } from './vehicleAssignmentValidation';
 import { validateVehicleAssignments } from '../src/rentalAssignments';
+import { MAX_BACKUP_BYTES, MAX_RECEIPT_BYTES, parseBackupJson, validateBackupReceipts } from './backupValidation';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(__dirname, '..');
@@ -136,7 +137,13 @@ db.transaction(() => {
   const rentals = db.prepare("SELECT * FROM rentals WHERE deleted_at IS NULL AND entity_identification IS NOT NULL AND contract_amount_cents IS NOT NULL").all() as any[];
   for (const rental of rentals) postRentalRecognitionThrough(db,rental,throughDate);
 })();
-const app = express(); app.use(cors({ origin: 'http://127.0.0.1:5173' })); app.use(express.json({ limit: '15mb' }));
+const app = express(); app.use(cors({ origin: 'http://127.0.0.1:5173' }));
+const restoreRawBody = express.raw({ type: 'application/json', limit: `${MAX_BACKUP_BYTES}b` });
+app.use('/api/restore', (req, res, next) => restoreRawBody(req, res, (error: any) => {
+  if (error) return res.status(error.status === 413 ? 413 : 400).json({ error: error.status === 413 ? 'Backup exceeds the 128 MB restore limit.' : 'Unable to read backup upload.' });
+  next();
+}));
+app.use(express.json({ limit: '18mb' }));
 const actorName=String(process.env.RENTAL_LEDGER_ACTOR||'Local operator').slice(0,120);
 const actorRole=String(process.env.RENTAL_LEDGER_ROLE||'administrator');
 const roleRank:Record<string,number>={ 'read-only':0, staff:1, manager:2, administrator:3 };
@@ -948,20 +955,40 @@ app.delete('/api/:table/:identification', (req,res) => {
     res.json({ok:true});
   } catch(e:any) { res.status(400).json({error:e.message}); }
 });
-app.post('/api/receipt', (req,res) => { const {name,data}=req.body ?? {}; if(typeof data!=='string'||!data.startsWith('data:')) return res.status(400).json({error:'Invalid receipt'}); const match=data.match(/^data:([^;]+);base64,(.+)$/); if(!match) return res.status(400).json({error:'Invalid file data'}); const ext=({ 'application/pdf':'pdf','image/jpeg':'jpg','image/png':'png','image/webp':'webp' } as Record<string,string>)[match[1]]; if(!ext) return res.status(400).json({error:'Use PDF, JPG, PNG, or WEBP receipts'}); const safe=String(name||'receipt').replace(/[^a-zA-Z0-9._-]/g,'_').slice(0,80); const filename=`${randomUUID()}-${safe}.${ext}`; fs.writeFileSync(path.join(receiptDir,filename),Buffer.from(match[2],'base64'),{flag:'wx'}); res.json({path:`data/receipts/${filename}`}); });
+app.post('/api/receipt', (req,res) => {
+  const {name,data}=req.body ?? {};
+  if(typeof data!=='string'||!data.startsWith('data:')) return res.status(400).json({error:'Invalid receipt'});
+  const match=data.match(/^data:([^;]+);base64,(.+)$/);
+  if(!match||!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(match[2])) return res.status(400).json({error:'Invalid file data'});
+  const ext=({ 'application/pdf':'pdf','image/jpeg':'jpg','image/png':'png','image/webp':'webp' } as Record<string,string>)[match[1]];
+  if(!ext) return res.status(400).json({error:'Use PDF, JPG, PNG, or WEBP receipts'});
+  const bytes=Buffer.from(match[2],'base64');
+  if(bytes.length>MAX_RECEIPT_BYTES) return res.status(413).json({error:'Receipts must be 12 MB or smaller'});
+  const safe=String(name||'receipt').replace(/[^a-zA-Z0-9._-]/g,'_').replace(/\.\./g,'_').slice(0,80);
+  const filename=`${randomUUID()}-${safe}.${ext}`;
+  try { fs.writeFileSync(path.join(receiptDir,filename),bytes,{flag:'wx'}); }
+  catch { return res.status(500).json({error:'Receipt could not be saved'}); }
+  return res.json({path:`data/receipts/${filename}`});
+});
 app.get('/api/receipt/:filename', (req,res) => { const f=path.basename(req.params.filename); const full=path.join(receiptDir,f); if(!fs.existsSync(full)) return res.sendStatus(404); res.sendFile(full); });
 const backupTables=['accounting_entities','accounts','financial_accounts','cars','valuations','rentals','expenses',...insuranceBackupTables,'rental_contract_terms','contract_adjustments','monthly_contract_terms','rental_billing_schedule','rental_mileage_ledger','rental_adjustments','rental_payments','rental_installments','rental_installment_adjustments','rental_payment_allocations','rental_insurance_charges','rental_contract_events','rental_authorization_audit','expense_payments','journal_entries','journal_lines','accounting_review_flags','source_record_audit'];
 app.get('/api/backup', (_req,res) => {
   const out:any={exportedAt:new Date().toISOString(),version:2,tables:{}};
   for(const table of backupTables) out.tables[table]=db.prepare(`SELECT * FROM ${table}`).all();
   out.receipts=fs.readdirSync(receiptDir).filter((name)=>/^[a-zA-Z0-9._-]+$/.test(name)).map((name)=>({name,data:fs.readFileSync(path.join(receiptDir,name)).toString('base64')}));
-  res.setHeader('Content-Disposition','attachment; filename="rental-ledger-backup.json"'); res.json(out);
+  const serialized=JSON.stringify(out);
+  if(Buffer.byteLength(serialized)>MAX_BACKUP_BYTES) return res.status(413).json({error:'This backup exceeds the 128 MB supported export size. Export receipts separately or reduce attachment size before retrying.'});
+  res.setHeader('Content-Disposition','attachment; filename="rental-ledger-backup.json"'); res.type('application/json').send(serialized);
 });
 app.post('/api/restore', (req,res) => {
   try { requireRole('manager'); } catch(e:any) { return res.status(403).json({error:e.message}); }
-  const input=req.body;
+  const parsed=parseBackupJson(Buffer.isBuffer(req.body)?req.body:Buffer.from(JSON.stringify(req.body??{})));
+  if(!parsed.valid) return res.status(400).json({error:parsed.error});
+  const input=parsed.input;
   const required=['cars','rentals','expenses','valuations'];
   if(!input||required.some((table)=>!Array.isArray(input[table]))) return res.status(400).json({error:'Invalid backup file'});
+  const receiptValidation=validateBackupReceipts(input);
+  if(!receiptValidation.valid) return res.status(400).json({error:receiptValidation.error});
   const hasAccounting=Number((db.prepare(`SELECT
     (SELECT COUNT(*) FROM journal_entries)+(SELECT COUNT(*) FROM rental_payments)+(SELECT COUNT(*) FROM expense_payments)+
     (SELECT COUNT(*) FROM contract_adjustments)+(SELECT COUNT(*) FROM rental_contract_terms)+(SELECT COUNT(*) FROM source_record_audit) AS count`).get() as any).count)>0;
@@ -972,8 +999,26 @@ app.post('/api/restore', (req,res) => {
   const before:any={exportedAt:new Date().toISOString(),version:2,tables:{}};
   for(const table of backupTables) before.tables[table]=db.prepare(`SELECT * FROM ${table}`).all();
   before.receipts=fs.readdirSync(receiptDir).filter((name)=>/^[a-zA-Z0-9._-]+$/.test(name)).map((name)=>({name,data:fs.readFileSync(path.join(receiptDir,name)).toString('base64')}));
-  const safetyFile=path.join(backupDir,`pre-restore-${Date.now()}.json`); fs.writeFileSync(safetyFile,JSON.stringify(before));
+  const safetyData=JSON.stringify(before);
+  if(Buffer.byteLength(safetyData)>MAX_BACKUP_BYTES) return res.status(413).json({error:'Current data exceeds the 128 MB safety-backup limit; restore was not started.'});
+  const safetyFile=path.join(backupDir,`pre-restore-${randomUUID()}.json`); fs.writeFileSync(safetyFile,safetyData,{flag:'wx'});
+  const receiptStage=path.join(dataDir,`.restore-receipts-${randomUUID()}`);
+  const previousReceiptStage=path.join(receiptStage,'previous');
+  const stagedReceiptDir=path.join(receiptStage,'incoming');
+  const replacedReceiptNames:string[]=[];
+  const priorReceiptNames=new Set<string>();
   try {
+    if(input.version===2) {
+      fs.mkdirSync(stagedReceiptDir,{recursive:true});
+      fs.mkdirSync(previousReceiptStage,{recursive:true});
+      for(const receipt of receiptValidation.receipts) fs.writeFileSync(path.join(stagedReceiptDir,receipt.name),receipt.bytes,{flag:'wx'});
+      for(const receipt of receiptValidation.receipts) {
+        const destination=path.join(receiptDir,receipt.name);
+        if(fs.existsSync(destination)) { fs.copyFileSync(destination,path.join(previousReceiptStage,receipt.name)); priorReceiptNames.add(receipt.name); fs.unlinkSync(destination); }
+        replacedReceiptNames.push(receipt.name);
+        fs.renameSync(path.join(stagedReceiptDir,receipt.name),destination);
+      }
+    }
     const restore=db.transaction(()=>{
     const tablesToClear=['journal_lines','journal_entries','rental_insurance_charges','rental_payment_allocations','rental_installment_adjustments','rental_installments','rental_contract_events','rental_authorization_audit','rental_payments','expense_payments','rental_adjustments','rental_mileage_ledger','rental_billing_schedule','monthly_contract_terms','insurance_reimbursement_audit','insurance_reimbursements','contract_adjustments','rental_contract_terms','insurance_record_audit','insurance_records','vehicle_insurance_premiums','source_record_audit','accounting_review_flags','financial_accounts','expenses','rentals','valuations','cars'];
       if(input.version===2) tablesToClear.push('accounts','accounting_entities');
@@ -1004,9 +1049,16 @@ app.post('/api/restore', (req,res) => {
       }
     });
     restore();
-    if(input.version===2&&Array.isArray(input.receipts)) for(const receipt of input.receipts) if(receipt&&/^[a-zA-Z0-9._-]+$/.test(receipt.name)&&typeof receipt.data==='string') fs.writeFileSync(path.join(receiptDir,receipt.name),Buffer.from(receipt.data,'base64'));
-    res.json({ok:true,safety_backup:safetyFile});
-  } catch(e:any) {res.status(400).json({error:e.message,safety_backup:safetyFile});}
+    return res.json({ok:true,safety_backup:safetyFile});
+  } catch(e:any) {
+    for(const name of replacedReceiptNames) {
+      const destination=path.join(receiptDir,name);
+      try { if(priorReceiptNames.has(name)) fs.copyFileSync(path.join(previousReceiptStage,name),destination); else if(fs.existsSync(destination)) fs.unlinkSync(destination); } catch {}
+    }
+    return res.status(400).json({error:e.message,safety_backup:safetyFile});
+  } finally {
+    try { if(fs.existsSync(receiptStage)) fs.rmSync(receiptStage,{recursive:true,force:true}); } catch {}
+  }
 });
 app.get('/api/health', (_req,res)=>res.json({ok:true}));
 const dist=path.join(root,'dist'); if(fs.existsSync(dist)){app.use(express.static(dist)); app.get('*',(_req,res)=>res.sendFile(path.join(dist,'index.html')));}

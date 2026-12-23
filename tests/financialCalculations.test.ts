@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { Car, Expense } from "../src/model";
+import { blankRental } from "../src/model";
 import {
   allocateAmountByDays,
   insuranceCostForPeriod,
@@ -20,6 +21,7 @@ import {
   recurringExpenseAppliesToMonth,
   recurringExpenseMonthCount,
   validateRecurringExpenseDates,
+  rentalAssignmentSegments,
 } from "../src/financialCalculations";
 
 const loanCar = (identification = 1, overrides: Partial<Car> = {}): Car => ({
@@ -86,6 +88,39 @@ test("normal amortization uses cent rounding and reconciles principal", () => {
   });
   assert.equal(result.balance, 39426.69);
   assert.equal(result.total.principal + result.balance, 40000);
+});
+
+test("canonical assignment segments allocate revenue and estimated kilometres once with exact residuals", () => {
+  const rental = { ...blankRental, identification: 41, vehicle_identification: 1,
+    start_date: "2026-12-01", end_date: "2026-12-11", manually_entered_total_kilometres: 1000,
+    vehicle_assignments_json: JSON.stringify([
+      { vehicle_identification: 1, start_date: "2026-12-01", end_date: "2026-12-05" },
+      { vehicle_identification: 2, start_date: "2026-12-05", end_date: "2026-12-08" },
+      { vehicle_identification: 3, start_date: "2026-12-08", end_date: "2026-12-11" },
+    ]) } as any;
+  const result = rentalAssignmentSegments(rental, new Set([1, 2, 3]), 10001);
+  assert.equal(result.validationError, null);
+  assert.deepEqual(result.segments.map((segment) => segment.allocatedRevenueCents), [4000, 3001, 3000]);
+  assert.deepEqual(result.segments.map((segment) => segment.assignedKilometres), [400, 300, 300]);
+  assert.equal(result.segments.reduce((sum, segment) => sum + segment.allocatedRevenueCents, 0), 10001);
+  assert.equal(result.segments.reduce((sum, segment) => sum + segment.assignedKilometres, 0), 1000);
+  assert.ok(result.segments.every((segment) => segment.mileageEstimated && segment.validationError === null));
+});
+
+test("canonical assignment segments use actual odometers per vehicle and preserve invalid history for review", () => {
+  const rental = { ...blankRental, identification: 42, vehicle_identification: 1,
+    start_date: "2026-12-01", end_date: "2026-12-11", manually_entered_total_kilometres: 1000,
+    vehicle_assignments_json: JSON.stringify([
+      { vehicle_identification: 1, start_date: "2026-12-01", end_date: "2026-12-05", start_km: 5000, end_km: 5400 },
+      { vehicle_identification: 2, start_date: "2026-12-05", end_date: "2026-12-11", start_km: 20000, end_km: 20600 },
+    ]) } as any;
+  const result = rentalAssignmentSegments(rental, new Set([1, 2]), 100000);
+  assert.deepEqual(result.segments.map((segment) => segment.assignedKilometres), [400, 600]);
+  assert.ok(result.segments.every((segment) => !segment.mileageEstimated));
+  const invalid = rentalAssignmentSegments({ ...rental, vehicle_assignments_json: "[bad" }, new Set([1, 2]), 100000);
+  assert.equal(invalid.segments.length, 0);
+  assert.ok(invalid.validationError);
+  assert.equal(invalid.unallocatedRevenueCents, 100000);
 });
 
 test("full 60-payment schedule reconciles paid principal, interest, and zero balance", () => {

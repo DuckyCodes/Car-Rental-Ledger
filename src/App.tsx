@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { CalculationModal, Metric, Empty, Modal } from "./components/Ui";
+import { CalculationModal, Metric, Empty, Modal, requestModalClose } from "./components/Ui";
 import {
   Activity,
   ArrowDownToLine,
@@ -41,6 +41,8 @@ import { ValuationsPage } from "./components/pages/ValuationsPage";
 import { ReportsPage } from "./components/pages/ReportsPage";
 import { HypotheticalsPage } from "./components/pages/HypotheticalsPage";
 import { AccountingPage } from "./components/pages/AccountingPage";
+import { CalendarPage } from "./components/pages/CalendarPage";
+import { RentalPaymentPanel } from "./components/pages/RentalPaymentPanel";
 import { AppSidebar } from "./components/AppSidebar";
 import {
   CarForm,
@@ -67,6 +69,8 @@ function App() {
   const [modal, setModal] = useState("");
   const [addMenuOpen, setAddMenuOpen] = useState(false);
   const [editing, setEditing] = useState<any>(null);
+  const [newRentalDraft, setNewRentalDraft] = useState<any>(null);
+  const [paymentRentalId, setPaymentRentalId] = useState<number | null>(null);
   const [search, setSearch] = useState("");
   const [month, setMonth] = useState(today().slice(0, 7));
   const [allTimeBasis, setAllTimeBasis] = useState<"full-month" | "through-today">("full-month");
@@ -230,9 +234,12 @@ function App() {
   }, []);
   const openNew = (which: string) => {
     setEditing(null);
+    setNewRentalDraft(null);
     setModal(which);
   };
+  const openNewRental = (draft: any) => { setEditing(null); setNewRentalDraft(draft); setModal("rental"); };
   const openEdit = (which: string, row: any) => {
+    setNewRentalDraft(null);
     setEditing(row);
     setModal(which);
   };
@@ -247,6 +254,7 @@ function App() {
         await api(`/${table}`, { method: "POST", body: JSON.stringify(data) });
       setModal("");
       setEditing(null);
+      setNewRentalDraft(null);
       await refresh();
     } catch (e: any) {
       setError(e.message);
@@ -353,6 +361,7 @@ function App() {
     publicEstimates,
     setTab,
     openNew,
+    openNewRental,
     openEdit,
     remove,
     carName,
@@ -469,6 +478,8 @@ function App() {
                           ? "Rental hypotheticals"
                           : tab === "Accounting"
                             ? "Corporate accounting"
+                            : tab === "Calendar"
+                              ? "Fleet calendar"
                           : "Reports & analysis"}
             </h1>
           </div>
@@ -484,7 +495,7 @@ function App() {
               <button className="primary" aria-haspopup="menu" aria-expanded={addMenuOpen} onClick={() => setAddMenuOpen((open) => !open)}><Plus size={17} /> Add</button>
               {addMenuOpen && <div className="add-menu" role="menu" aria-label="Add or record">
                 {[{ label: "Add vehicle", modal: "car" }, { label: "Add booking", modal: "rental" }, { label: "Add expense", modal: "expense" }, { label: "Add valuation", modal: "valuation" }].map((action) => <button key={action.modal} role="menuitem" onClick={() => { setAddMenuOpen(false); openNew(action.modal); }}>{action.label}</button>)}
-                <button role="menuitem" onClick={() => { setAddMenuOpen(false); setTab("Rentals"); }}>Record payment · open bookings</button>
+                <button role="menuitem" onClick={() => { setAddMenuOpen(false); setPaymentRentalId(null); setModal("payment"); }}>Record payment</button>
               </div>}
             </div>
           </div>
@@ -505,6 +516,7 @@ function App() {
               {tab === "Overview" && <OverviewPage context={pageContext} />}
               {tab === "Cars" && <CarsPage context={pageContext} />}
               {tab === "Rentals" && <RentalsPage context={pageContext} />}
+              {tab === "Calendar" && <CalendarPage context={pageContext} />}
               {tab === "Expenses" && <ExpensesPage context={pageContext} />}
               {tab === "Valuations" && <ValuationsPage context={pageContext} />}
               {tab === "Reports" && <ReportsPage context={pageContext} />}
@@ -540,11 +552,13 @@ function App() {
                     ? editing
                       ? "Edit valuation"
                       : "Add market valuation"
-                    : "Data & backups"
+                    : modal === "payment" ? "Record rental payment" : "Data & backups"
           }
           onClose={() => {
             setModal("");
             setEditing(null);
+            setNewRentalDraft(null);
+            setPaymentRentalId(null);
           }}
         >
           {modal === "car" ? (
@@ -552,12 +566,12 @@ function App() {
               initial={editing || { ...blankCar, operating_entity_identification: entities.find((entity) => entity.entity_type === "corporation")?.identification || "" }}
               entities={entities}
               onSave={(d) => save("cars", d)}
-              onCancel={() => setModal("")}
+              onCancel={requestModalClose}
             />
           ) : modal === "rental" ? (
             <RentalForm
               initial={
-                editing || {
+                editing || newRentalDraft || {
                   ...blankRental,
                   vehicle_identification: cars[0]?.identification || 0,
                   entity_identification: entities.find((entity) => entity.entity_type === "corporation")?.identification || "",
@@ -566,7 +580,7 @@ function App() {
               cars={cars}
               entities={entities}
               onSave={(d) => save("rentals", d)}
-              onCancel={() => setModal("")}
+              onCancel={requestModalClose}
             />
           ) : modal === "expense" ? (
             <ExpenseForm
@@ -576,7 +590,7 @@ function App() {
               entities={entities}
               uploadReceipt={uploadReceipt}
               onSave={(d) => save("expenses", d)}
-              onCancel={() => setModal("")}
+              onCancel={requestModalClose}
             />
           ) : modal === "valuation" ? (
             <ValuationForm
@@ -609,8 +623,20 @@ function App() {
                   });
                 await refresh();
               }}
-              onCancel={() => setModal("")}
+              onCancel={requestModalClose}
             />
+          ) : modal === "payment" ? (
+            <div className="form-stack">
+              <label className="field" htmlFor="payment-rental-selection"><span>Booking</span>
+                <select id="payment-rental-selection" value={paymentRentalId ?? ""} onChange={(event) => setPaymentRentalId(event.target.value ? Number(event.target.value) : null)}>
+                  <option value="">Choose a booking</option>
+                  {rentals.map((rental) => <option key={rental.identification} value={rental.identification}>#{rental.identification} · {rental.renter} · {carName(rental.vehicle_identification)} · {rental.start_date} – {rental.end_date}</option>)}
+                </select>
+              </label>
+              {paymentRentalId === null
+                ? <p className="cell-sub">{rentals.length ? "Choose the booking to view its payment ledger." : "Add a booking before recording a payment."}</p>
+                : <RentalPaymentPanel key={paymentRentalId} rentalId={paymentRentalId} entities={entities} onChanged={refresh} />}
+            </div>
           ) : (
             <div className="form-stack">
               <p>

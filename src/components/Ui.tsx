@@ -2,6 +2,9 @@ import { CarFront, Info, Plus, X } from "lucide-react";
 import { useEffect, useRef } from "react";
 import type { ReactNode } from "react";
 
+const modalCloseStack: Array<() => void> = [];
+export function requestModalClose() { modalCloseStack.at(-1)?.(); }
+
 export type CalculationDetail = { label: string; value: string };
 
 export function Metric({
@@ -114,14 +117,38 @@ export function Modal({
   const dialogRef = useRef<HTMLDivElement>(null);
   const previousFocus = useRef<HTMLElement | null>(null);
   const closeRef = useRef(onClose);
+  const initialFormState = useRef<string | null>(null);
   closeRef.current = onClose;
   useEffect(() => {
     previousFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const dialog = dialogRef.current;
+    const snapshot = () => {
+      const forms = [...(dialog?.querySelectorAll("form") || [])];
+      if (!forms.length) return null;
+      return forms.map((form) => Array.from(form.elements).map((node: any) => {
+          if (!node || !("value" in node)) return null;
+          return { name: node.name || "", type: node.type || "", value: node.type === "file" ? [...(node.files || [])].map((file: File) => `${file.name}:${file.size}`) : node.value, checked: "checked" in node ? node.checked : undefined };
+        }));
+    };
+    initialFormState.current = JSON.stringify(snapshot());
+    const observer = new MutationObserver(() => {
+      if (initialFormState.current === "null" && dialog?.querySelector("form")) {
+        initialFormState.current = JSON.stringify(snapshot());
+        observer.disconnect();
+      }
+    });
+    observer.observe(dialog!, { childList: true, subtree: true });
+    const requestClose = () => {
+      const current = JSON.stringify(snapshot());
+      const initial = initialFormState.current;
+      if (initial !== null && current !== initial && !window.confirm("You have unsaved changes. Close without saving?")) return;
+      closeRef.current();
+    };
+    modalCloseStack.push(requestClose);
     const first = dialog?.querySelector<HTMLElement>('button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])');
     first?.focus();
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") { event.preventDefault(); closeRef.current(); return; }
+      if (event.key === "Escape") { event.preventDefault(); requestModalClose(); return; }
       if (event.key !== "Tab" || !dialog) return;
       const items = [...dialog.querySelectorAll<HTMLElement>('button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')];
       if (!items.length) { event.preventDefault(); dialog.focus(); return; }
@@ -130,19 +157,19 @@ export function Modal({
       else if (!event.shiftKey && document.activeElement === lastItem) { event.preventDefault(); firstItem.focus(); }
     };
     document.addEventListener("keydown", onKeyDown);
-    return () => { document.removeEventListener("keydown", onKeyDown); previousFocus.current?.focus(); };
+    return () => { observer.disconnect(); document.removeEventListener("keydown", onKeyDown); const index = modalCloseStack.lastIndexOf(requestClose); if (index >= 0) modalCloseStack.splice(index, 1); previousFocus.current?.focus(); };
   }, []);
   return (
     <div
       className="modal-backdrop"
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onClose();
+        if (event.target === event.currentTarget) requestModalClose();
       }}
     >
       <div className="modal" role="dialog" aria-modal="true" aria-labelledby="active-modal-title" ref={dialogRef} tabIndex={-1}>
         <div className="modal-header">
           <h2 id="active-modal-title">{title}</h2>
-          <button className="icon-button" aria-label={`Close ${title}`} onClick={onClose}>
+          <button className="icon-button" aria-label={`Close ${title}`} onClick={requestModalClose}>
             <X size={18} />
           </button>
         </div>

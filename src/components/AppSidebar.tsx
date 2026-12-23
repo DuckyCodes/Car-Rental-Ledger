@@ -8,6 +8,7 @@ import {
   Wallet,
   FlaskConical,
   BookOpenCheck,
+  CalendarDays,
 } from "lucide-react";
 import type { Tab } from "../model";
 
@@ -22,6 +23,7 @@ const navigation = [
   ["Overview", LayoutDashboard, "Dashboard"],
   ["Cars", CarFront, "Vehicles"],
   ["Rentals", Wallet, "Bookings"],
+  ["Calendar", CalendarDays, "Fleet calendar"],
   ["Expenses", Receipt, "Transactions"],
   ["Valuations", Gauge, "Depreciation"],
   ["Hypotheticals", FlaskConical, "Hypotheticals"],

@@ -5,6 +5,7 @@ import { Calculator } from "lucide-react";
 import { money, num } from "../../../model";
 import type { Car, Rental } from "../../../model";
 import { DailyRateTester } from "../../reports/DailyRateTester";
+import { calculateBreakEven } from "../../../scenarioPlanning";
 
 type Context = {
   cars: Car[]; rentals: Rental[]; expenses: any[];
@@ -30,11 +31,14 @@ function Inputs({ values, update, historicalDeduction }: { values: Record<string
     ["depreciation", "Depreciation / km"],
     ["deductions", "Platform deductions (%)"],
     ["usage", "Usage / utilization (%)"],
+    ["variablePerDay", "Variable operating cost / rental day (CAD)"],
+    ["variablePerKm", "Variable operating cost / km (CAD)"],
+    ["targetProfit", "Target monthly economic profit (CAD)"],
   ];
   return <div className="form-grid">{fields.map(([key, label]) => (
     <label className="field" key={key}>
       <span>{label}</span>
-      <NumericInput onFocus={selectOnFocus} step={key === "depreciation" || key === "deductions" ? "0.01" : undefined} min={key === "usage" ? 0 : undefined} value={values[key]} placeholder={key === "deductions" ? historicalDeduction.toFixed(1) : undefined} onChange={(event) => update(key, event.target.value)} />
+      <NumericInput onFocus={selectOnFocus} step={key === "depreciation" || key === "deductions" || key.startsWith("variable") || key === "targetProfit" ? "0.01" : undefined} min={0} value={values[key]} placeholder={key === "deductions" ? historicalDeduction.toFixed(1) : undefined} onChange={(event) => update(key, event.target.value)} />
     </label>
   ))}</div>;
 }
@@ -63,16 +67,17 @@ function calculateScenario(scenario: Scenario, dailyRate: number, kmPerDay: numb
 export function HypotheticalsPage({ context }: { context: Context }) {
   const { cars, rentals, expenses, carExpenses, insuranceCostForMonth, automaticLoanBreakdownForMonth, rentalGrossRevenue, rentalRevenue, rentalDistance, insuranceConfigured, isManualFinanceEntry, isManualInterestEntry } = context;
   const [carId, setCarId] = useState(cars[0]?.identification ?? 0);
-  const [values, setValues] = useState({ dailyRate: "125", kmPerDay: "100", depreciation: "0.15", deductions: "", usage: "50" });
+  const [values, setValues] = useState({ dailyRate: "125", kmPerDay: "100", depreciation: "0.15", deductions: "", usage: "50", variablePerDay: "0", variablePerKm: "0", targetProfit: "1000" });
   const month = new Date().toISOString().slice(0, 7);
   const car = cars.find((candidate) => candidate.identification === carId) ?? cars[0];
   const update = (key: string, value: string) => setValues((current) => ({ ...current, [key]: value }));
 
   const costs = useMemo(() => {
-    if (!car) return { operating: 0, finance: 0 };
+    if (!car) return { operating: 0, finance: 0, financeInterest: 0 };
     const recurring = carExpenses(car.identification).filter((expense) => expense.recurring_monthly);
     const operatingExpenses = recurring.filter((expense) => !expense.category.startsWith("Finance") && expense.treatment !== "loan_principal").reduce((total, expense) => total + num(expense.amount), 0);
-    return { operating: insuranceCostForMonth(car, month) + operatingExpenses, finance: automaticLoanBreakdownForMonth(car, month).payment };
+    const financeBreakdown = automaticLoanBreakdownForMonth(car, month);
+    return { operating: insuranceCostForMonth(car, month) + operatingExpenses, finance: financeBreakdown.payment, financeInterest: financeBreakdown.interest };
   }, [car, month, carExpenses, insuranceCostForMonth, automaticLoanBreakdownForMonth]);
 
   const historicalDeduction = useMemo(() => {
@@ -88,10 +93,26 @@ export function HypotheticalsPage({ context }: { context: Context }) {
   const deductionRate = values.deductions === "" ? historicalDeduction : num(values.deductions);
   const scenarios = [{ label: "3 days", days: 3 }, { label: "1 week", days: 7 }, { label: `1 month · ${((30 * usage) / 100).toFixed(1)} rental days`, days: (30 * usage) / 100 }];
   const results = scenarios.map((scenario) => calculateScenario(scenario, num(values.dailyRate), num(values.kmPerDay), num(values.depreciation), deductionRate, costs));
+  const breakEven = calculateBreakEven({ dailyRateCents: Math.round(num(values.dailyRate) * 100), deductionRatePercent: deductionRate,
+    expectedKmPerDay: num(values.kmPerDay), variableCashCostPerDayCents: Math.round(num(values.variablePerDay) * 100),
+    variableCashCostPerKmCents: Math.round(num(values.variablePerKm) * 100), depreciationPerKmCents: Math.round(num(values.depreciation) * 100),
+    monthlyFixedOperatingCents: Math.round(costs.operating * 100), monthlyFinanceCashCents: Math.round(costs.finance * 100),
+    monthlyFinanceInterestCents: Math.round(costs.financeInterest * 100),
+    targetMonthlyEconomicProfitCents: Math.round(num(values.targetProfit) * 100), availableVehicleDays: 30, projectedRentalDays: (30 * usage) / 100 });
 
   return <>
     <div className="toolbar"><div><h2>Profitability hypotheticals</h2><p>Test 3-day, weekly, and monthly rental scenarios.</p></div><select value={car.identification} onChange={(event) => setCarId(Number(event.target.value))}>{cars.map((candidate) => <option key={candidate.identification} value={candidate.identification}>{candidate.name}</option>)}</select></div>
-    <div className="panel hypothetical-controls"><Inputs values={values} update={update} historicalDeduction={historicalDeduction} /><div className="note-box"><Calculator size={16} /><span>{usage}% utilization equals about {((30 * usage) / 100).toFixed(1)} rental days per month. Monthly operating costs {money(costs.operating)} · Finance {money(costs.finance)} · Historical deduction default {historicalDeduction.toFixed(1)}%</span></div></div>
+    <div className="panel hypothetical-controls"><Inputs values={values} update={update} historicalDeduction={historicalDeduction} /><div className="note-box"><Calculator size={16} /><span>{usage}% utilization equals about {((30 * usage) / 100).toFixed(1)} rental days per month. Monthly operating costs {money(costs.operating)} · Finance cash payment {money(costs.finance)} · Estimated finance interest {money(costs.financeInterest)} · Historical deduction default {historicalDeduction.toFixed(1)}%</span></div></div>
+    <section className="panel" aria-labelledby="break-even-heading"><h3 id="break-even-heading">Monthly break-even · hypothetical only</h3><p>Assumptions: 30 available vehicle days, entered rate/utilization, current monthly recurring operating costs, configured monthly finance payment and interest, and entered per-day/per-km costs. Platform deductions reduce rental revenue; depreciation and finance interest are economic costs, while the full finance payment is a cash cost. Rental days are shown to two decimal places and rates to the nearest cent.</p><div className="metrics">
+      <div className="metric-card"><span className="metric-top">Cash-flow break-even</span><strong className="metric-value">{breakEven.cashBreakEvenDays == null ? "Not reachable" : `${breakEven.cashBreakEvenDays} rental days`}</strong><small>Required at the entered rate</small></div>
+      <div className="metric-card"><span className="metric-top">Economic break-even</span><strong className="metric-value">{breakEven.economicBreakEvenDays == null ? "Not reachable" : `${breakEven.economicBreakEvenDays} rental days`}</strong><small>Includes depreciation and estimated interest</small></div>
+      <div className="metric-card"><span className="metric-top">Cash break-even daily rate</span><strong className="metric-value">{breakEven.cashBreakEvenDailyRateCents == null ? "Not reachable" : money(breakEven.cashBreakEvenDailyRateCents / 100)}</strong><small>At 30 available days</small></div>
+      <div className="metric-card"><span className="metric-top">Economic break-even daily rate</span><strong className="metric-value">{breakEven.economicBreakEvenDailyRateCents == null ? "Not reachable" : money(breakEven.economicBreakEvenDailyRateCents / 100)}</strong><small>At 30 available days; includes estimated depreciation</small></div>
+      <div className="metric-card"><span className="metric-top">Utilization to break even</span><strong className="metric-value">{breakEven.economicBreakEvenUtilizationPercent == null ? "Not reachable" : `${breakEven.economicBreakEvenUtilizationPercent.toFixed(1)}%`}</strong><small>Economic break-even days ÷ 30 available days</small></div>
+      <div className="metric-card"><span className="metric-top">Rental days for target profit</span><strong className="metric-value">{breakEven.targetProfitDays == null ? "Not reachable" : String(breakEven.targetProfitDays)}</strong><small>Target {money(num(values.targetProfit))} monthly economic profit</small></div>
+      <div className="metric-card"><span className="metric-top">Economic result at entered utilization</span><strong className={`metric-value ${breakEven.projectedMonthlyEconomicProfitCents >= 0 ? "positive" : "negative"}`}>{money(breakEven.projectedMonthlyEconomicProfitCents / 100)}</strong><small>Hypothetical monthly result</small></div>
+      <div className="metric-card"><span className="metric-top">Cash flow at entered utilization</span><strong className={`metric-value ${breakEven.projectedMonthlyCashFlowCents >= 0 ? "positive" : "negative"}`}>{money(breakEven.projectedMonthlyCashFlowCents / 100)}</strong><small>After configured finance payments</small></div>
+    </div></section>
     <div className="hypothetical-grid">{results.map((scenario) => <ScenarioCard key={scenario.label} scenario={scenario} />)}</div>
     <DailyRateTester cars={cars} rentals={rentals} expenses={expenses} rentalGrossRevenue={rentalGrossRevenue} rentalRevenue={rentalRevenue} rentalDistance={rentalDistance} insuranceCostForMonth={insuranceCostForMonth} insuranceConfigured={insuranceConfigured} isManualFinanceEntry={isManualFinanceEntry} automaticFinanceForMonth={automaticLoanBreakdownForMonth} />
   </>;

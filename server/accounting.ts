@@ -583,6 +583,21 @@ export function recordRentalPayment(db: Database.Database, input: any) {
     throw new Error("Explain why the deposit was retained");
   const idempotencyKey = String(input.idempotency_key || "");
   if (!idempotencyKey || idempotencyKey.length > 100) throw new Error("Payment request is missing an idempotency key");
+  const transactionReference = String(input.transaction_reference || "").slice(0, 120);
+  const financialAccountId = input.financial_account_identification ? Number(input.financial_account_identification) : null;
+  const status = input.status === "pending" ? "pending" : "posted";
+  const notes = String(input.notes || "").slice(0, 1000);
+  const priorRequest = db.prepare("SELECT * FROM rental_payments WHERE idempotency_key=?").get(idempotencyKey) as any;
+  if (priorRequest) {
+    const sameRequest = Number(priorRequest.rental_identification) === rentalId &&
+      Number(priorRequest.entity_identification) === entityId && priorRequest.payment_type === type &&
+      Number(priorRequest.amount_cents) === amount && priorRequest.transaction_date === input.transaction_date &&
+      priorRequest.payment_method === method && priorRequest.transaction_reference === transactionReference &&
+      (priorRequest.financial_account_identification == null ? financialAccountId == null : Number(priorRequest.financial_account_identification) === financialAccountId) &&
+      priorRequest.status === status && priorRequest.notes === notes;
+    if (!sameRequest) throw new Error("This payment request key was already used for a different payment. Start a new payment entry.");
+    return priorRequest;
+  }
   const cashCode = accountCodeForFinancialAccount(db, entityId, input.financial_account_identification ? Number(input.financial_account_identification) : null);
 
   if (type === "rental_receipt") postRentalRecognitionThrough(db, rental, input.transaction_date);
@@ -604,8 +619,7 @@ export function recordRentalPayment(db: Database.Database, input: any) {
   const created = db.prepare(`INSERT INTO rental_payments
     (rental_identification,entity_identification,payment_type,amount_cents,transaction_date,payment_method,transaction_reference,financial_account_identification,status,idempotency_key,notes)
     VALUES (?,?,?,?,?,?,?,?,?,?,?)`).run(rentalId, entityId, type, amount, input.transaction_date, method,
-      String(input.transaction_reference || "").slice(0, 120), input.financial_account_identification || null,
-      input.status === "pending" ? "pending" : "posted", idempotencyKey, String(input.notes || "").slice(0, 1000));
+      transactionReference, financialAccountId, status, idempotencyKey, notes);
   const paymentId = Number(created.lastInsertRowid);
   if (input.status !== "pending") {
     const dimensions = { vehicleId: rental.vehicle_identification, rentalId };

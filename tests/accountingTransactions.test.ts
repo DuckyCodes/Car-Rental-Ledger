@@ -43,6 +43,21 @@ test("advance receipts defer cash, dated service releases revenue, and partial p
   db.close();
 });
 
+test("rental payment retries with one idempotency key return the original payment and journal", () => {
+  const {db}=setup();
+  const request={rental_identification:1,entity_identification:1,payment_type:"rental_receipt",amount_cents:25000,
+    transaction_date:"2026-12-20",payment_method:"bank transfer",transaction_reference:"REF-1",status:"posted",notes:"First installment",idempotency_key:"retry-payment-1"};
+  const save=db.transaction((input:any)=>recordRentalPayment(db,input));
+  const first=save(request);
+  const retried=save({...request});
+  assert.equal(retried.identification,first.identification);
+  assert.equal((db.prepare("SELECT COUNT(*) AS count FROM rental_payments WHERE idempotency_key='retry-payment-1'").get() as any).count,1);
+  assert.equal((db.prepare("SELECT COUNT(*) AS count FROM journal_entries WHERE source_type='rental_payment' AND source_identification=?").get(first.identification) as any).count,1);
+  assert.throws(()=>save({...request,amount_cents:26000}),/already used for a different payment/);
+  assert.equal((db.prepare("SELECT COUNT(*) AS count FROM rental_payments").get() as any).count,1);
+  db.close();
+});
+
 test("recognition allocates switched rental revenue by service days and vehicle", () => {
   const {db}=setup();
   db.prepare("INSERT INTO cars(identification,name) VALUES (2,'Replacement car')").run();
