@@ -145,6 +145,8 @@ for (const [table, columnsToRename] of Object.entries(legacyColumns)) {
 }
 installAccountingSchema(db);
 installInsuranceSchema(db);
+if (!(db.prepare('PRAGMA table_info(valuations)').all() as {name:string}[]).some((column)=>column.name==='deleted_at'))
+  db.exec('ALTER TABLE valuations ADD COLUMN deleted_at TEXT');
 db.transaction(() => {
   const throughDate = new Date().toISOString().slice(0,10);
   const rentals = db.prepare("SELECT * FROM rentals WHERE deleted_at IS NULL AND entity_identification IS NOT NULL AND contract_amount_cents IS NOT NULL").all() as any[];
@@ -969,7 +971,58 @@ app.post('/api/rentals/:identification/restore', (req,res) => {
     return res.json(restored);
   } catch(error:any) { return res.status(Number(error?.statusCode)||400).json({error:error.message}); }
 });
-app.get('/api/:table', (req,res) => { const t=req.params.table; if(!allowed.has(t)) return res.status(404).json({error:'Not found'}); const where=['cars','rentals','expenses'].includes(t)?'WHERE deleted_at IS NULL':''; const rows=db.prepare(`SELECT * FROM ${t} ${where} ORDER BY identification DESC`).all(); res.json(rows); });
+app.get('/api/expenses/recently-deleted', (_req,res) => {
+  try { requireRole('manager'); }
+  catch(error:any) { return res.status(403).json({error:error.message}); }
+  const rows=db.prepare('SELECT identification,vehicle_identification,rental_identification,date,category,description,amount,deleted_at FROM expenses WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC,identification DESC').all();
+  return res.json(rows);
+});
+app.post('/api/expenses/:identification/restore', (req,res) => {
+  const id=Number(req.params.identification);
+  if(!Number.isSafeInteger(id)||id<=0) return res.status(400).json({error:'Expense ID is invalid.'});
+  try { requireRole('manager'); }
+  catch(error:any) { return res.status(403).json({error:error.message}); }
+  try {
+    const restored=db.transaction(()=>{
+      const before:any=db.prepare('SELECT * FROM expenses WHERE identification=? AND deleted_at IS NOT NULL').get(id);
+      if(!before) { const error:any=new Error('Archived expense not found.'); error.statusCode=404; throw error; }
+      db.prepare("UPDATE expenses SET deleted_at=NULL,accounting_review_status='unassigned' WHERE identification=? AND deleted_at IS NOT NULL").run(id);
+      const after:any=db.prepare('SELECT * FROM expenses WHERE identification=?').get(id);
+      const voidedPayments=Number((db.prepare("SELECT COUNT(*) AS count FROM expense_payments WHERE expense_identification=? AND status='void'").get(id) as any).count);
+      db.prepare("UPDATE accounting_review_flags SET status='open',resolved_at=NULL WHERE source_type='expense' AND source_identification=?").run(id);
+      db.prepare("INSERT OR IGNORE INTO accounting_review_flags(source_type,source_identification,reason) VALUES ('expense',?,'Expense restored and requires accounting review')").run(id);
+      db.prepare('INSERT INTO source_record_audit(source_type,source_identification,action,previous_payload,new_payload,reason) VALUES (?,?,?,?,?,?)')
+        .run('expenses',id,'updated',JSON.stringify(before),JSON.stringify(after),'Archived expense restored; prior payments remain void and journal history was not changed');
+      return {expense:after,voided_payment_count:voidedPayments,accounting_review_required:true,journal_history_changed:false};
+    })();
+    return res.json(restored);
+  } catch(error:any) { return res.status(Number(error?.statusCode)||400).json({error:error.message}); }
+});
+app.get('/api/valuations/recently-deleted', (_req,res) => {
+  try { requireRole('manager'); }
+  catch(error:any) { return res.status(403).json({error:error.message}); }
+  const rows=db.prepare('SELECT v.identification,v.vehicle_identification,v.date,v.market_value,v.deleted_at,c.name AS vehicle_name FROM valuations v LEFT JOIN cars c ON c.identification=v.vehicle_identification WHERE v.deleted_at IS NOT NULL ORDER BY v.deleted_at DESC,v.identification DESC').all();
+  return res.json(rows);
+});
+app.post('/api/valuations/:identification/restore', (req,res) => {
+  const id=Number(req.params.identification);
+  if(!Number.isSafeInteger(id)||id<=0) return res.status(400).json({error:'Valuation ID is invalid.'});
+  try { requireRole('manager'); }
+  catch(error:any) { return res.status(403).json({error:error.message}); }
+  try {
+    const restored=db.transaction(()=>{
+      const before:any=db.prepare('SELECT * FROM valuations WHERE identification=? AND deleted_at IS NOT NULL').get(id);
+      if(!before) { const error:any=new Error('Archived valuation not found.'); error.statusCode=404; throw error; }
+      db.prepare('UPDATE valuations SET deleted_at=NULL WHERE identification=? AND deleted_at IS NOT NULL').run(id);
+      const after:any=db.prepare('SELECT * FROM valuations WHERE identification=?').get(id);
+      db.prepare('INSERT INTO source_record_audit(source_type,source_identification,action,previous_payload,new_payload,reason) VALUES (?,?,?,?,?,?)')
+        .run('valuations',id,'updated',JSON.stringify(before),JSON.stringify(after),'Archived valuation restored; vehicle and accounting records were not changed');
+      return {valuation:after,linked_records_changed:false};
+    })();
+    return res.json(restored);
+  } catch(error:any) { return res.status(Number(error?.statusCode)||400).json({error:error.message}); }
+});
+app.get('/api/:table', (req,res) => { const t=req.params.table; if(!allowed.has(t)) return res.status(404).json({error:'Not found'}); const where=['cars','rentals','expenses','valuations'].includes(t)?'WHERE deleted_at IS NULL':''; const rows=db.prepare(`SELECT * FROM ${t} ${where} ORDER BY identification DESC`).all(); res.json(rows); });
 app.get('/api/rentals/:identification/monthly-ledger', (req,res) => {
   const id=Number(req.params.identification);
   if(!db.prepare("SELECT 1 FROM rentals WHERE identification=? AND rental_type='monthly'").get(id)) return res.status(404).json({error:'Monthly contract not found'});
@@ -1090,8 +1143,12 @@ app.put('/api/:table/:identification', (req,res) => {
   const requestColumns=Object.keys(body);
   try {
     if(t==='expenses') requireRole('manager'); else requireRole('staff');
+    if(t==='cars'||t==='valuations') {
+      const active:any=db.prepare(`SELECT identification FROM ${t} WHERE identification=? AND deleted_at IS NULL`).get(identification);
+      if(!active) return res.status(404).json({error:t==='cars'?'Vehicle not found':'Valuation not found'});
+    }
     if(t==='expenses') {
-      const existing:any=db.prepare('SELECT * FROM expenses WHERE identification=?').get(identification);
+      const existing:any=db.prepare('SELECT * FROM expenses WHERE identification=? AND deleted_at IS NULL').get(identification);
       if(!existing) return res.status(404).json({error:'Expense not found'});
       body=normalizeExpensePayload(body,existing);
       const paidCents=Number((db.prepare("SELECT COALESCE(SUM(amount_cents),0) AS amount FROM expense_payments WHERE expense_identification=? AND status='posted'").get(identification) as any).amount);
@@ -1164,6 +1221,7 @@ app.delete('/api/:table/:identification', (req,res) => {
   const id=Number(req.params.identification);
   const row:any=db.prepare(`SELECT * FROM ${t} WHERE identification=?`).get(id);
   if(!row) return res.status(404).json({error:'Record not found'});
+  if(['cars','rentals','expenses','valuations'].includes(t)&&row.deleted_at) return res.status(404).json({error:'Active record not found'});
   try {
     requireRole('manager');
     db.transaction(() => {
@@ -1178,7 +1236,8 @@ app.delete('/api/:table/:identification', (req,res) => {
         const payments=db.prepare("SELECT identification FROM rental_payments WHERE rental_identification=? AND status='posted'").all(id) as {identification:number}[];
         for(const payment of payments) reverseActiveSourceJournals(db,'rental_payment',payment.identification,date,'Parent rental deleted by user');
       }
-      db.prepare(`UPDATE ${t} SET deleted_at=?,accounting_review_status='archived' WHERE identification=?`).run(date,id);
+      if(t==='valuations') db.prepare('UPDATE valuations SET deleted_at=? WHERE identification=?').run(date,id);
+      else db.prepare(`UPDATE ${t} SET deleted_at=?,accounting_review_status='archived' WHERE identification=?`).run(date,id);
       if(t==='rentals') db.prepare('INSERT INTO rental_authorization_audit(actor_name,actor_role,action,rental_identification,previous_payload,new_payload,reason) VALUES (?,?,\'rental_archived\',?,?,?,?)').run(actorName,actorRole,id,JSON.stringify(row),JSON.stringify({deleted_at:date,accounting_review_status:'archived'}),'Rental archived');
       if(t==='rentals') db.prepare("UPDATE rental_payments SET status='void',void_reason='Parent rental deleted by user' WHERE rental_identification=? AND status='posted'").run(id);
       if(t==='expenses') db.prepare("UPDATE expense_payments SET status='void',void_reason='Parent expense deleted by user' WHERE expense_identification=? AND status='posted'").run(id);
