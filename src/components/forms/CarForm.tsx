@@ -13,6 +13,7 @@ import {
 } from "../../model";
 import type { Car, Rental, Expense, Valuation } from "../../model";
 import type { AccountingEntity } from "../../model";
+import { shouldOpenVehicleFinancialDetails } from "../../carFormOptions";
 
 export function CarForm({
   initial,
@@ -27,6 +28,9 @@ export function CarForm({
 }) {
   const initialFormState = { ...blankCar, ...initial };
   const [d, setD] = useState(initialFormState);
+  const [financialDetailsOpen, setFinancialDetailsOpen] = useState(() =>
+    shouldOpenVehicleFinancialDetails(initialFormState, Boolean(initial.identification)),
+  );
   useBeforeUnloadGuard(JSON.stringify(d) !== JSON.stringify(initialFormState));
   const set = (k: string, v: any) => setD((p: any) => ({ ...p, [k]: v }));
   return (
@@ -158,8 +162,12 @@ export function CarForm({
         />
       </Field>
       <div className="field wide">
-        <div className="section-divider">Vehicle loan details (optional)</div>
-      </div>
+        <details open={financialDetailsOpen} onToggle={(event) => setFinancialDetailsOpen(event.currentTarget.open)}>
+          <summary style={{ cursor: "pointer", fontWeight: 600, padding: "8px 0" }}>
+            Finance and depreciation (optional)
+            <span className="cell-sub">Add loan terms or depreciation estimates</span>
+          </summary>
+          <div className="form-grid">
       <Field label="Original loan amount (CAD)">
         <NumericInput
           min="0"
@@ -280,6 +288,9 @@ export function CarForm({
           />
         </Field>
       )}
+          </div>
+        </details>
+      </div>
       <Field label="Notes" wide>
         <textarea
           rows={2}
