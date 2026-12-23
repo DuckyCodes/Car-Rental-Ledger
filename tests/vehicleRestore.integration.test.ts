@@ -87,6 +87,8 @@ test("vehicle restore is manager-only, restores only the archived car, and retai
 
   assert.equal((await send(`/api/cars/${vehicleId}`, "DELETE")).status, 200);
   assert.equal((await request("/api/cars")).value.some((row: any) => row.identification === vehicleId), false);
+  const rentalsWhileVehicleArchived = await request("/api/rentals");
+  assert.equal(rentalsWhileVehicleArchived.value.some((row: any) => row.identification === originalRentalId && row.vehicle_identification === vehicleId), true);
   const archived = await request("/api/cars/recently-deleted");
   assert.equal(archived.status, 200);
   assert.equal(archived.value.length, 1);

@@ -32,6 +32,7 @@ import type { Car, Rental, Expense, Valuation } from "../../model";
 import type { LoanScheduleRow } from "../../financialCalculations";
 import { estimateCanadaVehicleCosts, canadaEstimatorSources } from "../../canadaVehicleEstimator";
 import { VehicleEstimateChart } from "../VehicleEstimateChart";
+import { archiveVehicleBatch, resetVehicleSelection, selectionAfterVehicleArchive, visibleVehicleSelection } from "../../vehicleBulkArchive";
 
 type PageContext = {
   cars: Car[];
@@ -52,6 +53,12 @@ export function CarsPage({ context }: { context: PageContext }) {
   const [archivedCarsLoaded, setArchivedCarsLoaded] = useState(false);
   const [archivedCarsError, setArchivedCarsError] = useState("");
   const [restoringCarId, setRestoringCarId] = useState<number | null>(null);
+  const [selectedVehicleIds, setSelectedVehicleIds] = useState<Set<number>>(() => new Set());
+  const [archivingVehicles, setArchivingVehicles] = useState(false);
+  const [archiveSummary, setArchiveSummary] = useState("");
+  const [archiveError, setArchiveError] = useState("");
+  const [archiveRefreshError, setArchiveRefreshError] = useState("");
+  const [archivedCarsOpen, setArchivedCarsOpen] = useState(false);
   const {
     month,
     monthRentals,
@@ -160,6 +167,42 @@ export function CarsPage({ context }: { context: PageContext }) {
       if (vehicleSort === "current-value") return num(b.current_value) - num(a.current_value) || a.name.localeCompare(b.name);
       return a.name.localeCompare(b.name) || a.identification - b.identification;
     }), [cars, vehicleQuery, ownershipFilter, vehicleSort, num]);
+  const selectedVisibleVehicleIds = visibleVehicleSelection(visibleCars.map((car) => car.identification), selectedVehicleIds);
+  const allVisibleVehiclesSelected = visibleCars.length > 0 && selectedVisibleVehicleIds.length === visibleCars.length;
+  const runVehicleArchive = async (identifications: number[]) => {
+    setArchivingVehicles(true);
+    setArchiveSummary("");
+    setArchiveError("");
+    setArchiveRefreshError("");
+    try {
+      const result = await archiveVehicleBatch(identifications, (identification) =>
+        api(`/cars/${identification}`, { method: "DELETE" }),
+      );
+      setSelectedVehicleIds((current) => selectionAfterVehicleArchive(current, result.archived));
+      setArchiveSummary(`${result.archived.length} vehicle${result.archived.length === 1 ? "" : "s"} archived.${result.failed.length ? ` ${result.failed.length} could not be archived.` : ""}`);
+      setArchiveError(result.failed.map((failure) => `Vehicle #${failure.identification}: ${failure.error}`).join(" "));
+      if (result.archived.length > 0) {
+        try {
+          await refresh();
+          if (archivedCarsOpen) await loadArchivedCars();
+        } catch (error: any) {
+          setArchiveRefreshError(error.message || "Archived vehicles, but the ledger could not refresh.");
+        }
+      }
+    } finally {
+      setArchivingVehicles(false);
+    }
+  };
+  const archiveSelectedVehicles = async () => {
+    if (selectedVisibleVehicleIds.length === 0) return;
+    const identifiers = selectedVisibleVehicleIds.map((id) => `#${id}`).join(", ");
+    if (!window.confirm(`Archive ${selectedVisibleVehicleIds.length} selected vehicle${selectedVisibleVehicleIds.length === 1 ? "" : "s"}: ${identifiers}? Linked rentals, expenses, payments, journals and audit history will be retained. You can restore archived vehicles later.`)) return;
+    await runVehicleArchive(selectedVisibleVehicleIds);
+  };
+  const archiveSingleVehicle = async (identification: number) => {
+    if (!window.confirm(`Archive vehicle #${identification}? Linked rentals, expenses, payments, journals and audit history will be retained. You can restore the vehicle later.`)) return;
+    await runVehicleArchive([identification]);
+  };
   return (
     <>
       <div className="toolbar">
@@ -175,16 +218,16 @@ export function CarsPage({ context }: { context: PageContext }) {
         </button>
       </div>
       {cars.length > 0 && <section className="toolbar" aria-label="Vehicle list controls">
-        <label>Search vehicles<input type="search" value={vehicleQuery} onChange={(event) => setVehicleQuery(event.target.value)} placeholder="Name, model, year, province" /></label>
-        <label>Financing<select value={ownershipFilter} onChange={(event) => setOwnershipFilter(event.target.value as typeof ownershipFilter)}>
+        <label>Search vehicles<input type="search" value={vehicleQuery} onChange={(event) => { setVehicleQuery(event.target.value); setSelectedVehicleIds(resetVehicleSelection()); }} placeholder="Name, model, year, province" /></label>
+        <label>Financing<select value={ownershipFilter} onChange={(event) => { setOwnershipFilter(event.target.value as typeof ownershipFilter); setSelectedVehicleIds(resetVehicleSelection()); }}>
           <option value="all">All vehicles</option><option value="financed">Financing configured</option><option value="no-financing">No financing details</option>
         </select></label>
         <label>Sort by<select value={vehicleSort} onChange={(event) => setVehicleSort(event.target.value as typeof vehicleSort)}>
           <option value="name">Name A–Z</option><option value="odometer">Highest odometer</option><option value="purchase-price">Highest purchase price</option><option value="current-value">Highest entered current value</option>
         </select></label>
-        {(vehicleQuery || ownershipFilter !== "all") && <button type="button" className="secondary" onClick={() => { setVehicleQuery(""); setOwnershipFilter("all"); }}>Clear filters</button>}
+        {(vehicleQuery || ownershipFilter !== "all") && <button type="button" className="secondary" onClick={() => { setVehicleQuery(""); setOwnershipFilter("all"); setSelectedVehicleIds(resetVehicleSelection()); }}>Clear filters</button>}
       </section>}
-      <details className="panel secondary-workflows" onToggle={(event) => { if (event.currentTarget.open) void loadArchivedCars(); }}>
+      <details className="panel secondary-workflows" onToggle={(event) => { const open = event.currentTarget.open; setArchivedCarsOpen(open); if (open) void loadArchivedCars(); }}>
         <summary>Recently deleted vehicles</summary>
         <div className="secondary-workflows-content">
           <p>Restore an archived vehicle record. Linked bookings, expenses, and accounting history are retained and are not rewritten.</p>
@@ -196,6 +239,18 @@ export function CarsPage({ context }: { context: PageContext }) {
           </tbody></table></div>}
         </div>
       </details>
+      {cars.length > 0 && <div className="expense-bulk-tools" role="group" aria-label="Bulk vehicle actions">
+        <button type="button" className="secondary compact-button" disabled={visibleCars.length === 0 || archivingVehicles} onClick={() => setSelectedVehicleIds(allVisibleVehiclesSelected ? new Set() : new Set(visibleCars.map((car) => car.identification)))}>
+          {allVisibleVehiclesSelected ? "Clear visible selection" : "Select all visible"}
+        </button>
+        <span aria-live="polite">{selectedVisibleVehicleIds.length} of {visibleCars.length} visible vehicles selected</span>
+        <button type="button" className="secondary compact-button" disabled={selectedVisibleVehicleIds.length === 0 || archivingVehicles} onClick={() => void archiveSelectedVehicles()}>
+          <Trash2 size={14} />{archivingVehicles ? "Archiving…" : `Archive selected (${selectedVisibleVehicleIds.length})`}
+        </button>
+      </div>}
+      {archiveSummary && <p className="expense-bulk-status" role="status">{archiveSummary}</p>}
+      {archiveError && <p className="error-banner expense-bulk-error" role="alert">{archiveError}</p>}
+      {archiveRefreshError && <p className="error-banner expense-bulk-error" role="alert">{archiveRefreshError}</p>}
       {cars.length === 0 ? (
         <Empty
           text="No vehicles yet. Add your first rental car."
@@ -203,7 +258,7 @@ export function CarsPage({ context }: { context: PageContext }) {
           onClick={() => openNew("car")}
         />
       ) : (
-        visibleCars.length === 0 ? <p className="empty-inline" role="status">No vehicles match these filters. <button type="button" className="text-button" onClick={() => { setVehicleQuery(""); setOwnershipFilter("all"); }}>Clear filters</button></p> : <div className="data-grid">
+        visibleCars.length === 0 ? <p className="empty-inline" role="status">No vehicles match these filters. <button type="button" className="text-button" onClick={() => { setVehicleQuery(""); setOwnershipFilter("all"); setSelectedVehicleIds(resetVehicleSelection()); }}>Clear filters</button></p> : <div className="data-grid">
           {visibleCars.map((c) => (
             <article className="vehicle-card" key={c.identification}>
               {(() => {
@@ -220,6 +275,7 @@ export function CarsPage({ context }: { context: PageContext }) {
                 return (
                   <>
               <div className="vehicle-card-top">
+                <input type="checkbox" aria-label={`Select vehicle #${c.identification}`} checked={selectedVehicleIds.has(c.identification)} disabled={archivingVehicles} onChange={(event) => setSelectedVehicleIds((current) => { const next = new Set(current); if (event.target.checked) next.add(c.identification); else next.delete(c.identification); return next; })} />
                 <div className="car-avatar large">
                   <CarFront size={23} />
                 </div>
@@ -415,7 +471,9 @@ export function CarsPage({ context }: { context: PageContext }) {
                 </button>
                 <button
                   className="icon-button danger"
-                  onClick={() => remove("cars", c.identification)}
+                  aria-label={`Archive vehicle #${c.identification}`}
+                  disabled={archivingVehicles}
+                  onClick={() => void archiveSingleVehicle(c.identification)}
                 >
                   <Trash2 size={16} />
                 </button>
