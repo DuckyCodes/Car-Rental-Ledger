@@ -32,6 +32,7 @@ import type { Car, Rental, Expense, Valuation } from "../../model";
 import type { AccountingEntity } from "../../model";
 import { ExpensePaymentPanel } from "./ExpensePaymentPanel";
 import { orderExpenses, type ExpenseSortMode } from "../../expenseOrdering";
+import { archiveExpenseBatch } from "../../expenseBulkArchive";
 
 type PageContext = {
   cars: Car[];
@@ -51,6 +52,12 @@ export function ExpensesPage({ context }: { context: PageContext }) {
   const [archivedExpensesLoaded, setArchivedExpensesLoaded] = useState(false);
   const [archivedExpensesError, setArchivedExpensesError] = useState("");
   const [restoringExpenseId, setRestoringExpenseId] = useState<number | null>(null);
+  const [selectedExpenseIds, setSelectedExpenseIds] = useState<Set<number>>(() => new Set());
+  const [archivingExpenses, setArchivingExpenses] = useState(false);
+  const [bulkArchiveSummary, setBulkArchiveSummary] = useState("");
+  const [bulkArchiveError, setBulkArchiveError] = useState("");
+  const [bulkArchiveRefreshError, setBulkArchiveRefreshError] = useState("");
+  const [archivedExpensesOpen, setArchivedExpensesOpen] = useState(false);
   const {
     month,
     monthRentals,
@@ -65,7 +72,6 @@ export function ExpensesPage({ context }: { context: PageContext }) {
     setTab,
     openNew,
     openEdit,
-    remove,
     carName,
     depreciationCar,
     depreciationChartData,
@@ -141,6 +147,44 @@ export function ExpensesPage({ context }: { context: PageContext }) {
     finally { setRestoringExpenseId(null); }
   };
   const orderedExpenses = orderExpenses(visibleExpenses, sortMode);
+  const selectedVisibleExpenses = orderedExpenses.filter((expense) => selectedExpenseIds.has(expense.identification));
+  const allVisibleExpensesSelected = orderedExpenses.length > 0 && selectedVisibleExpenses.length === orderedExpenses.length;
+  const runExpenseArchive = async (expenseIds: number[]) => {
+    setArchivingExpenses(true);
+    setBulkArchiveSummary("");
+    setBulkArchiveError("");
+    setBulkArchiveRefreshError("");
+    try {
+      const result = await archiveExpenseBatch(expenseIds, (identification) =>
+        api(`/expenses/${identification}`, { method: "DELETE" }),
+      );
+      const archivedIds = new Set(result.archived);
+      setSelectedExpenseIds((current) => new Set([...current].filter((identification) => !archivedIds.has(identification))));
+      setBulkArchiveSummary(`${result.archived.length} expense${result.archived.length === 1 ? "" : "s"} archived.${result.failed.length ? ` ${result.failed.length} could not be archived.` : ""}`);
+      setBulkArchiveError(result.failed.map((failure) => `Expense #${failure.identification}: ${failure.error}`).join(" "));
+      if (result.archived.length > 0) {
+        try {
+          await refresh();
+          if (archivedExpensesOpen) await loadArchivedExpenses();
+        } catch (error: any) {
+          setBulkArchiveRefreshError(error.message || "Archived expenses, but the ledger could not refresh.");
+        }
+      }
+    } finally {
+      setArchivingExpenses(false);
+    }
+  };
+  const archiveSelectedExpenses = async () => {
+    const selected = selectedVisibleExpenses;
+    if (selected.length === 0) return;
+    const identifiers = selected.map((expense) => `#${expense.identification}`).join(", ");
+    if (!window.confirm(`Archive ${selected.length} selected expense${selected.length === 1 ? "" : "s"}: ${identifiers}? This reverses active accounting journal entries and voids posted expense payments while preserving their history. Restoring an expense reopens it for accounting review.`)) return;
+    await runExpenseArchive(selected.map((expense) => expense.identification));
+  };
+  const archiveSingleExpense = async (expense: Expense) => {
+    if (!window.confirm(`Archive expense #${expense.identification}? This reverses active accounting journal entries and voids posted expense payments while preserving their history. Restoring it reopens the expense for accounting review.`)) return;
+    await runExpenseArchive([expense.identification]);
+  };
   return (
     <>
       <div className="toolbar">
@@ -158,11 +202,11 @@ export function ExpensesPage({ context }: { context: PageContext }) {
           <input
             aria-label="Search expenses"
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            onChange={(e) => { setSelectedExpenseIds(new Set()); setSearch(e.target.value); }}
             placeholder="Search expenses, categories, vehicles…"
           />
         </div>
-        <select aria-label="Filter expenses by month" value={month} onChange={(e) => setMonth(e.target.value)}>
+        <select aria-label="Filter expenses by month" value={month} onChange={(e) => { setSelectedExpenseIds(new Set()); setMonth(e.target.value); }}>
           <option value="all">All dates</option>
           <option value={today().slice(0, 7)}>This month</option>
           {Array.from(new Set(expenses.map((e) => monthKey(e.date))))
@@ -177,7 +221,7 @@ export function ExpensesPage({ context }: { context: PageContext }) {
         <select
           aria-label="Filter expenses by vehicle"
           value={carFilter}
-          onChange={(e) => setCarFilter(e.target.value)}
+          onChange={(e) => { setSelectedExpenseIds(new Set()); setCarFilter(e.target.value); }}
         >
           <option value="all">All vehicles</option>
           {cars.map((c) => (
@@ -196,6 +240,18 @@ export function ExpensesPage({ context }: { context: PageContext }) {
           <ArrowDownToLine size={15} /> Export CSV
         </button>
       </div>
+      <div className="expense-bulk-tools" role="group" aria-label="Bulk expense actions">
+        <button type="button" className="secondary compact-button" disabled={orderedExpenses.length === 0 || archivingExpenses} onClick={() => setSelectedExpenseIds(allVisibleExpensesSelected ? new Set() : new Set(orderedExpenses.map((expense) => expense.identification)))}>
+          {allVisibleExpensesSelected ? "Clear visible selection" : "Select all visible"}
+        </button>
+        <span aria-live="polite">{selectedVisibleExpenses.length} of {orderedExpenses.length} visible expenses selected</span>
+        <button type="button" className="secondary compact-button" disabled={selectedVisibleExpenses.length === 0 || archivingExpenses} onClick={() => void archiveSelectedExpenses()}>
+          <Trash2 size={14} />{archivingExpenses ? "Archiving…" : `Archive selected (${selectedVisibleExpenses.length})`}
+        </button>
+      </div>
+      {bulkArchiveSummary && <p className="expense-bulk-status" role="status">{bulkArchiveSummary}</p>}
+      {bulkArchiveError && <p className="error-banner expense-bulk-error" role="alert">{bulkArchiveError}</p>}
+      {bulkArchiveRefreshError && <p className="error-banner expense-bulk-error" role="alert">{bulkArchiveRefreshError}</p>}
       <div className="expense-totals">
         <div>
           <span>Visible transactions</span>
@@ -218,7 +274,7 @@ export function ExpensesPage({ context }: { context: PageContext }) {
           </strong>
         </div>
       </div>
-      <details className="panel secondary-workflows" onToggle={(event) => { if (event.currentTarget.open) void loadArchivedExpenses(); }}>
+      <details className="panel secondary-workflows" onToggle={(event) => { const open = event.currentTarget.open; setArchivedExpensesOpen(open); if (open) void loadArchivedExpenses(); }}>
         <summary>Recently deleted expenses</summary>
         <div className="secondary-workflows-content">
           <p>Restoring makes the expense visible for review. Prior payments remain void and journal history is not changed.</p>
@@ -234,6 +290,7 @@ export function ExpensesPage({ context }: { context: PageContext }) {
         <table>
           <thead>
             <tr>
+              <th scope="col">Select</th>
               <th>Date</th>
               <th>Expense</th>
               <th>Vehicle / rental</th>
@@ -246,6 +303,7 @@ export function ExpensesPage({ context }: { context: PageContext }) {
           <tbody>
             {orderedExpenses.map((e) => (
               <tr key={e.identification}>
+                <td className="expense-select-cell"><input type="checkbox" aria-label={`Select expense #${e.identification}`} checked={selectedExpenseIds.has(e.identification)} disabled={archivingExpenses} onChange={(event) => setSelectedExpenseIds((current) => { const next = new Set(current); if (event.target.checked) next.add(e.identification); else next.delete(e.identification); return next; })} /></td>
                 <td>{e.date}</td>
                 <td>
                   <strong>{e.description || e.category}</strong>
@@ -300,8 +358,11 @@ export function ExpensesPage({ context }: { context: PageContext }) {
                     </button>
                       <button className="secondary compact-button" onClick={() => setPaymentExpenseId(e.identification)}>Payments</button>
                     <button
+                      type="button"
                       className="icon-button danger"
-                      onClick={() => remove("expenses", e.identification)}
+                      aria-label={`Archive expense #${e.identification}`}
+                      disabled={archivingExpenses}
+                      onClick={() => void archiveSingleExpense(e)}
                     >
                       <Trash2 size={16} />
                     </button>
