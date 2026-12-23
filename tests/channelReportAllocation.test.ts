@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { allocateVehicleCostsToChannelRentals, grossRevenueFromNetAndSignedFees } from "../src/channelReportAllocation";
+import { allocateVehicleCostsToChannelRentals, channelFinancialsForSelectedMonths } from "../src/channelReportAllocation";
 
 test("allocates each vehicle's costs only to its own channel rentals and reconciles cents", () => {
   const rentals = [
@@ -20,8 +20,16 @@ test("allocates each vehicle's costs only to its own channel rentals and reconci
   assert.equal(values.reduce((sum, item) => sum + item.depreciationCents, 0), 606);
 });
 
-test("gross channel revenue recovery preserves signed platform credits", () => {
-  const netRevenueAfterCreditCents = 10_500;
-  const creditCents = -500;
-  assert.equal(grossRevenueFromNetAndSignedFees(netRevenueAfterCreditCents, creditCents), 10_000);
+test("signed channel fees follow selected service months and reconcile across months", () => {
+  const monthOne = channelFinancialsForSelectedMonths(2, 1, "2026-12-31", "2027-01-02", ["2026-12"]);
+  const monthTwo = channelFinancialsForSelectedMonths(2, 1, "2026-12-31", "2027-01-02", ["2027-01"]);
+  assert.deepEqual(monthOne, { grossRevenueCents: 1, recordedChannelFeesCents: 0, netRevenueCents: 1 });
+  assert.deepEqual(monthTwo, { grossRevenueCents: 1, recordedChannelFeesCents: 1, netRevenueCents: 0 });
+  assert.equal(monthOne.grossRevenueCents, monthOne.netRevenueCents + monthOne.recordedChannelFeesCents);
+  assert.equal(monthTwo.grossRevenueCents, monthTwo.netRevenueCents + monthTwo.recordedChannelFeesCents);
+  const credit = channelFinancialsForSelectedMonths(10_000, 10_500, "2026-12-20", "2027-01-10", ["2026-12", "2027-01"]);
+  assert.deepEqual(credit, { grossRevenueCents: 10_000, recordedChannelFeesCents: -500, netRevenueCents: 10_500 });
+  assert.deepEqual(channelFinancialsForSelectedMonths(101, 0, "2026-12-20", "2027-01-10", null), {
+    grossRevenueCents: 101, recordedChannelFeesCents: 101, netRevenueCents: 0,
+  });
 });

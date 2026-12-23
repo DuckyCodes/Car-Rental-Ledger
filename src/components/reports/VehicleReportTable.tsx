@@ -54,7 +54,8 @@ export function VehicleReportTable({
     <div className="panel report-panel">
       <h3>Vehicle cost detail</h3>
       <p>Detailed revenue, operating expenses, financing, depreciation, and profit by vehicle.</p>
-      <table>
+      <div className="table-wrap" role="region" aria-label="Vehicle cost detail table" tabIndex={0}>
+        <table>
         <thead>
           <tr>
             <th>Vehicle</th>
@@ -194,7 +195,8 @@ export function VehicleReportTable({
             );
           })}
         </tbody>
-      </table>
+        </table>
+      </div>
     </div>
   );
 }

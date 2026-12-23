@@ -103,3 +103,16 @@ test("signed operating and insurance credits reduce costs without hiding the val
   assert.equal(result.insuranceCostsCents, -200);
   assert.equal(result.operatingProfitCents, 8_500);
 });
+
+test("signed platform fee credits remain visible in recorded channel fee totals", () => {
+  const result = compareActualRentalChannels([{
+    ...turo(),
+    grossRevenueCents: 10_000,
+    netRevenueAfterRecordedChannelFeesCents: 10_500,
+    recordedChannelFeesCents: -500,
+  }], 10).channels.turo;
+  assert.equal(result.grossRevenueCents, 10_000);
+  assert.equal(result.netRevenueCents, 10_500);
+  assert.equal(result.recordedChannelFeesCents, -500);
+  assert.equal(result.effectiveDeductionPercent, -5);
+});

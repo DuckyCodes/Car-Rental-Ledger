@@ -75,7 +75,7 @@ function ratioPerDay(total: number | null, days: number | null): number | null {
 function channelMetrics(records: ActualChannelBooking[], totalAvailableVehicleDays: number | null): ActualChannelMetrics {
   const grossRevenueCents = sumComplete(records, (record) => record.grossRevenueCents, nonNegativeFinite);
   const netRevenueCents = sumComplete(records, (record) => record.netRevenueAfterRecordedChannelFeesCents, nonNegativeFinite);
-  const recordedChannelFeesCents = sumComplete(records, (record) => record.recordedChannelFeesCents, nonNegativeFinite);
+  const recordedChannelFeesCents = sumComplete(records, (record) => record.recordedChannelFeesCents);
   const operatingCostsCents = sumComplete(records, (record) => record.operatingCostsCents);
   const insuranceCostsCents = sumComplete(records, (record) => record.insuranceCostsCents);
   const depreciationCents = sumComplete(records, (record) => record.depreciationCents, nonNegativeFinite);

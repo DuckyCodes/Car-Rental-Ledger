@@ -1,10 +1,26 @@
+import { allocateAmountToMonthByServiceDays } from "./reportPeriodAllocation";
+
 export type ChannelCostRental = { vehicleId: number; channel: string; rentalDays: number; depreciationCents: number };
 export type VehicleChannelCosts = { vehicleId: number; operatingCostsCents: number; insuranceCostsCents: number };
 export type AllocatedChannelCosts = { operatingCostsCents: number; insuranceCostsCents: number; depreciationCents: number };
 
-/** Recover gross revenue while preserving signed platform credits/refunds. */
-export function grossRevenueFromNetAndSignedFees(netRevenueCents: number, signedFeesCents: number): number {
-  return netRevenueCents + signedFeesCents;
+/** Keep channel net aligned with canonical rental revenue; derive fees from the matching gross slice. */
+export function channelFinancialsForSelectedMonths(
+  grossRevenueCents: number,
+  canonicalNetRevenueCents: number,
+  startDate: string,
+  endDate: string,
+  selectedMonths: string[] | null,
+): { grossRevenueCents: number; recordedChannelFeesCents: number; netRevenueCents: number } {
+  const allocate = (cents: number) => selectedMonths === null
+    ? Math.round(cents)
+    : selectedMonths.reduce(
+        (sum, month) => sum + Math.round(allocateAmountToMonthByServiceDays(cents / 100, startDate, endDate, month) * 100),
+        0,
+      );
+  const gross = allocate(grossRevenueCents);
+  const net = allocate(canonicalNetRevenueCents);
+  return { grossRevenueCents: gross, recordedChannelFeesCents: gross - net, netRevenueCents: net };
 }
 
 /** Allocate each car's costs only across that car's own channel rental days. */

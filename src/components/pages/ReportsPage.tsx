@@ -35,7 +35,7 @@ import { vehicleProfitabilityAlerts } from "../../reportAlerts";
 import { completedRentalDaysInPeriod, monthRangeBounds, monthKeysInclusive } from "../../reportPeriodRange";
 import { VehicleEquityTable } from "../reports/VehicleEquityTable";
 import { ActualChannelComparison } from "../reports/ActualChannelComparison";
-import { allocateVehicleCostsToChannelRentals, grossRevenueFromNetAndSignedFees } from "../../channelReportAllocation";
+import { allocateVehicleCostsToChannelRentals, channelFinancialsForSelectedMonths } from "../../channelReportAllocation";
 import { FleetMonthlyTargetSummary } from "./dashboard/BusinessPlanningPanel";
 
 type PageContext = {
@@ -75,6 +75,8 @@ export function ReportsPage({ context }: { context: PageContext }) {
     depreciationChartData,
     setDepreciationCarIdentification,
     rentalRevenueForSelectedPeriod,
+    rentalGrossRevenue,
+    rentalRevenue,
     rentalDepreciationForSelectedPeriod,
     rentalDistance,
     rentalDistanceForSelectedPeriod,
@@ -187,13 +189,22 @@ export function ReportsPage({ context }: { context: PageContext }) {
   const profitabilityAlerts = vehicleProfitabilityAlerts(performanceCars.map(vehiclePerformanceFor));
   const channelSourceRows = monthRentals.filter((segment: any) => segment.end_date <= context.today()).map((segment: any) => {
     const base = segment.__base_rental || segment;
-    const fees = String(base.booking_source).toLowerCase() === "turo" && Number(base.turo_gross_income) > 0
-      ? Math.round(rentalTuroAdjustments(segment) * 100)
-      : 0;
+    const isTuro = String(base.booking_source).toLowerCase() === "turo" && Number(base.turo_gross_income) > 0;
+    const selectedTuroFinancials = isTuro
+      ? channelFinancialsForSelectedMonths(
+          Math.round(rentalGrossRevenue(segment) * 100),
+          Math.round(rentalRevenue(segment) * 100),
+          segment.start_date,
+          segment.end_date,
+          month === "all" ? null : isCustomMonthRange ? monthKeysInclusive(reportMonthRange!) : [month],
+        )
+      : null;
     const rentalDays = context.rentalDaysForSelectedPeriod(segment);
-    const netRevenueCents = Math.round(rentalRevenueForSelectedPeriod(segment) * 100);
+    const netRevenueCents = selectedTuroFinancials?.netRevenueCents ?? Math.round(rentalRevenueForSelectedPeriod(segment) * 100);
+    const grossRevenueCents = selectedTuroFinancials?.grossRevenueCents ?? netRevenueCents;
+    const feesCents = selectedTuroFinancials?.recordedChannelFeesCents ?? 0;
     return { segment, base, vehicleId: Number(segment.vehicle_identification), channel: String(base.booking_source), rentalDays,
-      netRevenueCents, feesCents: fees, depreciationCents: Math.round(rentalDepreciationForSelectedPeriod(segment) * 100), mileageKm: rentalDistanceForSelectedPeriod(segment) };
+      grossRevenueCents, netRevenueCents, feesCents, depreciationCents: Math.round(rentalDepreciationForSelectedPeriod(segment) * 100), mileageKm: rentalDistanceForSelectedPeriod(segment) };
   });
   const channelCostRows = performanceCars.map((vehicle: Car) => {
     const performance = vehiclePerformanceFor(vehicle);
@@ -205,7 +216,7 @@ export function ReportsPage({ context }: { context: PageContext }) {
   const channelAllocations = allocateVehicleCostsToChannelRentals(channelRentalRows, channelCostRows);
   const actualChannelBookings = channelSourceRows.map((row, index) => {
     const allocated = channelAllocations.get(channelRentalRows[index]);
-    return { bookingSource: row.channel, grossRevenueCents: grossRevenueFromNetAndSignedFees(row.netRevenueCents, row.feesCents),
+    return { bookingSource: row.channel, grossRevenueCents: row.grossRevenueCents,
       netRevenueAfterRecordedChannelFeesCents: row.netRevenueCents, recordedChannelFeesCents: row.feesCents,
       rentalDays: row.rentalDays, mileageKm: row.mileageKm,
       operatingCostsCents: allocated?.operatingCostsCents ?? null, insuranceCostsCents: allocated?.insuranceCostsCents ?? null,
