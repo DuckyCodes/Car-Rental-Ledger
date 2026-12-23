@@ -83,7 +83,7 @@ export function ActualChannelComparison({ bookings, availableVehicleDays, period
     <div className="panel">
       <h3 id="actual-channel-heading">Direct vs Turo · actuals</h3>
       {!hasValidBookings && <p>No completed channel rentals were found for {periodLabel}; rental-linked cash activity below is grouped by transaction date.</p>}
-      <p>{periodLabel}. Completed rentals only. Channel fees are disclosed separately and are not deducted again from net revenue. Each vehicle’s operating and insurance costs are allocated among only that vehicle’s channel rentals by rental days; depreciation follows the assignment segment. Utilization is rental days divided by calendar days and current fleet size; it does not adjust for vehicle purchase dates or availability blocks. Total channel cash flow remains unavailable because other paid costs are not fully attributable to channels.</p>
+      <p>{periodLabel}. Completed rentals only. Channel fees are disclosed separately and are not deducted again from net revenue. Each vehicle’s operating and insurance costs are allocated among only that vehicle’s channel rentals by rental days; depreciation follows the assignment segment. Utilization uses vehicle-days after purchase dates and active availability blocks. Total channel cash flow remains unavailable because other paid costs are not fully attributable to channels.</p>
       {result.invalidSourceRecordCount > 0 && <p role="status">{result.invalidSourceRecordCount} booking source value(s) are excluded until corrected.</p>}
     </div>
     {hasValidBookings && <div className="hypothetical-grid">

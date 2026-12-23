@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { compareActualRentalChannels, summarizeRentalLinkedCashByChannel, type ActualChannelBooking } from "../src/channelProfitability";
+import { compareActualRentalChannels, isEligibleCompletedChannelRental, summarizeRentalLinkedCashByChannel, type ActualChannelBooking } from "../src/channelProfitability";
 
 const direct = (): ActualChannelBooking => ({
   bookingSource: "Direct",
@@ -147,4 +147,17 @@ test("all-time rental-linked cash can be capped at the report end date", () => {
     { source_type: "rental", source_id: 1, type: "rental_receipt", status: "posted", transaction_date: "2027-01-01", amount_cents: 8_000 },
   ], [{ identification: 1, booking_source: "Direct" }], null, "2026-12-31");
   assert.deepEqual(result.channels.direct, { transactionCount: 1, receiptsCents: 4_000, refundsCents: 0, netCashCents: 4_000 });
+});
+
+test("channel rental results exclude cancelled and unconfirmed monthly rentals like dashboard utilization", () => {
+  const cancelled = new Set([10]);
+  const completed = { identification: 1, end_date: "2026-12-20", rental_type: "short_term" };
+  assert.equal(isEligibleCompletedChannelRental(completed, "2026-12-23", cancelled), true);
+  assert.equal(isEligibleCompletedChannelRental({ ...completed, identification: 10 }, "2026-12-23", cancelled), false);
+  assert.equal(isEligibleCompletedChannelRental({ ...completed, end_date: "2026-12-25" }, "2026-12-23", cancelled), false);
+  assert.equal(isEligibleCompletedChannelRental({ ...completed, rental_type: "monthly", accounting_review_status: "pending" }, "2026-12-23", cancelled), false);
+  assert.equal(isEligibleCompletedChannelRental({ ...completed, rental_type: "monthly", accounting_review_status: "confirmed" }, "2026-12-23", cancelled), true);
+  assert.equal(isEligibleCompletedChannelRental({
+    ...completed, identification: 99, __base_rental: { identification: 10, rental_type: "short_term" },
+  }, "2026-12-23", cancelled), false);
 });

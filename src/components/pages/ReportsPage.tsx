@@ -36,7 +36,8 @@ import { completedRentalDaysInPeriod, monthRangeBounds, monthKeysInclusive } fro
 import { VehicleEquityTable } from "../reports/VehicleEquityTable";
 import { ActualChannelComparison } from "../reports/ActualChannelComparison";
 import { allocateVehicleCostsToChannelRentals, channelFinancialsForSelectedMonths } from "../../channelReportAllocation";
-import { summarizeRentalLinkedCashByChannel } from "../../channelProfitability";
+import { isEligibleCompletedChannelRental, summarizeRentalLinkedCashByChannel } from "../../channelProfitability";
+import { calculateDashboardFinancials } from "../../dashboardFinancials";
 import { FleetMonthlyTargetSummary } from "./dashboard/BusinessPlanningPanel";
 
 type PageContext = {
@@ -189,6 +190,24 @@ export function ReportsPage({ context }: { context: PageContext }) {
     cashTransactionFrom,
     cashTransactionTo,
   );
+  const availableVehicleDaysForPeriod = (period: string, allThroughToday = false) => calculateDashboardFinancials({
+    cars: performanceCars,
+    rentals,
+    expenses,
+    transactions: Array.isArray(dashboardCashData?.transactions) ? dashboardCashData.transactions : [],
+    recognizedRentalRevenue: dashboardCashData?.recognizedRentalRevenue || [],
+    otherCashFlows: dashboardCashData?.otherCashFlows || [],
+    availabilityBlocks: context.availabilityBlocks || [],
+    cancelledRentalIds: dashboardCashData?.cancelledRentalIds || [],
+    period,
+    today: context.today(),
+    allThroughToday,
+    vehicleId: "all",
+    rentalValue: rentalRevenue,
+  }).availableVehicleDays;
+  const channelAvailableVehicleDays = isCustomMonthRange
+    ? monthKeysInclusive(reportMonthRange!).reduce((sum, key) => sum + availableVehicleDaysForPeriod(key, true), 0)
+    : availableVehicleDaysForPeriod(month, true);
   const bookedDaysPercentage = performanceCars.length ? (rentalDays / (periodDays * performanceCars.length)) * 100 : 0;
   const availableMonths = Array.from(
     new Set([
@@ -197,7 +216,8 @@ export function ReportsPage({ context }: { context: PageContext }) {
     ]),
   ).sort().reverse();
   const profitabilityAlerts = vehicleProfitabilityAlerts(performanceCars.map(vehiclePerformanceFor));
-  const channelSourceRows = monthRentals.filter((segment: any) => segment.end_date <= context.today()).map((segment: any) => {
+  const cancelledChannelRentalIds = new Set<number>((dashboardCashData?.cancelledRentalIds || []).map(Number));
+  const channelSourceRows = monthRentals.filter((segment: any) => isEligibleCompletedChannelRental(segment, context.today(), cancelledChannelRentalIds)).map((segment: any) => {
     const base = segment.__base_rental || segment;
     const isTuro = String(base.booking_source).toLowerCase() === "turo" && Number(base.turo_gross_income) > 0;
     const selectedTuroFinancials = isTuro
@@ -732,7 +752,7 @@ export function ReportsPage({ context }: { context: PageContext }) {
             : "has no rental distance recorded in this period. Add readings after trips finish or review the assignment timeline; per-kilometre results remain unavailable."}
         </li>)}</ul>
       </section>}
-      {vehicleFilter === "all" && <ActualChannelComparison bookings={actualChannelBookings} availableVehicleDays={periodDays * performanceCars.length} periodLabel={calculationPeriod === "custom-range" ? `${reportMonthRange?.startMonth} through ${reportMonthRange?.endMonth}` : month === "all" ? "all time" : month} money={money} rentalCashByChannel={rentalCashByChannel} cashTransactionPeriodLabel={calculationPeriod === "custom-range" ? `${reportMonthRange?.startMonth} through ${reportMonthRange?.endMonth}` : month === "all" ? "all time" : month} />}
+      {vehicleFilter === "all" && <ActualChannelComparison bookings={actualChannelBookings} availableVehicleDays={channelAvailableVehicleDays} periodLabel={calculationPeriod === "custom-range" ? `${reportMonthRange?.startMonth} through ${reportMonthRange?.endMonth}` : month === "all" ? "all time" : month} money={money} rentalCashByChannel={rentalCashByChannel} cashTransactionPeriodLabel={calculationPeriod === "custom-range" ? `${reportMonthRange?.startMonth} through ${reportMonthRange?.endMonth}` : month === "all" ? "all time" : month} />}
       <div className="panel report-panel">
         <h3>Current vehicle equity snapshot</h3>
         <p>Uses the latest saved vehicle value and loan principal calculated through the current month. Equity is unavailable when either value or loan balance information is missing; negative equity is preserved.</p>

@@ -61,6 +61,14 @@ export type RentalLinkedCashSummary = {
   unclassifiedTransactionCount: number;
 };
 
+export type ChannelRentalSegment = {
+  identification: number;
+  end_date: string;
+  rental_type?: string;
+  accounting_review_status?: string;
+  __base_rental?: Pick<ChannelRentalSegment, "identification" | "rental_type" | "accounting_review_status">;
+};
+
 const finite = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
 const nonNegativeFinite = (value: unknown): value is number => finite(value) && value >= 0;
 const roundCents = (value: number) => Math.round(value);
@@ -71,6 +79,18 @@ function channelOf(source: string | null | undefined): RentalChannel | null {
   if (normalized === "turo") return "turo";
   if (normalized === "other" || normalized === "other platform") return "other";
   return null;
+}
+
+/** Match dashboard rental eligibility before comparing completed channel economics. */
+export function isEligibleCompletedChannelRental(
+  segment: ChannelRentalSegment,
+  today: string,
+  cancelledRentalIds: ReadonlySet<number>,
+): boolean {
+  const base = segment.__base_rental || segment;
+  return segment.end_date <= today &&
+    !cancelledRentalIds.has(Number(base.identification)) &&
+    !(base.rental_type === "monthly" && base.accounting_review_status !== "confirmed");
 }
 
 /** Sum only posted rental receipts/refunds by transaction date and the rental's booking source. */
