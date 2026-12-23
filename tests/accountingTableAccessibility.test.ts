@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import "./valuationRecordUsability.test.ts";
 
 test("accounting tables are labelled keyboard-focusable scroll regions", () => {
   const source = readFileSync(new URL("../src/components/pages/AccountingPage.tsx", import.meta.url), "utf8");

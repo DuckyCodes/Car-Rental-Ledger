@@ -30,6 +30,7 @@ import {
 import { today, money, num, dateDiff, monthKey, API } from "../../model";
 import type { Car, Rental, Expense, Valuation } from "../../model";
 import { archiveValuationBatch, selectionAfterValuationArchive, visibleValuationSelection } from "../../valuationBulkArchive";
+import { listValuations, type ValuationSortMode } from "../../valuationOrdering";
 
 type PageContext = {
   cars: Car[];
@@ -43,6 +44,13 @@ type PageContext = {
 };
 
 export function ValuationsPage({ context }: { context: PageContext }) {
+  const [valuationFilters, setValuationFilters] = useState<{
+    query: string;
+    vehicleIdentification: number | "all";
+    fromDate: string;
+    toDate: string;
+    sort: ValuationSortMode;
+  }>({ query: "", vehicleIdentification: "all", fromDate: "", toDate: "", sort: "date-newest" });
   const [archivedValuations, setArchivedValuations] = useState<{ identification: number; vehicle_identification: number; vehicle_name: string | null; date: string; market_value: number; deleted_at: string }[]>([]);
   const [archivedValuationsLoaded, setArchivedValuationsLoaded] = useState(false);
   const [archivedValuationsError, setArchivedValuationsError] = useState("");
@@ -142,8 +150,13 @@ export function ValuationsPage({ context }: { context: PageContext }) {
     } catch (error: any) { setArchivedValuationsError(error.message || "Could not restore this valuation."); }
     finally { setRestoringValuationId(null); }
   };
-  const selectedVisibleValuationIds = visibleValuationSelection(valuations.map((valuation) => valuation.identification), selectedValuationIds);
-  const allVisibleValuationsSelected = valuations.length > 0 && selectedVisibleValuationIds.length === valuations.length;
+  const visibleValuations = listValuations(valuations, carName, valuationFilters);
+  const selectedVisibleValuationIds = visibleValuationSelection(visibleValuations.map((valuation) => valuation.identification), selectedValuationIds);
+  const allVisibleValuationsSelected = visibleValuations.length > 0 && selectedVisibleValuationIds.length === visibleValuations.length;
+  const updateValuationFilters = (next: Partial<typeof valuationFilters>) => {
+    setValuationFilters((current) => ({ ...current, ...next }));
+    setSelectedValuationIds(new Set());
+  };
   const runValuationArchive = async (identifications: number[]) => {
     setArchivingValuations(true);
     setArchiveSummary("");
@@ -204,6 +217,19 @@ export function ValuationsPage({ context }: { context: PageContext }) {
           </p>
         </div>
       </div>
+      <section className="toolbar" aria-label="Valuation list controls">
+        <label>Search valuations<input type="search" aria-label="Search valuations" value={valuationFilters.query} onChange={(event) => updateValuationFilters({ query: event.target.value })} placeholder="Vehicle, date, notes or record number" /></label>
+        <label>Vehicle<select aria-label="Filter valuations by vehicle" value={valuationFilters.vehicleIdentification} onChange={(event) => updateValuationFilters({ vehicleIdentification: event.target.value === "all" ? "all" : Number(event.target.value) })}>
+          <option value="all">All vehicles</option>
+          {cars.map((car) => <option key={car.identification} value={car.identification}>{car.name}</option>)}
+        </select></label>
+        <label>From<input type="date" aria-label="Filter valuations from date" value={valuationFilters.fromDate} onChange={(event) => updateValuationFilters({ fromDate: event.target.value })} /></label>
+        <label>To<input type="date" aria-label="Filter valuations through date" value={valuationFilters.toDate} onChange={(event) => updateValuationFilters({ toDate: event.target.value })} /></label>
+        <label>Sort by<select aria-label="Sort valuations" value={valuationFilters.sort} onChange={(event) => updateValuationFilters({ sort: event.target.value as ValuationSortMode })}>
+          <option value="date-newest">Newest first</option><option value="date-oldest">Oldest first</option><option value="value-high">Highest value</option><option value="value-low">Lowest value</option>
+        </select></label>
+        {(valuationFilters.query || valuationFilters.vehicleIdentification !== "all" || valuationFilters.fromDate || valuationFilters.toDate) && <button type="button" className="secondary" onClick={() => updateValuationFilters({ query: "", vehicleIdentification: "all", fromDate: "", toDate: "" })}>Clear filters</button>}
+      </section>
       <details className="panel secondary-workflows" onToggle={(event) => { const open = event.currentTarget.open; setArchivedValuationsOpen(open); if (open) void loadArchivedValuations(); }}>
         <summary>Recently deleted valuations</summary>
         <div className="secondary-workflows-content">
@@ -217,10 +243,10 @@ export function ValuationsPage({ context }: { context: PageContext }) {
         </div>
       </details>
       {valuations.length > 0 && <div className="expense-bulk-tools" role="group" aria-label="Bulk valuation actions">
-        <button type="button" className="secondary compact-button" disabled={archivingValuations} onClick={() => setSelectedValuationIds(allVisibleValuationsSelected ? new Set() : new Set(valuations.map((valuation) => valuation.identification)))}>
-          {allVisibleValuationsSelected ? "Clear selection" : "Select all valuations"}
+        <button type="button" className="secondary compact-button" disabled={visibleValuations.length === 0 || archivingValuations} onClick={() => setSelectedValuationIds(allVisibleValuationsSelected ? new Set() : new Set(visibleValuations.map((valuation) => valuation.identification)))}>
+          {allVisibleValuationsSelected ? "Clear selection" : "Select all visible"}
         </button>
-        <span aria-live="polite">{selectedVisibleValuationIds.length} of {valuations.length} valuations selected</span>
+        <span aria-live="polite">{selectedVisibleValuationIds.length} of {visibleValuations.length} visible valuations selected</span>
         <button type="button" className="secondary compact-button" disabled={selectedVisibleValuationIds.length === 0 || archivingValuations} onClick={() => void archiveSelectedValuations()}>
           <Trash2 size={14} />{archivingValuations ? "Archiving…" : `Archive selected (${selectedVisibleValuationIds.length})`}
         </button>
@@ -228,7 +254,7 @@ export function ValuationsPage({ context }: { context: PageContext }) {
       {archiveSummary && <p className="expense-bulk-status" role="status">{archiveSummary}</p>}
       {archiveError && <p className="error-banner expense-bulk-error" role="alert">{archiveError}</p>}
       {archiveRefreshError && <p className="error-banner expense-bulk-error" role="alert">{archiveRefreshError}</p>}
-      <div className="panel table-panel">
+      <div className="panel table-panel" tabIndex={0} role="region" aria-label="Valuation records table">
         <table>
           <thead>
             <tr>
@@ -243,7 +269,7 @@ export function ValuationsPage({ context }: { context: PageContext }) {
             </tr>
           </thead>
           <tbody>
-            {valuations.map((v) => {
+            {visibleValuations.map((v) => {
               const prior = valuations
                 .filter(
                   (x) =>
@@ -292,8 +318,8 @@ export function ValuationsPage({ context }: { context: PageContext }) {
             })}
           </tbody>
         </table>
-        {valuations.length === 0 && (
-          <div className="empty-inline">No valuation history yet.</div>
+        {visibleValuations.length === 0 && (
+          <div className="empty-inline">{valuations.length === 0 ? "No valuation history yet." : "No valuations match these filters."}</div>
         )}
       </div>
       <div className="data-grid valuation-cards">
