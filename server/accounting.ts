@@ -2,6 +2,7 @@ import type Database from "better-sqlite3";
 import { createHash } from "node:crypto";
 import { validateJournalLines, reverseJournalLines, recognizeRentalRevenueByMonth, type JournalLine } from "../src/accountingCore";
 import { validateVehicleAssignments, type VehicleAssignment } from "../src/rentalAssignments";
+import { isValidIsoDate as validDate } from "./dateValidation";
 
 const columnExists = (db: Database.Database, table: string, column: string) =>
   (db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).some(
@@ -373,12 +374,6 @@ export const getLedgerAccountBalanceCents = (
     WHERE a.code=? AND je.entity_identification=? AND (? IS NULL OR jl.rental_identification=?)`)
     .get(accountCode, entityId, rentalId ?? null, rentalId ?? null) as { balance: number };
   return row.balance;
-};
-
-const validDate = (value: unknown) => {
-  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
-  const parsed = new Date(`${value}T00:00:00.000Z`);
-  return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
 };
 
 export function ensureRentalBaseContractTerm(db: Database.Database, rental: any) {
