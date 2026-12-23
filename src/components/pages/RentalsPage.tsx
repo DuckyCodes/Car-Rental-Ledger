@@ -37,6 +37,7 @@ import { VehicleInsurancePremiumPanel } from "./VehicleInsurancePremiumPanel";
 import { createRentalDuplicateDraft } from "../../rentalDuplicate";
 import { AssignmentReconciliationPanel } from "./AssignmentReconciliationPanel";
 import { normalizeArchivedRentals, type ArchivedRental } from "../../rentalArchive";
+import { archiveRentalBatch, resetRentalSelection, selectionAfterRentalArchive, visibleRentalSelection } from "../../rentalBulkArchive";
 
 type PageContext = {
   cars: Car[];
@@ -64,6 +65,11 @@ export function RentalsPage({ context }: { context: PageContext }) {
   const [archivedRentalsLoaded, setArchivedRentalsLoaded] = useState(false);
   const [archivedRentalsError, setArchivedRentalsError] = useState("");
   const [restoringRentalId, setRestoringRentalId] = useState<number | null>(null);
+  const [selectedRentalIds, setSelectedRentalIds] = useState<Set<number>>(() => new Set());
+  const [archivingRentals, setArchivingRentals] = useState(false);
+  const [archiveSummary, setArchiveSummary] = useState("");
+  const [archiveError, setArchiveError] = useState("");
+  const [archiveRefreshError, setArchiveRefreshError] = useState("");
   const [reconcileRental, setReconcileRental] = useState<Rental | null>(null);
   useEffect(()=>{api<any[]>("/monthly-contracts").then(setMonthlyContracts).catch(()=>setMonthlyContracts([]));},[context.rentals]);
   const monthlyContract=(id:number)=>monthlyContracts.find(row=>Number(row.identification)===id);
@@ -111,7 +117,6 @@ export function RentalsPage({ context }: { context: PageContext }) {
     openNew,
     openNewRental,
     openEdit,
-    remove,
     carName,
     depreciationCar,
     depreciationChartData,
@@ -167,6 +172,51 @@ export function RentalsPage({ context }: { context: PageContext }) {
     insuranceCostForMonth,
     insuranceConfigured,
   } = context;
+  const visibleRentals = [...rentals].filter((r) =>
+    (rentalTypeFilter === "all" || (r.rental_type || "short_term") === rentalTypeFilter) &&
+    (rentalFrequencyFilter === "all" || Boolean(r.use_weekly_package) === (rentalFrequencyFilter === "weekly")) &&
+    (rentalVehicleFilter === "all" || r.vehicle_identification === Number(rentalVehicleFilter)) &&
+    (!rentalCustomerFilter || String(r.renter || "").toLowerCase().includes(rentalCustomerFilter.toLowerCase())) &&
+    (rentalSourceFilter === "all" || r.booking_source === rentalSourceFilter) &&
+    (!rentalFromFilter || r.end_date >= rentalFromFilter) &&
+    (!rentalToFilter || r.start_date <= rentalToFilter),
+  ).sort((a, b) => b.start_date.localeCompare(a.start_date) || b.identification - a.identification);
+  const selectedVisibleRentalIds = visibleRentalSelection(visibleRentals.map((rental) => rental.identification), selectedRentalIds);
+  const allVisibleRentalsSelected = visibleRentals.length > 0 && selectedVisibleRentalIds.length === visibleRentals.length;
+  const runRentalArchive = async (identifications: number[]) => {
+    setArchivingRentals(true);
+    setArchiveSummary("");
+    setArchiveError("");
+    setArchiveRefreshError("");
+    try {
+      const result = await archiveRentalBatch(identifications, (identification) =>
+        api(`/rentals/${identification}`, { method: "DELETE" }),
+      );
+      setSelectedRentalIds((current) => selectionAfterRentalArchive(current, result.archived));
+      setArchiveSummary(`${result.archived.length} rental${result.archived.length === 1 ? "" : "s"} archived.${result.failed.length ? ` ${result.failed.length} could not be archived.` : ""}`);
+      setArchiveError(result.failed.map((failure) => `Rental #${failure.identification}: ${failure.error}`).join(" "));
+      if (result.archived.length > 0) {
+        try {
+          await refresh();
+          if (archivedRentalsOpen) await loadArchivedRentals();
+        } catch (error: any) {
+          setArchiveRefreshError(error.message || "Archived rentals, but the ledger could not refresh.");
+        }
+      }
+    } finally {
+      setArchivingRentals(false);
+    }
+  };
+  const archiveSelectedRentals = async () => {
+    if (selectedVisibleRentalIds.length === 0) return;
+    const identifiers = selectedVisibleRentalIds.map((id) => `#${id}`).join(", ");
+    if (!window.confirm(`Archive ${selectedVisibleRentalIds.length} selected rental${selectedVisibleRentalIds.length === 1 ? "" : "s"}: ${identifiers}? Posted rental payments will be voided and active rental journals reversed. Records and history will be retained; restoring requires accounting review and voided payments stay void.`)) return;
+    await runRentalArchive(selectedVisibleRentalIds);
+  };
+  const archiveSingleRental = async (identification: number) => {
+    if (!window.confirm(`Archive rental #${identification}? Posted rental payments will be voided and active rental journals reversed. Records and history will be retained; restoring requires accounting review and voided payments stay void.`)) return;
+    await runRentalArchive([identification]);
+  };
   const saveInsurance = async (event: React.FormEvent) => {
     event.preventDefault();
     const payload = { ...insuranceForm, amount_cents: Math.round(Number(insuranceForm.amount || 0) * 100), reimbursement_expected_cents: Math.round(Number(insuranceForm.reimbursement_expected || 0) * 100), payment_status: insuranceForm.responsibility === "renter" ? "direct" : insuranceForm.payment_status };
@@ -186,13 +236,13 @@ export function RentalsPage({ context }: { context: PageContext }) {
         </div>
       </div>
       <section className="toolbar" style={{marginTop:-8}}>
-        <label>Rental model<select value={rentalTypeFilter} onChange={e=>setRentalTypeFilter(e.target.value)}><option value="all">All rentals</option><option value="monthly">Monthly contracts</option><option value="short_term">Short-term rentals</option></select></label>
-        <label>Short-term pricing<select value={rentalFrequencyFilter} onChange={e=>setRentalFrequencyFilter(e.target.value)}><option value="all">Daily and weekly</option><option value="daily">Daily</option><option value="weekly">Weekly package</option></select></label>
-        <label>Vehicle<select value={rentalVehicleFilter} onChange={e=>setRentalVehicleFilter(e.target.value)}><option value="all">All vehicles</option>{cars.map((car:Car)=><option key={car.identification} value={car.identification}>{car.name}</option>)}</select></label>
-        <label>Customer<input value={rentalCustomerFilter} onChange={e=>setRentalCustomerFilter(e.target.value)} placeholder="Search customer"/></label>
-        <label>Booking source<select value={rentalSourceFilter} onChange={e=>setRentalSourceFilter(e.target.value)}><option value="all">All sources</option><option>Direct</option><option>Turo</option><option>Other platform</option></select></label>
-        <label>Period from<input type="date" value={rentalFromFilter} onChange={e=>setRentalFromFilter(e.target.value)}/></label><label>Period to<input type="date" value={rentalToFilter} onChange={e=>setRentalToFilter(e.target.value)}/></label>
-        <button type="button" className="secondary" onClick={()=>{setRentalTypeFilter("monthly");setMonthlyDashboardOpen(value=>!value);}}>Monthly Contracts Dashboard</button>
+        <label>Rental model<select value={rentalTypeFilter} onChange={e=>{setRentalTypeFilter(e.target.value);setSelectedRentalIds(resetRentalSelection());}}><option value="all">All rentals</option><option value="monthly">Monthly contracts</option><option value="short_term">Short-term rentals</option></select></label>
+        <label>Short-term pricing<select value={rentalFrequencyFilter} onChange={e=>{setRentalFrequencyFilter(e.target.value);setSelectedRentalIds(resetRentalSelection());}}><option value="all">Daily and weekly</option><option value="daily">Daily</option><option value="weekly">Weekly package</option></select></label>
+        <label>Vehicle<select value={rentalVehicleFilter} onChange={e=>{setRentalVehicleFilter(e.target.value);setSelectedRentalIds(resetRentalSelection());}}><option value="all">All vehicles</option>{cars.map((car:Car)=><option key={car.identification} value={car.identification}>{car.name}</option>)}</select></label>
+        <label>Customer<input value={rentalCustomerFilter} onChange={e=>{setRentalCustomerFilter(e.target.value);setSelectedRentalIds(resetRentalSelection());}} placeholder="Search customer"/></label>
+        <label>Booking source<select value={rentalSourceFilter} onChange={e=>{setRentalSourceFilter(e.target.value);setSelectedRentalIds(resetRentalSelection());}}><option value="all">All sources</option><option>Direct</option><option>Turo</option><option>Other platform</option></select></label>
+        <label>Period from<input type="date" value={rentalFromFilter} onChange={e=>{setRentalFromFilter(e.target.value);setSelectedRentalIds(resetRentalSelection());}}/></label><label>Period to<input type="date" value={rentalToFilter} onChange={e=>{setRentalToFilter(e.target.value);setSelectedRentalIds(resetRentalSelection());}}/></label>
+        <button type="button" className="secondary" onClick={()=>{setRentalTypeFilter("monthly");setSelectedRentalIds(resetRentalSelection());setMonthlyDashboardOpen(value=>!value);}}>Monthly Contracts Dashboard</button>
         <button type="button" className="secondary" aria-expanded={archivedRentalsOpen} onClick={()=>{const open=!archivedRentalsOpen;setArchivedRentalsOpen(open);if(open)void loadArchivedRentals();}}>Recently deleted rentals</button>
       </section>
       {archivedRentalsOpen&&<section className="panel" aria-label="Recently deleted rentals">
@@ -203,6 +253,18 @@ export function RentalsPage({ context }: { context: PageContext }) {
         {archivedRentalsLoaded&&archivedRentals.length===0&&!archivedRentalsError&&<p>No recently deleted rentals.</p>}
         {archivedRentalsLoaded&&archivedRentals.length>0&&<div className="table-panel"><table><thead><tr><th>Renter / booking</th><th>Dates</th><th>Archived</th><th>Action</th></tr></thead><tbody>{archivedRentals.map(rental=><tr key={rental.identification}><td>{rental.renter||"Rental"}<span className="cell-sub">#{rental.identification}</span></td><td>{rental.start_date} – {rental.end_date}</td><td>{rental.deleted_at}</td><td><button type="button" className="secondary compact-button" disabled={restoringRentalId!==null} onClick={()=>void restoreArchivedRental(rental)}>{restoringRentalId===rental.identification?"Restoring…":"Restore rental"}</button></td></tr>)}</tbody></table></div>}
       </section>}
+      {rentals.length > 0 && <div className="expense-bulk-tools" role="group" aria-label="Bulk rental actions">
+        <button type="button" className="secondary compact-button" disabled={visibleRentals.length === 0 || archivingRentals} onClick={() => setSelectedRentalIds(allVisibleRentalsSelected ? new Set() : new Set(visibleRentals.map((rental) => rental.identification)))}>
+          {allVisibleRentalsSelected ? "Clear visible selection" : "Select all visible"}
+        </button>
+        <span aria-live="polite">{selectedVisibleRentalIds.length} of {visibleRentals.length} visible rentals selected</span>
+        <button type="button" className="secondary compact-button" disabled={selectedVisibleRentalIds.length === 0 || archivingRentals} onClick={() => void archiveSelectedRentals()}>
+          <Trash2 size={14} />{archivingRentals ? "Archiving…" : `Archive selected (${selectedVisibleRentalIds.length})`}
+        </button>
+      </div>}
+      {archiveSummary && <p className="expense-bulk-status" role="status">{archiveSummary}</p>}
+      {archiveError && <p className="error-banner expense-bulk-error" role="alert">{archiveError}</p>}
+      {archiveRefreshError && <p className="error-banner expense-bulk-error" role="alert">{archiveRefreshError}</p>}
       {monthlyDashboardOpen&&<section className="panel" style={{marginBottom:16}}><h3>Monthly Contracts Dashboard</h3><p>Contract status and installment receivables only. These are not revenue or profit metrics.</p><div className="metric-grid">{["active","upcoming","expiring_soon","completed"].map(status=><div className="metric-card" key={status}><span>{status.replace(/_/g," ")}</span><strong>{monthlyContracts.filter(row=>row.contract_status===status).length}</strong></div>)}<div className="metric-card"><span>Outstanding installments</span><strong>{money(monthlyContracts.reduce((sum,row)=>sum+Number(row.outstanding_cents||0),0)/100)}</strong></div><div className="metric-card"><span>Overdue installments</span><strong>{money(monthlyContracts.reduce((sum,row)=>sum+Number(row.overdue_cents||0),0)/100)}</strong></div><div className="metric-card"><span>Due within 7 days</span><strong>{money(monthlyContracts.reduce((sum,row)=>sum+Number(row.due_next_7_days_cents||0),0)/100)}</strong></div><div className="metric-card"><span>Partially paid installments</span><strong>{monthlyContracts.reduce((sum,row)=>sum+Number(row.partially_paid_count||0),0)}</strong></div></div></section>}
       {rentals.length === 0 ? (
         <Empty
@@ -215,6 +277,7 @@ export function RentalsPage({ context }: { context: PageContext }) {
           <table>
             <thead>
               <tr>
+                <th scope="col">Select</th>
                 <th>Renter / booking</th>
                 <th>Vehicle</th>
                 <th>Dates</th>
@@ -227,13 +290,7 @@ export function RentalsPage({ context }: { context: PageContext }) {
               </tr>
             </thead>
             <tbody>
-              {[...rentals].filter((r)=> (rentalTypeFilter==="all"||(r.rental_type||"short_term")===rentalTypeFilter) && (rentalFrequencyFilter==="all"||Boolean(r.use_weekly_package)===(rentalFrequencyFilter==="weekly"))&&(rentalVehicleFilter==="all"||r.vehicle_identification===Number(rentalVehicleFilter))&&(!rentalCustomerFilter||String(r.renter||"").toLowerCase().includes(rentalCustomerFilter.toLowerCase()))&&(rentalSourceFilter==="all"||r.booking_source===rentalSourceFilter)&&(!rentalFromFilter||r.end_date>=rentalFromFilter)&&(!rentalToFilter||r.start_date<=rentalToFilter))
-                .sort(
-                  (a, b) =>
-                    b.start_date.localeCompare(a.start_date) ||
-                    b.identification - a.identification,
-                )
-                .map((r) => {
+              {visibleRentals.length === 0 ? <tr><td colSpan={10} className="empty-inline">No rentals match these filters.</td></tr> : visibleRentals.map((r) => {
                 const gross = rentalGrossRevenue(r),
                   adjustments = rentalTuroAdjustments(r),
                   earnings = rentalEarnings(r),
@@ -250,6 +307,7 @@ export function RentalsPage({ context }: { context: PageContext }) {
                   directInsurance=rentalInsurance.filter((record:any)=>record.responsibility==="renter").reduce((sum:number,record:any)=>sum+Number(record.amount_cents||0)/100,0);
                 return (
                   <tr key={r.identification}>
+                    <td><input type="checkbox" aria-label={`Select rental #${r.identification}`} checked={selectedRentalIds.has(r.identification)} disabled={archivingRentals} onChange={(event) => setSelectedRentalIds((current) => { const next = new Set(current); if (event.target.checked) next.add(r.identification); else next.delete(r.identification); return next; })} /></td>
                     <td>
                       <strong>{r.renter || "Rental booking"}</strong>
                       <span className="cell-sub">#{r.identification} · {r.rental_type === "monthly" ? "Monthly contract" : r.use_weekly_package ? "Weekly package" : "Daily booking"}</span>
@@ -299,7 +357,9 @@ export function RentalsPage({ context }: { context: PageContext }) {
                         </button>
                         <button
                           className="icon-button danger"
-                          onClick={() => remove("rentals", r.identification)}
+                          aria-label={`Archive rental #${r.identification}`}
+                          disabled={archivingRentals}
+                          onClick={() => void archiveSingleRental(r.identification)}
                         >
                           <Trash2 size={16} />
                         </button>
