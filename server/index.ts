@@ -958,6 +958,8 @@ app.post('/api/rentals/:identification/restore', (req,res) => {
       db.prepare("UPDATE rentals SET deleted_at=NULL,accounting_review_status='unassigned' WHERE identification=? AND deleted_at IS NOT NULL").run(id);
       const after:any=db.prepare('SELECT * FROM rentals WHERE identification=?').get(id);
       const voidedPayments=Number((db.prepare("SELECT COUNT(*) AS count FROM rental_payments WHERE rental_identification=? AND status='void'").get(id) as any).count);
+      db.prepare("UPDATE accounting_review_flags SET status='open',resolved_at=NULL WHERE source_type='rental' AND source_identification=?").run(id);
+      db.prepare("INSERT OR IGNORE INTO accounting_review_flags(source_type,source_identification,reason) VALUES ('rental',?,'Rental restored and requires accounting review')").run(id);
       db.prepare('INSERT INTO rental_authorization_audit(actor_name,actor_role,action,rental_identification,previous_payload,new_payload,reason) VALUES (?,?,\'rental_restored\',?,?,?,?)')
         .run(actorName,actorRole,id,JSON.stringify(before),JSON.stringify(after),'Archived rental restored; prior payments remain void and accounting requires review');
       db.prepare("INSERT INTO source_record_audit(source_type,source_identification,action,previous_payload,new_payload,reason) VALUES ('rentals',?, 'updated',?,?,?)")

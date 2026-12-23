@@ -135,6 +135,7 @@ test("rental restore is manager-only, blocks availability conflicts, and leaves 
   assert.equal(JSON.stringify(afterRestore.value.tables.journal_entries), JSON.stringify(journalsBeforeRestore));
   assert.ok(afterRestore.value.tables.rental_authorization_audit.some((row: any) => row.rental_identification === rentalId && row.action === "rental_restored"));
   assert.ok(afterRestore.value.tables.source_record_audit.some((row: any) => row.source_type === "rentals" && row.source_identification === rentalId && row.action === "updated" && row.reason.includes("restored")));
+  assert.ok(afterRestore.value.tables.accounting_review_flags.some((row: any) => row.source_type === "rental" && row.source_identification === rentalId && row.status === "open" && row.reason.includes("restored")));
   assert.equal((await send(`/api/rentals/${rentalId}/restore`, "POST")).status, 404);
   assert.equal((await send("/api/rentals/not-an-id/restore", "POST")).status, 400);
 });
