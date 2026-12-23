@@ -32,6 +32,8 @@ import { money, monthKey, monthsBetween } from "../../model";
 import type { Car, Rental, Expense, Valuation } from "../../model";
 import { cashFlowMetricDetails } from "../financialMetricDefinitions";
 import { vehicleProfitabilityAlerts } from "../../reportAlerts";
+import { completedRentalDaysInPeriod, monthRangeBounds, monthKeysInclusive } from "../../reportPeriodRange";
+import { VehicleEquityTable } from "../reports/VehicleEquityTable";
 
 type PageContext = {
   cars: Car[];
@@ -47,6 +49,8 @@ type PageContext = {
 export function ReportsPage({ context }: { context: PageContext }) {
   const {
     month,
+    reportMonthRange,
+    setReportMonthRange,
     allTimeBasis,
     vehicleFilter,
     setVehicleFilter,
@@ -108,14 +112,14 @@ export function ReportsPage({ context }: { context: PageContext }) {
     averageBookingLength,
     revenuePerKilometre,
     rentalDays,
-    automaticLoanBreakdownForMonth,
-    automaticLoanBreakdownThroughToday,
-    expenseAppliesToMonth,
+    automaticLoanBreakdownForSelectedPeriod,
+    expenseAppliesToSelectedPeriod,
+    expenseIncludedInPeriod,
     expenseAmountForPeriod,
     isManualFinanceEntry,
-    insuranceCostForMonth,
-    insuranceCostThroughToday,
+    insuranceCostForSelectedPeriod,
     totalVehicleKilometres,
+    loanStateThroughMonth,
     depreciationDescription,
     performanceCars,
     vehiclePerformanceFor,
@@ -131,8 +135,10 @@ export function ReportsPage({ context }: { context: PageContext }) {
   const bookingCount = monthRentals.length;
   const selectedRentalVehicleKeys = new Set(monthRentals.map((rental: Rental & { __base_rental?: Rental }) => `${rental.__base_rental?.identification ?? rental.identification}|${rental.vehicle_identification}`));
   const selectedMileageReviewRows = (assignmentMileageReviewRows || []).filter((row: any) => selectedRentalVehicleKeys.has(`${row.rental_identification}|${row.vehicle_identification}`));
-  const calculationPeriod =
-    month === "all" && allTimeBasis === "through-today"
+  const isCustomMonthRange = Boolean(reportMonthRange && monthKeysInclusive(reportMonthRange).length);
+  const calculationPeriod = isCustomMonthRange
+    ? "custom-range"
+    : month === "all" && allTimeBasis === "through-today"
       ? "all-through-today"
       : month;
   const distanceBookingCount = monthRentals.filter(
@@ -152,15 +158,19 @@ export function ReportsPage({ context }: { context: PageContext }) {
   const completedCashFlowMargin = completedRevenue > 0 ? (completedCashFlow / completedRevenue) * 100 : 0;
   const principalPaid = totalLoanPrincipalPaid;
   const cashFlowDetails = cashFlowMetricDetails({ revenue, cashExpenses, cashFlow, principal, insuranceReimbursements: cashExpenseBreakdown.insuranceReimbursements });
-  const periodStart = month === "all" ? monthRentals.map((r) => r.start_date).sort()[0] || new Date().toISOString().slice(0, 10) : `${month}-01`;
-  const periodEnd = month === "all" ? new Date().toISOString().slice(0, 10) : new Date(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0).toISOString().slice(0, 10);
-  const completedRentalDays = monthRentals
-    .filter((rental) => rental.end_date <= periodEnd)
-    .reduce((total, rental) => {
-      const start = rental.start_date > periodStart ? rental.start_date : periodStart;
-      const end = rental.end_date < periodEnd ? rental.end_date : periodEnd;
-      return total + Math.max(0, Math.floor((new Date(`${end}T12:00:00`).getTime() - new Date(`${start}T12:00:00`).getTime()) / 86400000));
-    }, 0);
+  const customBounds = isCustomMonthRange ? monthRangeBounds(reportMonthRange!) : null;
+  const periodStart = customBounds?.startDate || (month === "all" ? monthRentals.map((r) => r.start_date).sort()[0] || new Date().toISOString().slice(0, 10) : `${month}-01`);
+  const periodEnd = customBounds?.endDate || (month === "all" ? new Date().toISOString().slice(0, 10) : new Date(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0).toISOString().slice(0, 10));
+  const completedRentalDays = monthRentals.reduce(
+    (total, rental) => total + completedRentalDaysInPeriod(
+      rental.start_date,
+      rental.end_date,
+      periodStart,
+      periodEnd,
+      new Date().toISOString().slice(0, 10),
+    ),
+    0,
+  );
   const periodDays = Math.max(1, Math.floor((new Date(`${periodEnd}T12:00:00`).getTime() - new Date(`${periodStart}T12:00:00`).getTime()) / 86400000) + 1);
   const bookedDaysPercentage = performanceCars.length ? (rentalDays / (periodDays * performanceCars.length)) * 100 : 0;
   const availableMonths = Array.from(
@@ -187,15 +197,38 @@ export function ReportsPage({ context }: { context: PageContext }) {
             <option value="all">All vehicles</option>
             {cars.map((car) => <option key={car.identification} value={car.identification}>{car.name || `${car.make_model} ${car.year || ""}`.trim()}</option>)}
           </select>
-          <select value={month} onChange={(e) => setMonth(e.target.value)}>
+          <select aria-label="Report period" value={isCustomMonthRange ? "custom-range" : month} onChange={(e) => {
+            const value = e.target.value;
+            if (value === "custom-range") {
+              const defaultMonth = month === "all" ? new Date().toISOString().slice(0, 7) : month;
+              setReportMonthRange({ startMonth: defaultMonth, endMonth: defaultMonth });
+            } else {
+              setReportMonthRange(null);
+              setMonth(value);
+            }
+          }}>
             <option value="all">All time</option>
             {availableMonths.map((m) => (
                 <option key={m} value={m}>
                   {m}
                 </option>
               ))}
+            <option value="custom-range">Custom month range</option>
           </select>
-          {month === "all" && (
+          {isCustomMonthRange && <>
+            <label className="report-range-control">From month<input aria-label="Report start month" type="month" value={reportMonthRange!.startMonth} onChange={(event) => {
+              const value = event.target.value;
+              if (!/^\d{4}-\d{2}$/.test(value)) return;
+              setReportMonthRange({ startMonth: value, endMonth: reportMonthRange!.endMonth < value ? value : reportMonthRange!.endMonth });
+            }} /></label>
+            <label className="report-range-control">Through month<input aria-label="Report end month" type="month" value={reportMonthRange!.endMonth} onChange={(event) => {
+              const value = event.target.value;
+              if (!/^\d{4}-\d{2}$/.test(value)) return;
+              setReportMonthRange({ startMonth: reportMonthRange!.startMonth > value ? value : reportMonthRange!.startMonth, endMonth: value });
+            }} /></label>
+            <span className="report-range-help">Whole calendar months only; partial months aren’t included.</span>
+          </>}
+          {!isCustomMonthRange && month === "all" && (
             <select
               aria-label="All-time expense period"
               value={allTimeBasis}
@@ -647,6 +680,11 @@ export function ReportsPage({ context }: { context: PageContext }) {
         </li>)}</ul>
       </section>}
       <div className="panel report-panel">
+        <h3>Current vehicle equity snapshot</h3>
+        <p>Uses the latest saved vehicle value and loan principal calculated through the current month. Equity is unavailable when either value or loan balance information is missing; negative equity is preserved.</p>
+        <VehicleEquityTable cars={performanceCars} loanBalanceFor={(car) => loanStateThroughMonth(car, new Date().toISOString().slice(0, 7)).balance} />
+      </div>
+      <div className="panel report-panel">
         <h3>Individual vehicle performance</h3>
         <p>Full profitability, cash flow, loan, booking, distance, and margin metrics for every vehicle in the selected period.</p>
         <VehicleProfitabilityBreakdown
@@ -676,13 +714,12 @@ export function ReportsPage({ context }: { context: PageContext }) {
         rentalDepreciationForPeriod={rentalDepreciationForSelectedPeriod}
         rentalPlatformCosts={rentalPlatformCosts}
         totalVehicleKilometres={totalVehicleKilometres}
-        expenseAppliesToMonth={expenseAppliesToMonth}
+        expenseAppliesToSelectedPeriod={expenseAppliesToSelectedPeriod}
+        expenseIncludedInPeriod={expenseIncludedInPeriod}
         expenseAmountForPeriod={expenseAmountForPeriod}
         isManualFinanceEntry={isManualFinanceEntry}
-        insuranceCostForMonth={insuranceCostForMonth}
-        insuranceCostThroughToday={insuranceCostThroughToday}
-        automaticLoanBreakdownForMonth={automaticLoanBreakdownForMonth}
-        automaticLoanBreakdownThroughToday={automaticLoanBreakdownThroughToday}
+        insuranceCostForSelectedPeriod={insuranceCostForSelectedPeriod}
+        automaticLoanBreakdownForSelectedPeriod={automaticLoanBreakdownForSelectedPeriod}
         showCalculation={showCalculation}
       />
       <div className="note-box report-note">
