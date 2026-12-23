@@ -692,9 +692,24 @@ const rentalSwitchPriceContext = (rental:any, switchDate:string, endDate:string,
 };
 const rentalSwitchInstallmentPlan = (rentalId:number,switchDate:string,serviceEnd:string,deltaCents:number) => {
   const eligible=installmentsForRental(rentalId).filter((row:any)=>row.status!=='cancelled'&&String(row.service_start)<serviceEnd&&String(row.service_end)>switchDate);
+  const terms=db.prepare('SELECT service_start_date,service_end_date,amount_cents FROM rental_contract_terms WHERE rental_identification=? ORDER BY identification').all(rentalId) as any[];
+  const termAmountWithin=(term:any,rangeStart:string,rangeEnd:string) => {
+    const start=Math.max(Date.parse(`${String(term.service_start_date)}T00:00:00Z`),Date.parse(`${rangeStart}T00:00:00Z`));
+    const end=Math.min(Date.parse(`${String(term.service_end_date)}T00:00:00Z`),Date.parse(`${rangeEnd}T00:00:00Z`));
+    const termStart=Date.parse(`${String(term.service_start_date)}T00:00:00Z`),termEnd=Date.parse(`${String(term.service_end_date)}T00:00:00Z`);
+    if(!Number.isFinite(start)||!Number.isFinite(end)||!Number.isFinite(termStart)||!Number.isFinite(termEnd)||termEnd<=termStart||end<=start) return 0;
+    let totalWeight=0,overlapWeight=0;
+    for(let day=termStart;day<termEnd;day+=86_400_000) {
+      const date=new Date(day),daysInMonth=new Date(Date.UTC(date.getUTCFullYear(),date.getUTCMonth()+1,0)).getUTCDate(),weight=1/daysInMonth;
+      totalWeight+=weight;
+      if(day>=start&&day<end) overlapWeight+=weight;
+    }
+    return totalWeight?Math.round(Number(term.amount_cents||0)*overlapWeight/totalWeight):0;
+  };
   const overlapAmounts=eligible.map((row:any)=>{
     const start=String(row.service_start)>switchDate?String(row.service_start):switchDate;
     const end=String(row.service_end)<serviceEnd?String(row.service_end):serviceEnd;
+    if(terms.length) return Math.max(0,terms.reduce((sum:number,term:any)=>sum+termAmountWithin(term,start,end),0));
     const periodDays=Math.max(1,Math.round((Date.parse(`${String(row.service_end)}T00:00:00Z`)-Date.parse(`${String(row.service_start)}T00:00:00Z`))/86400000));
     const overlapDays=Math.max(0,Math.round((Date.parse(`${end}T00:00:00Z`)-Date.parse(`${start}T00:00:00Z`))/86400000));
     return Math.max(0,Math.round(Number(row.amount_cents||0)*overlapDays/periodDays));
