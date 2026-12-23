@@ -1,7 +1,7 @@
 import { CarFront } from "lucide-react";
 import { money } from "../../model";
 import type { Car, VehiclePerformance } from "../../model";
-import { vehicleUnitEconomics } from "../../vehicleUnitEconomics";
+import { assignedRentalMileageSummary, vehicleUnitEconomics } from "../../vehicleUnitEconomics";
 
 type CalculationDetails = {
   title: string;
@@ -61,7 +61,7 @@ export function VehiclePerformanceTable({
                     </span>
                     <span>
                       <strong>{vehicleLabel}</strong>
-                      <small>{performance.rentalKm.toLocaleString()} km rented · {performance.estimatedRentalKm.toLocaleString()} km estimated</small>
+                      <small>{assignedRentalMileageSummary(performance.rentalKm, performance.estimatedRentalKm)}</small>
                     </span>
                   </div>
                 </td>

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { assignedRentalMileageTotals, vehicleUnitEconomics } from "../src/vehicleUnitEconomics";
+import { assignedRentalMileageSummary, assignedRentalMileageTotals, vehicleUnitEconomics } from "../src/vehicleUnitEconomics";
 
 test("vehicle unit economics use rental kilometres and rental days", () => {
   assert.deepEqual(vehicleUnitEconomics({ operatingCosts: 120, estimatedProfit: 300, rentalKm: 600, rentalDays: 10 }), {
@@ -32,4 +32,8 @@ test("recorded and estimated assignment mileage reconcile to the vehicle total",
     { kilometres: 22.5, estimated: true },
     { kilometres: 17.5, estimated: true },
   ]), { totalKm: 80, estimatedKm: 40, recordedKm: 40 });
+});
+
+test("mileage summary labels total, recorded, and estimated kilometres without implying additive totals", () => {
+  assert.equal(assignedRentalMileageSummary(80, 40), "80 km total · 40 km recorded · 40 km estimated");
 });

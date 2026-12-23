@@ -10,6 +10,11 @@ export function assignedRentalMileageTotals(segments: ReadonlyArray<{ kilometres
   return { totalKm, estimatedKm, recordedKm: totalKm - estimatedKm };
 }
 
+export function assignedRentalMileageSummary(totalKm: number, estimatedKm: number) {
+  const format = (value: number) => Math.max(0, Number.isFinite(value) ? value : 0).toLocaleString();
+  return `${format(totalKm)} km total · ${format(totalKm - estimatedKm)} km recorded · ${format(estimatedKm)} km estimated`;
+}
+
 /** Ratios use rental kilometres and days only; a missing denominator stays unavailable. */
 export function vehicleUnitEconomics(input: {
   operatingCosts: number;
