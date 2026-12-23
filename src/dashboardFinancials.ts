@@ -80,6 +80,7 @@ export function calculateDashboardFinancials(input: {
   const selectedCars = input.vehicleId && input.vehicleId !== "all"
     ? input.cars.filter((car) => String(car.identification) === input.vehicleId)
     : input.cars;
+  const isSingleVehicleView = Boolean(input.vehicleId && input.vehicleId !== "all");
   const carIds = new Set(selectedCars.map((car) => car.identification));
   const allVehicleIds = new Set(input.cars.map((car) => car.identification));
   const cancelled = new Set(input.cancelledRentalIds || []);
@@ -144,29 +145,76 @@ export function calculateDashboardFinancials(input: {
   const bookedCents = relevantRentals.reduce((sum, r) => sum + allocated(r, overlapFor(r)), 0);
   const earnedCents = rentals.reduce((sum, r) => sum + earnedForPeriod(r), 0);
   const activeRentals = rentals.filter((r) => r.start_date <= input.today && (r.end_date > input.today || r.start_date === r.end_date && r.start_date === input.today));
-  const outstandingByRental = (r: Rental) => {
-    const collected = transactions.filter((t) => t.source_type === "rental" && t.source_id === r.identification && ["rental_receipt", "rental_refund"].includes(t.type))
-      .reduce((sum, t) => sum + (t.type === "rental_refund" ? -1 : 1) * cents(t.amount_cents), 0);
-    return { collected, outstanding: Math.max(0, totalFor(r) - collected) };
+  const rentalCollections = new Map<number, number>();
+  for (const transaction of transactions) {
+    if (transaction.source_type !== "rental" || !["rental_receipt", "rental_refund"].includes(transaction.type)) continue;
+    const sign = transaction.type === "rental_refund" ? -1 : 1;
+    rentalCollections.set(transaction.source_id, (rentalCollections.get(transaction.source_id) || 0) + sign * cents(transaction.amount_cents));
+  }
+  const collectedForRental = (rentalId: number) => rentalCollections.get(rentalId) || 0;
+  const outstandingForBaseRental = (r: Rental) => {
+    const collected = collectedForRental(r.identification);
+    const totalCents = dollarsToCents(input.rentalValue(r));
+    return { collected, outstanding: Math.max(0, totalCents - collected) };
   };
-  const activeRows = activeRentals.map((r) => {
-    const daysElapsed = overlapDays(r.start_date, r.end_date, r.start_date, dateAt(Math.min(utc(input.today) + dayMs, utc(r.end_date))));
-    const earned = earnedToDate(r);
-    const { collected, outstanding } = outstandingByRental(r);
-    const tomorrow = dateAt(utc(input.today) + dayMs);
-    const daysRemaining = Math.max(0, dayCount(tomorrow > r.start_date ? tomorrow : r.start_date, r.end_date));
-    return { rental: r, totalCents: totalFor(r), earnedCents: earned, remainingCents: Math.max(0, totalFor(r) - earned), collectedCents: collected, outstandingCents: outstanding, daysElapsed, daysRemaining };
-  });
-  const outstandingCents = relevantRentals.reduce((sum, r) => sum + outstandingByRental(r).outstanding, 0);
-  const earnedUnpaidCents = relevantRentals.reduce((sum, r) => sum + Math.max(0, earnedForPeriod(r) - outstandingByRental(r).collected), 0);
-  const futureCents = relevantRentals.reduce((sum, r) => sum + Math.max(0, outstandingByRental(r).outstanding - Math.max(0, earnedForPeriod(r) - outstandingByRental(r).collected)), 0);
+  const relevantRentalIds = new Set(relevantRentals.map((r) => r.identification));
+  const activeRentalIds = new Set(activeRentals.map((r) => r.identification));
+  const relevantBaseRentals = input.rentals.filter((r) => relevantRentalIds.has(r.identification));
+  const activeBaseRentals = input.rentals.filter((r) => activeRentalIds.has(r.identification));
+  const segmentsByRentalId = new Map<number, Rental[]>();
+  for (const r of rentals) segmentsByRentalId.set(r.identification, [...(segmentsByRentalId.get(r.identification) || []), r]);
+  const earnedToDateForRental = (r: Rental) => (segmentsByRentalId.get(r.identification) || [])
+    .reduce((sum, segment) => sum + earnedToDate(segment), 0);
+  const displayVehicleName = (vehicleId: number) => input.cars.find((car) => car.identification === vehicleId)?.name || input.cars.find((car) => car.identification === vehicleId)?.make_model || `Vehicle ${vehicleId}`;
+  const activeRows = isSingleVehicleView
+    ? activeRentals.map((r, index) => {
+      const earned = earnedToDate(r);
+      return {
+        rental: r, rowKey: `${r.identification}-${r.vehicle_identification}-${index}`,
+        vehicleLabel: displayVehicleName(r.vehicle_identification), totalCents: totalFor(r),
+        earnedCents: earned, remainingCents: Math.max(0, totalFor(r) - earned),
+        collectedCents: null, outstandingCents: null,
+        daysElapsed: overlapDays(r.start_date, r.end_date, r.start_date, dateAt(Math.min(utc(input.today) + dayMs, utc(r.end_date)))),
+        daysRemaining: Math.max(0, dayCount(dateAt(utc(input.today) + dayMs), r.end_date)),
+      };
+    })
+    : activeBaseRentals.map((baseRental) => {
+      const segments = segmentsByRentalId.get(baseRental.identification) || [];
+      const vehicleIds = [...new Set(segments.map((segment) => segment.vehicle_identification))];
+      const vehicleNames = vehicleIds.map(displayVehicleName);
+      const totalCents = dollarsToCents(input.rentalValue(baseRental));
+      const earned = earnedToDateForRental(baseRental);
+      const { collected, outstanding } = outstandingForBaseRental(baseRental);
+      const nextDay = dateAt(utc(input.today) + dayMs);
+      return {
+        rental: { ...baseRental, vehicle_identification: vehicleIds.length === 1 ? vehicleIds[0] : null },
+        rowKey: `rental-${baseRental.identification}`,
+        vehicleLabel: vehicleNames.join(", ") || displayVehicleName(baseRental.vehicle_identification),
+        totalCents, earnedCents: earned, remainingCents: Math.max(0, totalCents - earned),
+        collectedCents: collected, outstandingCents: outstanding,
+        daysElapsed: overlapDays(baseRental.start_date, baseRental.end_date, baseRental.start_date, dateAt(Math.min(utc(input.today) + dayMs, utc(baseRental.end_date)))),
+        daysRemaining: Math.max(0, dayCount(nextDay > baseRental.start_date ? nextDay : baseRental.start_date, baseRental.end_date)),
+      };
+    });
+  const outstandingCents = isSingleVehicleView ? null : relevantBaseRentals.reduce((sum, r) => sum + outstandingForBaseRental(r).outstanding, 0);
+  const earnedUnpaidCents = isSingleVehicleView ? null : relevantBaseRentals.reduce((sum, r) => {
+    const collected = collectedForRental(r.identification);
+    const earned = relevantRentals.filter((segment) => segment.identification === r.identification).reduce((subtotal, segment) => subtotal + earnedForPeriod(segment), 0);
+    return sum + Math.max(0, earned - collected);
+  }, 0);
+  const futureCents = isSingleVehicleView ? null : relevantBaseRentals.reduce((sum, r) => {
+    const outstanding = outstandingForBaseRental(r).outstanding;
+    const collected = collectedForRental(r.identification);
+    const earned = relevantRentals.filter((segment) => segment.identification === r.identification).reduce((subtotal, segment) => subtotal + earnedForPeriod(segment), 0);
+    return sum + Math.max(0, outstanding - Math.max(0, earned - collected));
+  }, 0);
 
   const inPeriod = (date: string) => date >= bounds.start && date < bounds.end;
   const expenseAmount = (e: Expense) => dollarsToCents(Math.abs(Number(e.amount || 0)));
   const txPeriod = transactions.filter((t) => inPeriod(t.transaction_date));
-  const rentalCollected = txPeriod.filter((t) => t.source_type === "rental" && ["rental_receipt", "rental_refund"].includes(t.type))
+  const rentalCollectedCents = txPeriod.filter((t) => t.source_type === "rental" && ["rental_receipt", "rental_refund"].includes(t.type))
     .reduce((sum, t) => sum + (t.type === "rental_refund" ? -1 : 1) * cents(t.amount_cents), 0);
-  const deposits = txPeriod.filter((t) => t.source_type === "rental" && ["deposit_receipt", "deposit_refund"].includes(t.type))
+  const depositsCents = txPeriod.filter((t) => t.source_type === "rental" && ["deposit_receipt", "deposit_refund"].includes(t.type))
     .reduce((sum, t) => sum + (t.type === "deposit_refund" ? -1 : 1) * cents(t.amount_cents), 0);
   const insuranceReceipts = txPeriod.filter((t) => t.source_type === "insurance")
     .reduce((sum, t) => sum + cents(t.amount_cents), 0);
@@ -270,9 +318,12 @@ export function calculateDashboardFinancials(input: {
     return sum + (balance > 0 ? Math.min(Math.round(Number(car.loan_monthly_payment || 0) * 100), interest) : 0);
   }, 0);
   const activeRevenueEarnedCents = activeRentals.reduce((sum, r) => sum + earnedForPeriod(r), 0);
+  const rentalCollected = isSingleVehicleView ? null : rentalCollectedCents;
+  const deposits = isSingleVehicleView ? null : depositsCents;
+  const netCashFlowCents = isSingleVehicleView ? null : rentalCollectedCents + insuranceReceipts + depositsCents + otherCashFlowCents - operatingPaid - interestPaid - principalPaid - otherFinancingPaid - capitalPaid;
 
   return {
-    bounds, activeRows, activeCount: activeRows.length, assignmentReviewRows, assignmentMileageReviewRows,
+    bounds, activeRows, activeCount: activeRentalIds.size, assignmentReviewRows, assignmentMileageReviewRows,
     unallocatedAssignmentRevenueCents: assignmentReviewRows.reduce((sum, row) => sum + row.unallocated_revenue_cents, 0),
     bookedCents, earnedCents, rentalCollectedCents: rentalCollected,
     outstandingCents, earnedUnpaidCents, futureCents,
@@ -292,7 +343,7 @@ export function calculateDashboardFinancials(input: {
     otherFinancingPaidCents: otherFinancingPaid,
     capitalPaidCents: capitalPaid,
     otherCashFlowCents,
-    netCashFlowCents: rentalCollected + insuranceReceipts + deposits + otherCashFlowCents - operatingPaid - interestPaid - principalPaid - otherFinancingPaid - capitalPaid,
+    netCashFlowCents,
     forecastRevenueCents, forecastExpenseCents: forecastRecurringCents,
     confirmedFutureRevenueCents,
     forecastLoanPaymentCents: scheduledLoanCents, forecastInterestCents,
