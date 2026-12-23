@@ -40,6 +40,7 @@ for (const [name, definition] of [['rental_type',"TEXT NOT NULL DEFAULT 'short_t
   if (!(db.prepare('PRAGMA table_info(rentals)').all() as {name:string}[]).some(column => column.name === name)) db.exec(`ALTER TABLE rentals ADD COLUMN ${name} ${definition}`);
 }
 for(const [name,definition] of [['insurance_arrangement',"TEXT NOT NULL DEFAULT 'included' CHECK(insurance_arrangement IN ('included','fixed_contribution','actual_cost_pass_through'))"],['insurance_included_in_rent','INTEGER NOT NULL DEFAULT 1'],['insurance_fixed_monthly_contribution_cents','INTEGER NOT NULL DEFAULT 0'],['insurance_actual_cost_passthrough','INTEGER NOT NULL DEFAULT 0'],['insurance_terms',"TEXT NOT NULL DEFAULT ''"],['fsd_monthly_charge_cents','INTEGER NOT NULL DEFAULT 0'],['premium_connectivity_monthly_charge_cents','INTEGER NOT NULL DEFAULT 0'],['other_recurring_monthly_charge_cents','INTEGER NOT NULL DEFAULT 0']] as const){if(!(db.prepare('PRAGMA table_info(rentals)').all() as {name:string}[]).some(column=>column.name===name))db.exec(`ALTER TABLE rentals ADD COLUMN ${name} ${definition}`);}
+if (!(db.prepare('PRAGMA table_info(rentals)').all() as {name:string}[]).some(column => column.name === 'vehicle_assignments_json')) db.exec("ALTER TABLE rentals ADD COLUMN vehicle_assignments_json TEXT NOT NULL DEFAULT '[]'");
 db.exec(`CREATE TABLE IF NOT EXISTS monthly_contract_terms (
   identification INTEGER PRIMARY KEY, rental_identification INTEGER NOT NULL REFERENCES rentals(identification) ON DELETE CASCADE,
   effective_date TEXT NOT NULL, contract_start TEXT NOT NULL, contract_end TEXT NOT NULL, monthly_rate_cents INTEGER NOT NULL,
@@ -983,4 +984,57 @@ app.post('/api/restore', (req,res) => {
 });
 app.get('/api/health', (_req,res)=>res.json({ok:true}));
 const dist=path.join(root,'dist'); if(fs.existsSync(dist)){app.use(express.static(dist)); app.get('*',(_req,res)=>res.sendFile(path.join(dist,'index.html')));}
-const port=Number(process.env.PORT||8787); app.listen(port,'127.0.0.1',()=>console.log(`Rental Ledger API: http://127.0.0.1:${port}`));
+const port=Number(process.env.PORT||8787);
+const httpServer=app.listen(port,'127.0.0.1');
+let serverIsListening=false;
+let shutdownPromise:Promise<void>|null=null;
+const closeDatabase=()=>{ if(db.open) db.close(); };
+httpServer.once('listening',()=>{
+  serverIsListening=true;
+  console.log(`Rental Ledger API: http://127.0.0.1:${port}`);
+});
+httpServer.on('error',(error:any)=>{
+  if(!serverIsListening){
+    if(error?.code==='EADDRINUSE') console.error(`[server] Port 127.0.0.1:${port} is already in use. No process was terminated; inspect the listener before restarting.`);
+    else console.error('[server] HTTP listener failed:',error);
+    try { closeDatabase(); } catch(closeError) { console.error('[server] Could not close SQLite after listener failure:',closeError); }
+    process.exitCode=1;
+    return;
+  }
+  console.error('[server] HTTP listener error:',error);
+  void shutdownServer('listener error',1);
+});
+function shutdownServer(reason:string,exitCode=0){
+  if(shutdownPromise) return shutdownPromise;
+  console.info(`[server] Shutting down (${reason}).`);
+  shutdownPromise=new Promise<void>((resolve)=>{
+    const forceClose=setTimeout(()=>{
+      console.warn('[server] Closing remaining HTTP connections after shutdown timeout.');
+      httpServer.closeAllConnections?.();
+    },10000);
+    forceClose.unref();
+    if(!httpServer.listening){
+      clearTimeout(forceClose);
+      try { closeDatabase(); } catch(error) { console.error('[server] Could not close SQLite:',error); process.exitCode=1; }
+      if(exitCode) process.exitCode=exitCode;
+      resolve();
+      return;
+    }
+    httpServer.close((error)=>{
+      clearTimeout(forceClose);
+      if(error && (error as NodeJS.ErrnoException).code!=='ERR_SERVER_NOT_RUNNING'){
+        console.error('[server] Error while closing HTTP listener:',error);
+        process.exitCode=1;
+      }
+      try { closeDatabase(); } catch(closeError) { console.error('[server] Could not close SQLite:',closeError); process.exitCode=1; }
+      if(exitCode) process.exitCode=exitCode;
+      console.info('[server] HTTP listener and SQLite connection closed.');
+      resolve();
+    });
+    httpServer.closeIdleConnections?.();
+  });
+  return shutdownPromise;
+}
+process.once('SIGINT',()=>{ void shutdownServer('SIGINT',130); });
+process.once('SIGTERM',()=>{ void shutdownServer('SIGTERM',143); });
+process.once('SIGHUP',()=>{ void shutdownServer('SIGHUP',129); });

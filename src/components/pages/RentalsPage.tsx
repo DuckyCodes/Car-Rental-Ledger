@@ -233,7 +233,7 @@ export function RentalsPage({ context }: { context: PageContext }) {
                       <strong>{r.renter || "Rental booking"}</strong>
                       <span className="cell-sub">#{r.identification} · {r.rental_type === "monthly" ? "Monthly contract" : r.use_weekly_package ? "Weekly package" : "Daily booking"}</span>
                     </td>
-                    <td>{carName(r.vehicle_identification)}</td>
+                    <td>{(() => { try { const assignments=JSON.parse(r.vehicle_assignments_json||"[]"); return assignments.length>1 ? <>{carName(assignments[0].vehicle_identification)}<span className="cell-sub">Switch to {carName(assignments[1].vehicle_identification)} on {assignments[1].start_date}</span></> : carName(r.vehicle_identification); } catch { return carName(r.vehicle_identification); } })()}</td>
                     <td>
                       {r.start_date}
                       <span className="cell-sub">to {r.end_date}</span>

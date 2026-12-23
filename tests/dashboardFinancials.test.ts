@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { calculateDashboardFinancials, type DashboardTransaction } from "../src/dashboardFinancials";
+import { calculateDashboardFinancials, dashboardRentalValue, type DashboardTransaction } from "../src/dashboardFinancials";
 import type { Car, Expense, Rental } from "../src/model";
 
 const car = (identification = 1): Car => ({
@@ -27,12 +27,85 @@ const expense = (overrides: Partial<Expense> = {}): Expense => ({
 const tx = (type: string, amount_cents: number, source_type: "rental" | "expense" | "insurance", source_id: number, extra: Partial<DashboardTransaction> = {}): DashboardTransaction => ({
   transaction_date: "2026-12-20", type, amount_cents, source_type, source_id, vehicle_identification: 1, status: "posted", ...extra,
 });
-const calc = (options: { rentals?: Rental[]; expenses?: Expense[]; transactions?: DashboardTransaction[]; recognized?: { rental_identification: number; vehicle_identification: number; month: string; revenue_cents: number }[]; otherCashFlows?: { transaction_date: string; vehicle_identification: number | null; amount_cents: number }[]; period?: string; today?: string; cancelled?: number[]; cars?: Car[] } = {}) => calculateDashboardFinancials({
+const calc = (options: { rentals?: Rental[]; expenses?: Expense[]; transactions?: DashboardTransaction[]; recognized?: { rental_identification: number; vehicle_identification: number; month: string; revenue_cents: number }[]; otherCashFlows?: { transaction_date: string; vehicle_identification: number | null; amount_cents: number }[]; period?: string; today?: string; cancelled?: number[]; cars?: Car[]; rentalValue?: (r: Rental) => number } = {}) => calculateDashboardFinancials({
   cars: options.cars || [car()], rentals: options.rentals || [rental()], expenses: options.expenses || [], transactions: options.transactions || [],
   recognizedRentalRevenue: options.recognized,
   otherCashFlows: options.otherCashFlows,
   period: options.period || "2026-12", today: options.today || "2026-12-31", cancelledRentalIds: options.cancelled,
-  rentalValue: (r) => Number(r.direct_total_income || 0),
+  rentalValue: options.rentalValue || ((r) => Number(r.direct_total_income || 0)),
+});
+
+test("dashboard keeps short-term revenue after retained deposits, reimbursements and mileage are calculated", () => {
+  const cases = [
+    { id: 16, revenue: 175, deposit_collected: 750, deposit_returned: 720.02, on_trip_charging_fee: 9.98, post_trip_charging_fee: 5 },
+    { id: 17, revenue: 715, deposit_collected: 750, deposit_returned: 600, on_trip_charging_fee: 35, post_trip_charging_fee: 20, start_km: 19531, end_km: 20371 },
+    { id: 18, revenue: 1450, deposit_collected: 750, deposit_returned: 622.6, on_trip_charging_fee: 82.4, post_trip_charging_fee: 20 },
+    { id: 19, revenue: 1300, deposit_collected: 500, deposit_returned: 0, on_trip_charging_fee: 0, post_trip_charging_fee: 0 },
+  ];
+  for (const item of cases) {
+    const r = rental({
+      identification: item.id,
+      start_date: "2026-11-01",
+      end_date: "2026-12-01",
+      deposit_collected: item.deposit_collected,
+      deposit_returned: item.deposit_returned,
+      on_trip_charging_fee: item.on_trip_charging_fee,
+      post_trip_charging_fee: item.post_trip_charging_fee,
+      start_km: item.start_km || 0,
+      end_km: item.end_km || 0,
+    });
+    const result = calc({ rentals: [r], period: "2026-11", today: "2026-12-05", rentalValue: (booking) => dashboardRentalValue(booking, () => item.revenue) });
+    assert.equal(result.earnedCents, Math.round(item.revenue * 100), `rental #${item.id}`);
+  }
+});
+
+test("fully returned deposits do not change short-term rental revenue", () => {
+  const r = rental({ start_date: "2026-12-01", end_date: "2027-01-01", deposit_collected: 750, deposit_returned: 750, direct_total_income: 175 });
+  const result = calc({ rentals: [r], rentalValue: (booking) => dashboardRentalValue(booking, () => 175) });
+  assert.equal(result.earnedCents, 17_500);
+});
+
+test("monthly rental value and renter-direct insurance stay outside deposit adjustments and rental revenue", () => {
+  const monthly = rental({ rental_type: "monthly", start_date: "2026-12-01", end_date: "2027-01-01", accounting_review_status: "confirmed", deposit_collected: 750, deposit_returned: 0 });
+  const monthlyResult = calc({ rentals: [monthly], rentalValue: (booking) => dashboardRentalValue(booking, () => 4950) });
+  assert.equal(monthlyResult.earnedCents, 495_000);
+
+  const renterDirectInsurance = rental({ identification: 19, start_date: "2026-12-01", end_date: "2027-01-01", insurance_responsibility: "renter", direct_total_income: 1300 });
+  const insuranceResult = calc({ rentals: [renterDirectInsurance], rentalValue: (booking) => dashboardRentalValue(booking, () => booking.direct_total_income) });
+  assert.equal(insuranceResult.earnedCents, 130_000);
+});
+
+test("November 2026 dashboard rental revenue reconciles to 2574.43 without double deposit deductions", () => {
+  const bookings = [
+    rental({ identification: 16, start_date: "2026-11-02", end_date: "2026-11-03", deposit_collected: 750, deposit_returned: 720.02 }),
+    rental({ identification: 17, start_date: "2026-11-06", end_date: "2026-11-10", deposit_collected: 750, deposit_returned: 600 }),
+    rental({ identification: 18, start_date: "2026-11-15", end_date: "2026-11-30", deposit_collected: 750, deposit_returned: 622.6 }),
+    rental({ identification: 19, start_date: "2026-11-20", end_date: "2027-01-20", direct_total_income: 1300 }),
+    rental({ identification: 20, rental_type: "monthly", start_date: "2026-12-01", end_date: "2027-03-01", accounting_review_status: "confirmed" }),
+  ];
+  const revenue = new Map([[16, 175], [17, 715], [18, 1450], [19, 1300], [20, 4950]]);
+  const result = calc({ rentals: bookings, period: "2026-11", today: "2026-12-05", rentalValue: (booking) => dashboardRentalValue(booking, () => revenue.get(booking.identification) || 0) });
+  assert.equal(result.earnedCents, 257_443);
+});
+
+test("revenue from a rental spanning two months is allocated only to service days in each month", () => {
+  const spanning = rental({ start_date: "2026-11-20", end_date: "2026-12-20", direct_total_income: 1300, deposit_collected: 500, deposit_returned: 0 });
+  const revenue = (booking: Rental) => dashboardRentalValue(booking, () => booking.direct_total_income);
+  const november = calc({ rentals: [spanning], period: "2026-11", today: "2026-12-05", rentalValue: revenue });
+  const december = calc({ rentals: [spanning], period: "2026-12", today: "2026-12-31", rentalValue: revenue });
+  assert.equal(november.earnedCents, 47_667);
+  assert.equal(december.earnedCents, 82_333);
+});
+
+test("a mid-rental vehicle switch allocates revenue to each vehicle by assigned service days", () => {
+  const switched = rental({ vehicle_assignments_json: JSON.stringify([
+    { vehicle_identification: 1, start_date: "2026-12-15", end_date: "2026-12-25" },
+    { vehicle_identification: 2, start_date: "2026-12-25", end_date: "2027-01-14" },
+  ]) });
+  const result = calc({ rentals: [switched], cars: [car(1), car(2)], period: "2026-12", today: "2026-12-31" });
+  assert.equal(result.earnedCents, 102_000);
+  assert.equal(result.vehicleEconomics.find((row) => row.car.identification === 1)?.revenueCents, 60_000);
+  assert.equal(result.vehicleEconomics.find((row) => row.car.identification === 2)?.revenueCents, 42_000);
 });
 
 test("recognizes only service days in each month, including active rentals", () => {

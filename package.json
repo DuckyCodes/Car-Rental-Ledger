@@ -4,12 +4,12 @@
   "version": "1.0.0",
   "type": "module",
   "scripts": {
-    "dev": "concurrently -k \"npm:server\" \"npm:client\"",
-    "server": "tsx server/index.ts",
+    "dev": "node scripts/dev.mjs",
+    "server": "node --import tsx server/index.ts",
     "client": "vite --host 127.0.0.1",
     "build": "tsc -b && vite build",
     "test": "tsx --test tests/financialCalculations.test.ts tests/accountingCore.test.ts tests/accountingMigration.test.ts tests/accountingTransactions.test.ts tests/insuranceAccounting.test.ts tests/rentalModels.test.ts tests/sqlitePayload.test.ts tests/dashboardFinancials.test.ts",
-    "start": "tsx server/index.ts"
+    "start": "node --import tsx server/index.ts"
   },
   "dependencies": {
     "better-sqlite3": "^11.8.1",

@@ -49,6 +49,16 @@ const isUnsplitFinance = (expense: Expense) => isFinance(expense) && !isPrincipa
 const isUnsplitFinanceTransaction = (transaction: DashboardTransaction) => /finance|loan/i.test(transaction.expense_category || "") && !/principal|interest/i.test(transaction.expense_category || "") && transaction.expense_treatment !== "loan_principal";
 const isCancelled = (rental: Rental, cancelled: Set<number>) => cancelled.has(rental.identification);
 
+/**
+ * The supplied rental revenue is already calculated from the booking terms,
+ * including any retained-deposit income net of reimbursements and mileage.
+ * Keep deposits out of this adapter so those amounts are not deducted twice.
+ */
+export function dashboardRentalValue(rental: Rental, rentalRevenue: (rental: Rental) => number) {
+  const value = Number(rentalRevenue(rental) || 0);
+  return Number.isFinite(value) ? Math.max(0, value) : 0;
+}
+
 export function calculateDashboardFinancials(input: {
   cars: Car[];
   rentals: Rental[];
@@ -69,7 +79,22 @@ export function calculateDashboardFinancials(input: {
     : input.cars;
   const carIds = new Set(selectedCars.map((car) => car.identification));
   const cancelled = new Set(input.cancelledRentalIds || []);
-  const rentals = input.rentals.filter((r) => carIds.has(r.vehicle_identification) && !isCancelled(r, cancelled) && !(r.rental_type === "monthly" && r.accounting_review_status !== "confirmed"));
+  const expandedRentals = input.rentals.flatMap((r) => {
+    let assignments: any[] = [];
+    try { assignments = JSON.parse(r.vehicle_assignments_json || "[]"); } catch { assignments = []; }
+    assignments = assignments.filter((a) => Number.isInteger(Number(a.vehicle_identification)) && a.start_date >= r.start_date && a.end_date <= r.end_date && a.end_date >= a.start_date).sort((a,b) => a.start_date.localeCompare(b.start_date));
+    if (!assignments.length) assignments = [{ vehicle_identification: r.vehicle_identification, start_date: r.start_date, end_date: r.end_date }];
+    const totalDays = rentalDays(r);
+    const totalCents = Math.max(0, dollarsToCents(input.rentalValue(r)));
+    let assignedDays = 0;
+    return assignments.map((a, index) => {
+      const segmentDays = rentalDays({ ...r, start_date: a.start_date, end_date: a.end_date });
+      assignedDays += segmentDays;
+      const segmentCents = index === assignments.length - 1 ? totalCents - Math.round(totalCents * (assignedDays - segmentDays) / totalDays) : Math.round(totalCents * segmentDays / totalDays);
+      return { ...r, vehicle_identification: Number(a.vehicle_identification), start_date: a.start_date, end_date: a.end_date, __split_vehicle_assignment: assignments.length > 1, __assigned_revenue_cents: segmentCents } as Rental & { __split_vehicle_assignment: boolean; __assigned_revenue_cents: number };
+    });
+  });
+  const rentals = expandedRentals.filter((r) => carIds.has(r.vehicle_identification) && !isCancelled(r, cancelled) && !(r.rental_type === "monthly" && r.accounting_review_status !== "confirmed"));
   const expenses = input.expenses.filter((e) => input.vehicleId && input.vehicleId !== "all"
     ? e.vehicle_identification != null && carIds.has(e.vehicle_identification)
     : e.vehicle_identification == null || carIds.has(e.vehicle_identification));
@@ -79,12 +104,13 @@ export function calculateDashboardFinancials(input: {
   const intersectDays = (r: Rental, endCap: string) => overlapDays(r.start_date, r.end_date, bounds.start, bounds.end < endCap ? bounds.end : endCap);
   const overlapFor = (r: Rental) => input.period === "all" ? rentalDays(r) : intersectDays(r, bounds.end);
   const earnedDays = (r: Rental) => intersectDays(r, bounds.dayLimit);
-  const totalFor = (r: Rental) => Math.max(0, dollarsToCents(input.rentalValue(r)));
+  const totalFor = (r: Rental) => "__assigned_revenue_cents" in r ? (r as any).__assigned_revenue_cents : Math.max(0, dollarsToCents(input.rentalValue(r)));
   const allocated = (r: Rental, days: number) => Math.round(totalFor(r) * Math.min(1, days / rentalDays(r)));
   const recognizedRows = input.recognizedRentalRevenue || [];
   const recognizedKeys = new Set(recognizedRows.map((row) => `${row.rental_identification}|${row.month}`));
   const recognizedByKey = new Map(recognizedRows.map((row) => [`${row.rental_identification}|${row.month}`, cents(row.revenue_cents)]));
   const earnedForPeriod = (r: Rental) => {
+    if ((r as any).__split_vehicle_assignment) return allocated(r, earnedDays(r));
     if (input.period !== "all") {
       const key = `${r.identification}|${input.period}`;
       return recognizedKeys.has(key) ? recognizedByKey.get(key)! : allocated(r, earnedDays(r));

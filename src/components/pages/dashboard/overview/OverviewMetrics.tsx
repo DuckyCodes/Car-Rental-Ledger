@@ -1,4 +1,4 @@
-import { calculateDashboardFinancials } from "../../../../dashboardFinancials";
+import { calculateDashboardFinancials, dashboardRentalValue } from "../../../../dashboardFinancials";
 import type { PageContext } from "../OverviewTypes";
 
 const dollars = (cents: number) => `$${(cents / 100).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -17,8 +17,7 @@ export function OverviewMetrics({ context }: { context: PageContext }) {
     recognizedRentalRevenue: cashData.recognizedRentalRevenue,
     otherCashFlows: cashData.otherCashFlows,
     period: context.month, today: context.today(), allThroughToday: context.allTimeBasis === "through-today",
-    vehicleId: context.vehicleFilter, rentalValue: (r) => Math.max(0,
-      Number(context.rentalRevenue(r) || 0) - (r.rental_type === "monthly" ? 0 : Math.max(0, Number(r.deposit_collected || 0) - Number(r.deposit_returned || 0)))),
+    vehicleId: context.vehicleFilter, rentalValue: (r) => dashboardRentalValue(r, context.rentalRevenue),
   });
   const selectedLabel = context.month === "all" ? "All time" : context.month;
   return <div className="financial-dashboard">

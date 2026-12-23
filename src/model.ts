@@ -34,6 +34,7 @@ export type Rental = {
   identification: number;
   rental_type?: "monthly" | "short_term";
   vehicle_identification: number;
+  vehicle_assignments_json?: string;
   booking_source: string;
   renter: string;
   start_date: string;

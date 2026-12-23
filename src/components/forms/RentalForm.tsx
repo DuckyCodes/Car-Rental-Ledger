@@ -35,6 +35,10 @@ export function RentalForm({
       : (Number(initial.contract_amount_cents) / 100).toFixed(2),
   );
   const [contractConfirmed, setContractConfirmed] = useState(initial.contract_amount_cents != null);
+  const parsedAssignments = (() => { try { return JSON.parse(initial.vehicle_assignments_json || "[]"); } catch { return []; } })();
+  const existingSwitch = parsedAssignments.length > 1 ? parsedAssignments[1] : null;
+  const [vehicleSwitchDate, setVehicleSwitchDate] = useState(existingSwitch?.start_date || "");
+  const [vehicleSwitchId, setVehicleSwitchId] = useState(existingSwitch?.vehicle_identification ? String(existingSwitch.vehicle_identification) : "");
   const set = (k: string, v: any) => setD((p: any) => ({ ...p, [k]: v }));
   const rentalDays = Math.max(
     1,
@@ -77,6 +81,9 @@ export function RentalForm({
           ...d,
           rental_type: d.rental_type || "short_term",
           vehicle_identification: num(d.vehicle_identification),
+          vehicle_assignments_json: vehicleSwitchDate && vehicleSwitchId
+            ? JSON.stringify([{ vehicle_identification: num(d.vehicle_identification), start_date: d.start_date, end_date: vehicleSwitchDate }, { vehicle_identification: Number(vehicleSwitchId), start_date: vehicleSwitchDate, end_date: d.end_date }])
+            : "[]",
           start_km: num(d.start_km),
           end_km: num(d.end_km),
           manually_entered_total_kilometres: num(
@@ -140,6 +147,8 @@ export function RentalForm({
           ))}
         </select>
       </Field>
+      <Field label="Vehicle switch date (new car from this date)"><input type="date" min={new Date(new Date(`${d.start_date}T00:00:00`).getTime()+86400000).toISOString().slice(0,10)} max={new Date(new Date(`${d.end_date}T00:00:00`).getTime()-86400000).toISOString().slice(0,10)} value={vehicleSwitchDate} onChange={e => setVehicleSwitchDate(e.target.value)} /></Field>
+      {vehicleSwitchDate && <Field label="Replacement vehicle"><select required value={vehicleSwitchId} onChange={e => setVehicleSwitchId(e.target.value)}><option value="">Choose vehicle</option>{cars.filter(c => c.identification !== Number(d.vehicle_identification)).map(c => <option key={c.identification} value={c.identification}>{c.name}</option>)}</select></Field>}
       {d.rental_type !== "monthly" && <Field label="Booking source">
         <select
           value={d.booking_source}
