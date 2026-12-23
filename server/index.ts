@@ -1066,6 +1066,8 @@ app.post('/api/rentals/:identification/monthly-ledger/odometer', (req,res) => {
   } catch(e:any) {res.status(400).json({error:e.message});}
 });
 app.post('/api/receipt', (req,res) => {
+  try { requireRole('staff'); }
+  catch(e:any) { return res.status(403).json({error:e.message}); }
   const {name,data}=req.body ?? {};
   if(typeof data!=='string'||!data.startsWith('data:')) return res.status(400).json({error:'Invalid receipt'});
   const match=data.match(/^data:([^;]+);base64,(.+)$/);
