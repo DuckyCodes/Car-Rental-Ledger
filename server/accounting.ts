@@ -526,8 +526,15 @@ export type AssignmentReconciliationPreview = {
   current_assignments: VehicleAssignment[];
   proposed_assignments: VehicleAssignment[];
   by_month: { month: string; vehicle_identification: number | null; current_revenue_cents: number; target_revenue_cents: number; delta_cents: number }[];
+  expense_by_month: { month: string; expense_identification: number; account_code: string; vehicle_identification: number | null; current_expense_cents: number; target_expense_cents: number; delta_cents: number }[];
+  linked_expense_assignments: { expense_identification: number; service_date: string; current_vehicle_identification: number | null; target_vehicle_identification: number | null }[];
   blockers: string[];
   preview_hash: string;
+};
+
+const assignmentVehicleOnServiceDate = (assignments: VehicleAssignment[], serviceDate: string, rental: any) => {
+  if (rental.start_date === rental.end_date && serviceDate === rental.start_date) return assignments[0]?.vehicle_identification ?? null;
+  return assignments.find((assignment) => assignment.start_date <= serviceDate && serviceDate < assignment.end_date)?.vehicle_identification ?? null;
 };
 
 /** Build a read-only snapshot whose hash binds approval to the current contract and posted vehicle balances. */
@@ -548,8 +555,67 @@ export function buildRentalAssignmentReconciliationPreview(
   if (!proposedValidation.valid) blockers.push(`Proposed assignment timeline is invalid: ${proposedValidation.error}`);
   if (rental.accounting_review_status !== "confirmed" || !rental.entity_identification || !Number.isSafeInteger(Number(rental.contract_amount_cents)))
     blockers.push("Confirm the rental entity and contract amount before reconciling vehicle revenue.");
-  const linkedExpenses = db.prepare("SELECT identification,vehicle_identification,date,incurred_date FROM expenses WHERE rental_identification=? AND deleted_at IS NULL ORDER BY identification").all(rentalId) as any[];
-  if (linkedExpenses.length) blockers.push("This rental has linked expenses; review their date-based vehicle attribution before changing assignments.");
+  const linkedExpenses = db.prepare("SELECT * FROM expenses WHERE rental_identification=? ORDER BY identification").all(rentalId) as any[];
+  const linked_expense_assignments: AssignmentReconciliationPreview["linked_expense_assignments"] = [];
+  const expense_by_month: AssignmentReconciliationPreview["expense_by_month"] = [];
+  const expenseJournalSnapshots: any[] = [];
+  for (const expense of linkedExpenses) {
+    const serviceDate = String(expense.incurred_date || expense.date || "");
+    const targetVehicleId = proposedValidation.valid ? assignmentVehicleOnServiceDate(proposedValidation.assignments, serviceDate, rental) : null;
+    linked_expense_assignments.push({ expense_identification: Number(expense.identification), service_date: serviceDate,
+      current_vehicle_identification: expense.vehicle_identification == null ? null : Number(expense.vehicle_identification),
+      target_vehicle_identification: targetVehicleId });
+    if (targetVehicleId == null) blockers.push(`Linked expense #${expense.identification} (${serviceDate || "no service date"}) falls outside the proposed assignment timeline; its vehicle attribution cannot be inferred.`);
+    const category = String(expense.category || "").toLowerCase();
+    const treatment = String(expense.treatment || "").toLowerCase();
+    if (treatment === "capital" || treatment === "loan_principal" || treatment === "shareholder_advance" || category.includes("finance payment"))
+      blockers.push(`Linked expense #${expense.identification} uses capital/debt financing treatment and needs a separate asset or debt reconciliation.`);
+    if (category.includes("insurance") || treatment === "insurance_reimbursement")
+      blockers.push(`Linked expense #${expense.identification} is insurance-related and needs its coverage/reimbursement records reconciled separately.`);
+    const insuranceLink = db.prepare("SELECT identification FROM insurance_records WHERE expense_identification=? OR reimbursement_expense_identification=? LIMIT 1")
+      .get(Number(expense.identification), Number(expense.identification));
+    if (insuranceLink) blockers.push(`Linked expense #${expense.identification} is attached to an insurance record; reconcile the insurance coverage record before changing its vehicle attribution.`);
+
+    const postedExpenseRows = db.prepare(`SELECT jl.identification AS journal_line_identification,jl.journal_entry_identification,
+        je.entry_date,je.entity_identification,je.source_type,je.source_identification,je.idempotency_key,
+        jl.account_identification,a.code AS account_code,a.account_type,a.normal_balance,jl.debit_cents,jl.credit_cents,
+        jl.vehicle_identification,jl.rental_identification,jl.expense_identification,jl.memo
+      FROM journal_lines jl JOIN journal_entries je ON je.identification=jl.journal_entry_identification
+      JOIN accounts a ON a.identification=jl.account_identification
+      WHERE jl.expense_identification=? AND je.entity_identification=?
+      ORDER BY je.entry_date,je.identification,jl.identification`).all(Number(expense.identification), Number(expense.entity_identification)) as any[];
+    expenseJournalSnapshots.push({ expense_identification: Number(expense.identification), rows: postedExpenseRows });
+    const journalRows = postedExpenseRows.filter((row) => row.account_type === "expense").map((row) => ({
+      month: String(row.entry_date).slice(0, 7), account_code: String(row.account_code), account_type: String(row.account_type),
+      normal_balance: String(row.normal_balance), vehicle_identification: row.vehicle_identification == null ? null : Number(row.vehicle_identification),
+      cents: Number(row.debit_cents) - Number(row.credit_cents),
+    }));
+    if (!journalRows.length) continue;
+    if (journalRows.some((row) => row.normal_balance !== "debit")) {
+      blockers.push(`Linked expense #${expense.identification} posts to a non-debit-normal expense account; its vehicle-only reclassification is unsupported.`);
+      continue;
+    }
+    if (targetVehicleId == null) continue;
+    const currentByMonthAccount = new Map<string, Map<number | null, number>>();
+    for (const row of journalRows) {
+      const key = `${row.month}|${row.account_code}`;
+      const byVehicle = currentByMonthAccount.get(key) || new Map<number | null, number>();
+      byVehicle.set(row.vehicle_identification, (byVehicle.get(row.vehicle_identification) || 0) + Number(row.cents));
+      currentByMonthAccount.set(key, byVehicle);
+    }
+    for (const [key, currentByVehicle] of currentByMonthAccount) {
+      const [month, accountCode] = key.split("|");
+      const total = [...currentByVehicle.values()].reduce((sum, cents) => sum + cents, 0);
+      const vehicles = new Set<number | null>([...currentByVehicle.keys(), targetVehicleId]);
+      for (const vehicleId of vehicles) {
+        const currentExpenseCents = currentByVehicle.get(vehicleId) || 0;
+        const targetExpenseCents = vehicleId === targetVehicleId ? total : 0;
+        const deltaCents = targetExpenseCents - currentExpenseCents;
+        if (deltaCents) expense_by_month.push({ month, expense_identification: Number(expense.identification), account_code: accountCode,
+          vehicle_identification: vehicleId, current_expense_cents: currentExpenseCents, target_expense_cents: targetExpenseCents, delta_cents: deltaCents });
+      }
+    }
+  }
   const currentRevenueRows = rental.entity_identification ? db.prepare(`SELECT substr(je.entry_date,1,7) AS month,jl.vehicle_identification AS vehicleId,
       COALESCE(SUM(jl.credit_cents-jl.debit_cents),0) AS cents
     FROM journal_lines jl JOIN journal_entries je ON je.identification=jl.journal_entry_identification
@@ -580,13 +646,14 @@ export function buildRentalAssignmentReconciliationPreview(
       contract_amount_cents: rental.contract_amount_cents, contract_version: rental.contract_version, start_date: rental.start_date, end_date: rental.end_date },
     current_assignments: currentValidation.valid ? currentValidation.assignments : rental.vehicle_assignments_json,
     proposed_assignments: proposedValidation.valid ? proposedValidation.assignments : rawAssignments,
-    terms, current_revenue_rows: currentRevenueRows, linked_expenses: linkedExpenses, blockers: [...new Set(blockers)], through_date: throughDate,
+    terms, current_revenue_rows: currentRevenueRows, linked_expenses: linkedExpenses, expense_journal_rows: expenseJournalSnapshots,
+    linked_expense_assignments, expense_by_month, blockers: [...new Set(blockers)], through_date: throughDate,
   };
   const preview_hash = createHash("sha256").update(JSON.stringify(canonicalSnapshot)).digest("hex");
   return { rental_identification: rentalId, through_date: throughDate,
     current_assignments: currentValidation.valid ? currentValidation.assignments : [],
     proposed_assignments: proposedValidation.valid ? proposedValidation.assignments : [],
-    by_month, blockers: [...new Set(blockers)], preview_hash };
+    by_month, expense_by_month, linked_expense_assignments, blockers: [...new Set(blockers)], preview_hash };
 }
 
 export function postRentalAssignmentRevenueReclassification(
@@ -611,6 +678,38 @@ export function postRentalAssignmentRevenueReclassification(
       sourceType: "rental_assignment_reconciliation", sourceId: input.rental_identification,
       sourceVersion: input.contract_version || 1,
       idempotencyKey: `rental-assignment-reconciliation:${input.rental_identification}:${input.idempotency_key}:${month}`,
+      lines }));
+  }
+  return entries;
+}
+
+export function postRentalAssignmentExpenseReclassification(
+  db: Database.Database,
+  input: { rental_identification: number; entity_identification: number; contract_version: number; expense_by_month: AssignmentReconciliationPreview["expense_by_month"]; idempotency_key: string; reason: string },
+) {
+  const grouped = new Map<string, AssignmentReconciliationPreview["expense_by_month"]>();
+  for (const row of input.expense_by_month) {
+    const key = `${row.expense_identification}|${row.month}|${row.account_code}`;
+    grouped.set(key, [...(grouped.get(key) || []), row]);
+  }
+  const entries: number[] = [];
+  for (const [key, rows] of grouped) {
+    const [expenseIdText, month, accountCode] = key.split("|");
+    const expenseId = Number(expenseIdText);
+    const deltaTotal = rows.reduce((sum, row) => sum + row.delta_cents, 0);
+    if (deltaTotal !== 0) throw new Error(`Expense #${expenseId} reclassification for ${month} does not reconcile to zero in account ${accountCode}.`);
+    const lines: StoredJournalLine[] = rows.filter((row) => row.delta_cents !== 0).map((row) => ({
+      accountCode, debitCents: row.delta_cents > 0 ? row.delta_cents : 0,
+      creditCents: row.delta_cents < 0 ? -row.delta_cents : 0,
+      vehicleId: row.vehicle_identification, rentalId: input.rental_identification, expenseId, memo: input.reason,
+    }));
+    if (!lines.length) continue;
+    const monthEnd = new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0)).toISOString().slice(0, 10);
+    entries.push(postJournal(db, { entityId: input.entity_identification, date: monthEnd,
+      memo: `Approved vehicle expense reclassification for rental #${input.rental_identification}, expense #${expenseId} (${month})`,
+      sourceType: "rental_assignment_reconciliation", sourceId: input.rental_identification,
+      sourceVersion: input.contract_version || 1,
+      idempotencyKey: `rental-assignment-reconciliation:${input.rental_identification}:${input.idempotency_key}:expense:${expenseId}:${month}:${accountCode}`,
       lines }));
   }
   return entries;

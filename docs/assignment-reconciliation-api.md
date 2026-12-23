@@ -17,8 +17,10 @@ The endpoint is read-only. It validates and normalizes both the currently saved 
 - `rental_identification`
 - `current_assignments` and `proposed_assignments`
 - `by_month`: rows with `month`, `vehicle_identification`, `current_revenue_cents`, `target_revenue_cents`, and `delta_cents`
-- `blockers`: strings describing anything that prevents approval. Invalid timelines, linked expenses, or a proposed change that also alters contract dates, contract amount, entity, or other rental fields block approval.
-- `preview_hash`: SHA-256 digest of the rental accounting version and contract fields, current and proposed normalized assignments, and current posted revenue balances by month and vehicle.
+- `linked_expense_assignments`: each linked expense with its `service_date` (`incurred_date`, falling back to `date`), current vehicle, and vehicle assigned on that service date in the proposed timeline.
+- `expense_by_month`: balanced vehicle deltas for supported P&L expense accounts. Rows include the original posted journal month, expense ID, account code, vehicle ID, current and target cents, and delta cents. Expenses stay in their originally booked month even if their service date is in another month.
+- `blockers`: strings describing anything that prevents approval. Unsupported capital/debt treatments, insurance/reimbursement links, expenses outside the proposed timeline, and unsupported P&L accounts block approval with a specific reason.
+- `preview_hash`: SHA-256 digest of the rental accounting version and contract fields, current and proposed normalized assignments, revenue balances, linked expense records, and all posted journal lines linked to those expenses. Any new or changed linked journal line makes the preview stale.
 
 For every affected month, the sum of all per-vehicle `delta_cents` must be exactly zero. A non-zero monthly total is a blocker because the assignment-only workflow cannot change overall rental revenue.
 
@@ -43,7 +45,7 @@ Requires manager role. Body:
 `decision` is `approve` or `reject`; `reason` is required and at least 8 characters. The endpoint recomputes the preview in a database transaction. A stale `preview_hash` returns HTTP 409 before any rental, journal, or audit mutation.
 
 - `reject` records the decision and reason in the reconciliation action table and `rental_authorization_audit`. It does not change the rental or accounting ledger.
-- `approve` is allowed only when the fresh preview has no blockers and every affected month’s vehicle deltas sum to zero. It updates only `rentals.vehicle_assignments_json`, inserts before/after details and the reason into `rental_authorization_audit`, and appends balanced account `4000` revenue-only reclassification entries per month. Existing journal entries and lines remain unchanged. Cash, accounts receivable (`1100`), and deferred revenue (`2100`) lines remain untouched.
+- `approve` is allowed only when the fresh preview has no blockers and every affected month’s vehicle deltas sum to zero. It updates `rentals.vehicle_assignments_json` and each linked expense’s `vehicle_identification` in the same transaction, adds before/after details and the reason to the authorization and source record audit, and appends balanced account `4000` revenue and supported expense-account-only reclassification entries. Expense reclassification entries are grouped by the original booked month, expense, and expense account. Existing journal entries and lines remain unchanged. Cash, receivables, payables, assets, debt, and total P&L balances remain unchanged.
 
 ## Idempotency and responses
 
@@ -54,6 +56,6 @@ Success returns `{ decision, rental, preview, journal_entry_identifications, rep
 ## Safety boundaries
 
 - Never update or delete posted journals; approved corrections are new journal entries.
-- Linked rental expenses block approval until their date-based vehicle attribution is included in a separate impact preview.
+- Linked expenses use their service date to determine vehicle attribution; only supported debit-normal P&L account balances can be reclassified. Capital/debt, insurance/reimbursement, and outside-timeline cases require a separate reconciliation.
 - Preview/approval cannot combine an assignment change with date, contract amount, entity, or other rental edits.
 - All preview, approval, rejection, and correction tests use synthetic records in temporary databases.

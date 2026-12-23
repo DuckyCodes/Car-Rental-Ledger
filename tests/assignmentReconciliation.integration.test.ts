@@ -128,14 +128,14 @@ test("assignment reconciliation previews, rejects stale/blocked edits, appends i
   const beforeExpensePreview = await send(rental2PreviewUrl, "POST", { vehicle_assignments_json: proposed2 });
   assert.equal(beforeExpensePreview.status, 200);
   const linkedExpense = await send("/api/expenses", "POST", { vehicle_identification: car1, rental_identification: rental2, date: "2026-02-03", incurred_date: "2026-02-03",
-    category: "Maintenance", description: "Synthetic linked repair", amount: 50, treatment: "operating", entity_identification: 1, accounting_review_status: "confirmed" });
+    category: "Vehicle improvement", description: "Synthetic linked capital repair", amount: 50, treatment: "capital", entity_identification: 1, accounting_review_status: "confirmed" });
   assert.equal(linkedExpense.status, 200, JSON.stringify(linkedExpense.value));
   const staleDecision = await send(rental2DecisionUrl, "POST", { decision: "approve", vehicle_assignments_json: proposed2,
     preview_hash: beforeExpensePreview.value.preview_hash, idempotency_key: "stale-rental-2", reason: "Review after expense" });
   assert.equal(staleDecision.status, 409);
   const blockedPreview = await send(rental2PreviewUrl, "POST", { vehicle_assignments_json: proposed2 });
   assert.equal(blockedPreview.status, 200);
-  assert.ok(blockedPreview.value.blockers.some((blocker: string) => blocker.includes("linked expenses")));
+  assert.ok(blockedPreview.value.blockers.some((blocker: string) => blocker.includes("capital/debt financing")));
   const blockedApproval = await send(rental2DecisionUrl, "POST", { decision: "approve", vehicle_assignments_json: proposed2,
     preview_hash: blockedPreview.value.preview_hash, idempotency_key: "blocked-rental-2", reason: "Attempt blocked test" });
   assert.equal(blockedApproval.status, 409);
