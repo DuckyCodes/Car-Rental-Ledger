@@ -50,7 +50,7 @@ test("synthetic server persists availability blocks and restores backups with re
   const request = async (url: string, init?: RequestInit) => {
     const response = await fetch(`${base}${url}`, init);
     const value = await response.json();
-    return { status: response.status, value };
+    return { status: response.status, value, cacheControl: response.headers.get("cache-control") };
   };
 
   const createdCar = await request("/api/cars", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: "Synthetic car", make_model: "Test model" }) });
@@ -73,6 +73,7 @@ test("synthetic server persists availability blocks and restores backups with re
   const receiptName = String(uploaded.value.path).split("/").at(-1);
   const firstBackup = await request("/api/backup");
   assert.equal(firstBackup.status, 200);
+  assert.match(firstBackup.cacheControl || "", /no-store/i);
   assert.equal(firstBackup.value.tables.fleet_availability_blocks.length, 1);
   const olderVersion2 = { ...firstBackup.value, tables: { ...firstBackup.value.tables } };
   delete olderVersion2.tables.fleet_availability_blocks;
@@ -89,6 +90,7 @@ test("synthetic server persists availability blocks and restores backups with re
   assert.equal((await request("/api/cars")).value[0].name, "Restored synthetic car");
   assert.equal((await request("/api/availability-blocks")).value.length, 1);
   let receiptResponse = await fetch(`${base}/api/receipt/${receiptName}`);
+  assert.match(receiptResponse.headers.get("cache-control") || "", /no-store/i);
   assert.equal(await receiptResponse.text(), "synthetic restored receipt");
 
   const failureBackup = (await request("/api/backup")).value;
@@ -100,5 +102,6 @@ test("synthetic server persists availability blocks and restores backups with re
   assert.equal((await request("/api/cars")).value[0].name, "Restored synthetic car");
   assert.equal((await request("/api/availability-blocks")).value.length, 1);
   receiptResponse = await fetch(`${base}/api/receipt/${receiptName}`);
+  assert.match(receiptResponse.headers.get("cache-control") || "", /no-store/i);
   assert.equal(await receiptResponse.text(), "synthetic restored receipt");
 });

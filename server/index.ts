@@ -153,6 +153,7 @@ db.transaction(() => {
   for (const rental of rentals) postRentalRecognitionThrough(db,rental,throughDate);
 })();
 const app = express(); app.use(cors({ origin: 'http://127.0.0.1:5173' }));
+app.use('/api', (_req,res,next) => { res.setHeader('Cache-Control','no-store'); next(); });
 const restoreRawBody = express.raw({ type: 'application/json', limit: `${MAX_BACKUP_BYTES}b` });
 app.use('/api/restore', (req, res, next) => restoreRawBody(req, res, (error: any) => {
   if (error) return res.status(error.status === 413 ? 413 : 400).json({ error: error.status === 413 ? 'Backup exceeds the 128 MB restore limit.' : 'Unable to read backup upload.' });
