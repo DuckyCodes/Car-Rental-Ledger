@@ -25,10 +25,14 @@ test("tax fields remain in the collapsible form section with their save and revi
   const accountingFieldsEnd = source.indexOf(");", accountingFieldsStart);
   assert.ok(accountingFieldsStart >= 0 && accountingFieldsEnd > accountingFieldsStart);
   const accountingFields = source.slice(accountingFieldsStart, accountingFieldsEnd);
-  const submitValidation = source.slice(source.indexOf("for (const [label, value] of [[\"Tax\""), start);
+  const validationStart = source.indexOf("for (const [label, value] of [[\"Tax\"");
+  assert.ok(validationStart >= 0 && validationStart < start, "tax validation remains before the collapsed fields");
+  const submitValidation = source.slice(validationStart, start);
   assert.ok(submitValidation.includes("Number(value) < 0"), "negative tax amounts stay blocked before the collapsed fields");
-  assert.ok(submitValidation.indexOf("d.tax_amount_cents") < start, "tax validation remains outside the disclosure");
-  assert.ok(submitValidation.includes("d.gst_amount_cents") && submitValidation.includes("d.pst_amount_cents"));
+  assert.ok(submitValidation.includes("amount must be a non-negative number."), "tax validation keeps its error message");
+  for (const field of ["tax_amount_cents", "gst_amount_cents", "pst_amount_cents"]) {
+    assert.ok(submitValidation.includes(`d.${field}`), `${field} remains covered by non-negative validation`);
+  }
   assert.match(source, /accountingFields\.has\(k\)[\s\S]*?setAccountingConfirmed\(false\)/,
     "editing a tax field must continue to reset accounting confirmation");
   for (const label of ["Tax amount (CAD)", "GST amount (CAD)", "PST amount (CAD)", "Tax treatment", "Input tax credit status"]) {
