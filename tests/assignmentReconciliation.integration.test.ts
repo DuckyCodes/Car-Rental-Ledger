@@ -135,7 +135,7 @@ test("assignment reconciliation previews, rejects stale/blocked edits, appends i
   assert.equal(staleDecision.status, 409);
   const blockedPreview = await send(rental2PreviewUrl, "POST", { vehicle_assignments_json: proposed2 });
   assert.equal(blockedPreview.status, 200);
-  assert.ok(blockedPreview.value.blockers.some((blocker: string) => blocker.includes("capital/debt financing")));
+  assert.ok(blockedPreview.value.blockers.some((blocker: string) => blocker.includes("capitalizes an asset") && blocker.includes("asset subledger allocation")));
   const blockedApproval = await send(rental2DecisionUrl, "POST", { decision: "approve", vehicle_assignments_json: proposed2,
     preview_hash: blockedPreview.value.preview_hash, idempotency_key: "blocked-rental-2", reason: "Attempt blocked test" });
   assert.equal(blockedApproval.status, 409);
