@@ -1,0 +1,149 @@
+export type RentalChannel = "direct" | "turo" | "other";
+
+/** A rental's net revenue is already reduced by the recorded channel deductions. */
+export type ActualChannelBooking = {
+  bookingSource: string | null | undefined;
+  grossRevenueCents: number | null | undefined;
+  netRevenueAfterRecordedChannelFeesCents: number | null | undefined;
+  recordedChannelFeesCents: number | null | undefined;
+  rentalDays: number | null | undefined;
+  mileageKm: number | null | undefined;
+  operatingCostsCents: number | null | undefined;
+  insuranceCostsCents: number | null | undefined;
+  depreciationCents: number | null | undefined;
+  cashFlowCents?: number | null;
+};
+
+export type ActualChannelMetrics = {
+  records: number;
+  grossRevenueCents: number | null;
+  netRevenueCents: number | null;
+  recordedChannelFeesCents: number | null;
+  effectiveDeductionPercent: number | null;
+  operatingCostsCents: number | null;
+  insuranceCostsCents: number | null;
+  depreciationCents: number | null;
+  operatingProfitCents: number | null;
+  cashFlowCents: number | null;
+  rentalDays: number | null;
+  mileageKm: number | null;
+  utilizationPercent: number | null;
+  netRevenuePerRentalDayCents: number | null;
+  operatingProfitPerRentalDayCents: number | null;
+};
+
+export type ChannelProfitabilityResults = {
+  channels: Record<RentalChannel, ActualChannelMetrics>;
+  invalidSourceRecordCount: number;
+  directDailyRateNeededToMatchTuroProfitCents: number | null;
+  turoDailyRateNeededToMatchDirectProfitCents: number | null;
+};
+
+const finite = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
+const nonNegativeFinite = (value: unknown): value is number => finite(value) && value >= 0;
+const roundCents = (value: number) => Math.round(value);
+
+function channelOf(source: string | null | undefined): RentalChannel | null {
+  const normalized = String(source ?? "").trim().toLowerCase();
+  if (normalized === "direct") return "direct";
+  if (normalized === "turo") return "turo";
+  if (normalized === "other" || normalized === "other platform") return "other";
+  return null;
+}
+
+function sumComplete(
+  records: ActualChannelBooking[],
+  get: (record: ActualChannelBooking) => unknown,
+  validate: (value: unknown) => value is number = finite,
+): number | null {
+  if (!records.length) return null;
+  let total = 0;
+  for (const record of records) {
+    const value = get(record);
+    if (!validate(value)) return null;
+    total += value;
+  }
+  return roundCents(total);
+}
+
+function ratioPerDay(total: number | null, days: number | null): number | null {
+  return total === null || days === null || days <= 0 ? null : total / days;
+}
+
+function channelMetrics(records: ActualChannelBooking[], totalAvailableVehicleDays: number | null): ActualChannelMetrics {
+  const grossRevenueCents = sumComplete(records, (record) => record.grossRevenueCents, nonNegativeFinite);
+  const netRevenueCents = sumComplete(records, (record) => record.netRevenueAfterRecordedChannelFeesCents, nonNegativeFinite);
+  const recordedChannelFeesCents = sumComplete(records, (record) => record.recordedChannelFeesCents, nonNegativeFinite);
+  const operatingCostsCents = sumComplete(records, (record) => record.operatingCostsCents, nonNegativeFinite);
+  const insuranceCostsCents = sumComplete(records, (record) => record.insuranceCostsCents, nonNegativeFinite);
+  const depreciationCents = sumComplete(records, (record) => record.depreciationCents, nonNegativeFinite);
+  const cashFlowCents = sumComplete(records, (record) => record.cashFlowCents);
+  const rentalDays = sumComplete(records, (record) => record.rentalDays, nonNegativeFinite);
+  const mileageKm = sumComplete(records, (record) => record.mileageKm, nonNegativeFinite);
+  const operatingProfitCents = netRevenueCents === null || operatingCostsCents === null || insuranceCostsCents === null || depreciationCents === null
+    ? null
+    : netRevenueCents - operatingCostsCents - insuranceCostsCents - depreciationCents;
+  const effectiveDeductionPercent = grossRevenueCents === null || netRevenueCents === null || grossRevenueCents <= 0
+    ? null
+    : ((grossRevenueCents - netRevenueCents) / grossRevenueCents) * 100;
+  return {
+    records: records.length,
+    grossRevenueCents,
+    netRevenueCents,
+    recordedChannelFeesCents,
+    effectiveDeductionPercent,
+    operatingCostsCents,
+    insuranceCostsCents,
+    depreciationCents,
+    operatingProfitCents,
+    cashFlowCents,
+    rentalDays,
+    mileageKm,
+    utilizationPercent: rentalDays === null || totalAvailableVehicleDays === null || totalAvailableVehicleDays <= 0
+      ? null : rentalDays / totalAvailableVehicleDays * 100,
+    netRevenuePerRentalDayCents: ratioPerDay(netRevenueCents, rentalDays),
+    operatingProfitPerRentalDayCents: ratioPerDay(operatingProfitCents, rentalDays),
+  };
+}
+
+function equivalentGrossDailyRateCents(own: ActualChannelMetrics, targetProfitPerDayCents: number | null): number | null {
+  if (targetProfitPerDayCents === null || own.rentalDays === null || own.rentalDays <= 0 || own.grossRevenueCents === null || own.grossRevenueCents <= 0 || own.netRevenueCents === null || own.netRevenueCents < 0) return null;
+  if (own.operatingCostsCents === null || own.insuranceCostsCents === null || own.depreciationCents === null) return null;
+  const netYield = own.netRevenueCents / own.grossRevenueCents;
+  if (!(netYield > 0)) return null;
+  const dailyNonPlatformCost = (own.operatingCostsCents + own.insuranceCostsCents + own.depreciationCents) / own.rentalDays;
+  return Math.max(0, Math.ceil((targetProfitPerDayCents + dailyNonPlatformCost) / netYield));
+}
+
+/**
+ * Summarize actual Direct/Turo/other rental records. Recorded channel fees are
+ * disclosed separately; they are never subtracted here because net revenue is
+ * already fee-adjusted by the ledger's rental revenue calculation.
+ */
+export function compareActualRentalChannels(
+  bookings: ActualChannelBooking[],
+  totalAvailableVehicleDays: number | null,
+): ChannelProfitabilityResults {
+  const groups: Record<RentalChannel, ActualChannelBooking[]> = { direct: [], turo: [], other: [] };
+  let invalidSourceRecordCount = 0;
+  for (const booking of bookings) {
+    const channel = channelOf(booking.bookingSource);
+    if (!channel) {
+      invalidSourceRecordCount += 1;
+      continue;
+    }
+    groups[channel].push(booking);
+  }
+  const availableDays = nonNegativeFinite(totalAvailableVehicleDays) ? totalAvailableVehicleDays : null;
+  const channels = {
+    direct: channelMetrics(groups.direct, availableDays),
+    turo: channelMetrics(groups.turo, availableDays),
+    other: channelMetrics(groups.other, availableDays),
+  };
+  return {
+    channels,
+    invalidSourceRecordCount,
+    directDailyRateNeededToMatchTuroProfitCents: equivalentGrossDailyRateCents(channels.direct, channels.turo.operatingProfitPerRentalDayCents),
+    turoDailyRateNeededToMatchDirectProfitCents: equivalentGrossDailyRateCents(channels.turo, channels.direct.operatingProfitPerRentalDayCents),
+  };
+}
