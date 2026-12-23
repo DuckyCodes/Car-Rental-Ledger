@@ -86,6 +86,13 @@ export function useLedgerCalculations({
       : month;
   const carName = (identification: number | null | undefined) =>
     cars.find((c) => c.identification === identification)?.name || "Unassigned";
+  // Assignment expansion calculates revenue immediately below. Its short-term
+  // revenue path needs rentalDistance, so keep this helper initialized first.
+  const rentalDistance = (r: Rental) => "__base_rental" in r
+    ? Number((r as any).assignedKilometres || 0)
+    : num(r.manually_entered_total_kilometres) > 0
+      ? num(r.manually_entered_total_kilometres)
+      : Math.max(0, num(r.end_km) - num(r.start_km));
   const rentalGrossRevenue = (r: Rental): number => {
     if ("__base_rental" in r) return rentalGrossRevenue((r as any).__base_rental) * Number((r as any).revenueShare || 0);
     if (r.rental_type === "monthly") return r.contract_amount_cents != null ? Number(r.contract_amount_cents) / 100 : calculateMonthlyContractTotal(r.start_date,r.end_date,num(r.monthly_rate));
@@ -217,12 +224,6 @@ export function useLedgerCalculations({
     selectedMonth !== "all" ||
     Boolean(expense.recurring_monthly) ||
     expense.date <= today();
-  const rentalDistance = (r: Rental) => "__base_rental" in r
-    ? Number((r as any).assignedKilometres || 0)
-    :
-    num(r.manually_entered_total_kilometres) > 0
-      ? num(r.manually_entered_total_kilometres)
-      : Math.max(0, num(r.end_km) - num(r.start_km));
   // The vehicle odometer is already the vehicle's cumulative distance.
   // Adding rental km to it would count those trips twice.
   const totalVehicleKilometres = (c: Car) => num(c.odometer_km);

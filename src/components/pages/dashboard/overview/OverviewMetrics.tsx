@@ -2,6 +2,7 @@ import { calculateDashboardFinancials, dashboardRentalValue } from "../../../../
 import type { PageContext } from "../OverviewTypes";
 
 const dollars = (cents: number) => `$${(cents / 100).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+const dollarsOrUnavailable = (cents: number | null) => cents == null ? "Not allocated by vehicle" : dollars(cents);
 const dateLabel = (value: string) => value ? new Date(`${value}T12:00:00`).toLocaleDateString() : "—";
 const value = (n: number) => Number.isFinite(n) ? n.toLocaleString(undefined, { maximumFractionDigits: 1 }) : "0";
 const preciseValue = (n: number) => Number.isFinite(n) ? n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : "0.00";
@@ -22,6 +23,7 @@ export function OverviewMetrics({ context }: { context: PageContext }) {
     vehicleId: context.vehicleFilter, rentalValue: (r) => dashboardRentalValue(r, context.rentalRevenue),
   });
   const selectedLabel = context.month === "all" ? "All time" : context.month;
+  const selectedVehicle = context.vehicleFilter !== "all";
   return <div className="financial-dashboard">
     {report.assignmentReviewRows.length > 0 && <section className="panel financial-section" role="alert"><div className="panel-heading"><div><h3>Vehicle assignment records need review</h3><p>{report.assignmentReviewRows.length} rental(s) have invalid timelines. {dollars(report.unallocatedAssignmentRevenueCents)} rental value is currently unallocated, not included in vehicle totals.</p></div></div><ul>{report.assignmentReviewRows.slice(0, 8).map((row: any) => <li key={row.rental_identification}>Rental #{row.rental_identification} · {dollars(row.unallocated_revenue_cents)} unallocated: {row.reason}</li>)}</ul></section>}
     {report.assignmentMileageReviewRows.length > 0 && <section className="panel financial-section" role="status"><div className="panel-heading"><div><h3>Rental mileage totals need review</h3><p>Vehicle totals keep the recorded segment readings. These rentals do not reconcile to their rental-level kilometre totals.</p></div></div><ul>{report.assignmentMileageReviewRows.slice(0, 8).map((row: any) => <li key={row.rental_identification}>Rental #{row.rental_identification} · segment readings {value(row.assigned_kilometres)} km vs rental total {value(row.source_kilometres)} km ({row.discrepancy_kilometres > 0 ? "+" : ""}{preciseValue(row.discrepancy_kilometres)} km){row.has_estimated_mileage ? " · includes estimated segment mileage" : " · all segment mileage is recorded"}</li>)}</ul></section>}
@@ -31,8 +33,8 @@ export function OverviewMetrics({ context }: { context: PageContext }) {
         <Metric label="Earned rental revenue" amount={dollars(report.earnedCents)} note="Service days elapsed in this period" />
         <Metric label="Booked revenue" amount={dollars(report.bookedCents)} note="Confirmed booking value overlapping this period; includes future service days" />
         <Metric label="Confirmed future rental revenue" amount={dollars(report.confirmedFutureRevenueCents)} note="Contracted service after today; excludes hypothetical scenarios" />
-        <Metric label="Rental cash collected" amount={dollars(report.rentalCollected)} note="Posted rental receipts, less refunds" />
-        <Metric label="Outstanding rental revenue" amount={dollars(report.outstandingCents)} note={`Earned and unpaid ${dollars(report.earnedUnpaidCents)} · future service ${dollars(report.futureCents)}`} />
+        <Metric label="Rental cash collected" amount={dollarsOrUnavailable(report.rentalCollected)} note={selectedVehicle ? "Rental payments are tracked at the booking level and are not assigned to one vehicle." : "Posted rental receipts, less refunds"} />
+        <Metric label="Outstanding rental revenue" amount={dollarsOrUnavailable(report.outstandingCents)} note={selectedVehicle ? "Rental-level receivables are not allocated to one vehicle." : `Earned and unpaid ${dollarsOrUnavailable(report.earnedUnpaidCents)} · future service ${dollarsOrUnavailable(report.futureCents)}`} />
       </div>
     </section>
 
@@ -46,9 +48,9 @@ export function OverviewMetrics({ context }: { context: PageContext }) {
         <Metric label="Current vehicle utilization" amount={`${(report.utilization * 100).toFixed(1)}%`} note={`${value(report.occupiedRentalDays)} occupied days ÷ ${value(report.availableVehicleDays)} available fleet days${report.blockedVehicleDays ? ` · ${value(report.blockedVehicleDays)} unavailable days excluded` : ""}`} />
       </div>
       {report.activeRentalRows.length ? <div className="table-wrap"><table><thead><tr><th>Vehicle / renter</th><th>Rental dates</th><th>Contract</th><th>Earned to date</th><th>Remaining</th><th>Collected</th><th>Outstanding</th><th>Days elapsed / left</th></tr></thead><tbody>
-        {report.activeRentalRows.map(({ rental, totalCents, earnedCents, remainingCents, collectedCents, outstandingCents, daysElapsed, daysRemaining }: any) => {
+        {report.activeRentalRows.map(({ rental, rowKey, vehicleLabel, totalCents, earnedCents, remainingCents, collectedCents, outstandingCents, daysElapsed, daysRemaining }: any) => {
           const car = context.cars.find((item: any) => item.identification === rental.vehicle_identification);
-          return <tr key={rental.identification}><td>{car?.name || car?.make_model || `Vehicle ${rental.vehicle_identification}`}<small>{rental.renter || `Booking #${rental.identification}`}</small></td><td>{dateLabel(rental.start_date)} – {dateLabel(rental.end_date)}</td><td>{dollars(totalCents)}</td><td>{dollars(earnedCents)}</td><td>{dollars(remainingCents)}</td><td>{dollars(collectedCents)}</td><td>{dollars(outstandingCents)}</td><td>{daysElapsed} / {daysRemaining}</td></tr>;
+          return <tr key={rowKey || rental.identification}><td>{vehicleLabel || car?.name || car?.make_model || `Vehicle ${rental.vehicle_identification}`}<small>{rental.renter || `Booking #${rental.identification}`}</small></td><td>{dateLabel(rental.start_date)} – {dateLabel(rental.end_date)}</td><td>{dollars(totalCents)}</td><td>{dollars(earnedCents)}</td><td>{dollars(remainingCents)}</td><td>{dollarsOrUnavailable(collectedCents)}</td><td>{dollarsOrUnavailable(outstandingCents)}</td><td>{daysElapsed} / {daysRemaining}</td></tr>;
         })}
       </tbody></table></div> : <p className="empty-inline">No active rentals for this vehicle selection.</p>}
     </section>
@@ -63,8 +65,8 @@ export function OverviewMetrics({ context }: { context: PageContext }) {
     </section>
 
     <section className="panel financial-section">
-      <div className="panel-heading"><div><h3>Cash flow · actual posted transactions</h3><p>Deposits are shown as cash received but excluded from earned rental revenue</p></div></div>
-      <div className="financial-lines"><div><strong>Inflows</strong><span>Rental payments received (net refunds)</span><b>{dollars(report.rentalCollected)}</b><span>Insurance reimbursements received</span><b>{dollars(report.insuranceReceipts)}</b><span>Security deposits received (net refunds)</span><b>{dollars(report.deposits)}</b><span>Other journaled cash inflows / (outflows)</span><b>{dollars(report.otherCashFlowCents)}</b></div><div><strong>Outflows</strong><span>Operating expense payments</span><b>{dollars(report.operatingPaidCents)}</b><span>Loan interest paid</span><b>{dollars(report.interestPaidCents)}</b><span>Loan principal paid</span><b>{dollars(report.principalPaidCents)}</b><span>Other financing payments</span><b>{dollars(report.otherFinancingPaidCents)}</b><span>Capital purchases</span><b>{dollars(report.capitalPaidCents)}</b><span>Net cash flow</span><b>{dollars(report.netCashFlowCents)}</b></div></div>
+      <div className="panel-heading"><div><h3>Cash flow · actual posted transactions</h3><p>{selectedVehicle ? "Rental receipts and deposits remain at booking level and are not assigned to one vehicle." : "Deposits are shown as cash received but excluded from earned rental revenue."}</p></div></div>
+      <div className="financial-lines"><div><strong>Inflows</strong><span>Rental payments received (net refunds)</span><b>{dollarsOrUnavailable(report.rentalCollected)}</b><span>Insurance reimbursements received</span><b>{dollars(report.insuranceReceipts)}</b><span>Security deposits received (net refunds)</span><b>{dollarsOrUnavailable(report.deposits)}</b><span>Other journaled cash inflows / (outflows)</span><b>{dollars(report.otherCashFlowCents)}</b></div><div><strong>Outflows</strong><span>Operating expense payments</span><b>{dollars(report.operatingPaidCents)}</b><span>Loan interest paid</span><b>{dollars(report.interestPaidCents)}</b><span>Loan principal paid</span><b>{dollars(report.principalPaidCents)}</b><span>Other financing payments</span><b>{dollars(report.otherFinancingPaidCents)}</b><span>Capital purchases</span><b>{dollars(report.capitalPaidCents)}</b><span>Net cash flow</span><b>{dollarsOrUnavailable(report.netCashFlowCents)}</b></div></div>
     </section>
 
     <section className="panel financial-section">
