@@ -6,9 +6,14 @@ import { money, num } from "../../../model";
 import type { Car, Rental } from "../../../model";
 import { DailyRateTester } from "../../reports/DailyRateTester";
 import { calculateAcquisitionScenario, calculateBreakEven, calculateChannelRevenue } from "../../../scenarioPlanning";
+import { BusinessPlanningPanel } from "./BusinessPlanningPanel";
+import { KeepSellPlanner } from "./KeepSellPlanner";
 
 type Context = {
   cars: Car[]; rentals: Rental[]; expenses: any[];
+  availabilityBlocks: any[];
+  dashboardCashData: { transactions?: any[]; cancelledRentalIds?: number[]; recognizedRentalRevenue?: any[]; otherCashFlows?: any[] };
+  today: () => string;
   carExpenses: (id: number) => any[];
   insuranceCostForMonth: (car: Car, month: string) => number;
   automaticLoanBreakdownForMonth: (car: Car, month: string) => { payment: number; principal: number; interest: number };
@@ -116,6 +121,13 @@ export function HypotheticalsPage({ context }: { context: Context }) {
     monthlyFixedOperatingCents: Math.round(costs.operating * 100), monthlyFinanceCashCents: Math.round(costs.finance * 100),
     monthlyFinanceInterestCents: Math.round(costs.financeInterest * 100),
     targetMonthlyEconomicProfitCents: Math.round(num(values.targetProfit) * 100), availableVehicleDays: 30, projectedRentalDays: (30 * usage) / 100 });
+  const financeForMonth = automaticLoanBreakdownForMonth(car, month);
+  const expectedMonthlyRentalDays = 30 * usage / 100;
+  const expectedMonthlyOperatingCash = (num(values.dailyRate) * (1 - deductionRate / 100) - num(values.variablePerDay) - num(values.variablePerKm) * num(values.kmPerDay)) * expectedMonthlyRentalDays - costs.operating;
+  const expectedMonthlyDepreciation = car.depreciation_model === "declining_balance"
+    ? Math.max(0, num(car.current_value) * num(car.annual_decline_rate) / 12)
+    : Math.max(0, num(car.depreciation_per_km) * num(values.kmPerDay) * expectedMonthlyRentalDays);
+  const monthlyMarketDecline = expectedMonthlyDepreciation;
 
   if (!car) return <section className="panel"><h2>Profitability hypotheticals</h2><p>Add a vehicle before running rental, financing, or sale scenarios.</p></section>;
 
@@ -133,9 +145,14 @@ export function HypotheticalsPage({ context }: { context: Context }) {
       <div className="metric-card"><span className="metric-top">Cash flow at entered utilization</span><strong className={`metric-value ${breakEven.projectedMonthlyCashFlowCents >= 0 ? "positive" : "negative"}`}>{money(breakEven.projectedMonthlyCashFlowCents / 100)}</strong><small>After configured finance payments</small></div>
     </div></section>
     <div className="hypothetical-grid">{results.map((scenario) => <ScenarioCard key={scenario.label} scenario={scenario} />)}</div>
+    <BusinessPlanningPanel cars={cars} rentals={rentals} expenses={expenses} availabilityBlocks={context.availabilityBlocks}
+      dashboardCashData={context.dashboardCashData} rentalRevenue={rentalRevenue} today={context.today()} money={money} selectedVehicleId={car.identification}
+      breakEvenAssumptions={{ dailyRate: num(values.dailyRate), deductionRate, kmPerDay: num(values.kmPerDay), variablePerDay: num(values.variablePerDay), variablePerKm: num(values.variablePerKm), depreciationPerKm: num(values.depreciation) }} />
     <details className="panel hypothetical-controls"><summary>Purchase, sale, and booking-channel scenarios</summary><p className="cell-sub">All results are hypothetical. Acquisition and sale cash figures exclude operating costs, taxes, and transaction fees.</p><div className="form-grid">
       {([["purchasePrice", "Purchase price (CAD)"], ["downPayment", "Down payment (CAD)"], ["apr", "Annual loan rate (%)"], ["termMonths", "Loan term (months)"], ["monthsHeld", "Months until sale"], ["salePrice", "Expected sale price (CAD)"], ["platformShare", "Bookings through platform (%)"], ["platformFee", "Platform fee (%)"]] as const).map(([key, label]) => <label className="field" key={key}><span>{label}</span><NumericInput min={key === "termMonths" ? "1" : "0"} max={key === "apr" || key === "platformShare" || key === "platformFee" ? "100" : key === "termMonths" || key === "monthsHeld" ? "600" : undefined} step={key === "apr" || key === "platformShare" || key === "platformFee" ? "0.1" : "1"} value={acquisition[key]} onChange={(event) => setAcquisition((current) => ({ ...current, [key]: event.target.value }))} /></label>)}
-    </div><section className="financial-lines"><div><strong>Acquisition and exit</strong><span>Financed principal</span><b>{money(acquisitionResult.financedPrincipalCents / 100)}</b><span>Scheduled monthly payment</span><b>{money(acquisitionResult.scheduledMonthlyPaymentCents / 100)}</b><span>Interest through sale</span><b>{money(acquisitionResult.interestPaidCents / 100)}</b><span>Loan balance at sale</span><b>{money(acquisitionResult.loanBalanceAtSaleCents / 100)}</b><span>Sale equity after loan payoff</span><b>{money(acquisitionResult.saleEquityCents / 100)}</b></div><div><strong>Cash invested through sale</strong><span>Cash purchase net at sale</span><b>{money(acquisitionResult.cashPurchaseNetAtSaleCents / 100)}</b><span>Financed net at sale</span><b>{money(acquisitionResult.financedNetAtSaleCents / 100)}</b><span>Difference from financing interest</span><b>{money((acquisitionResult.financedNetAtSaleCents - acquisitionResult.cashPurchaseNetAtSaleCents) / 100)}</b></div><div><strong>Booking channel mix · {((30 * usage) / 100).toFixed(1)} rental days</strong><span>All direct net</span><b>{money(channelResult.allDirectNetRevenueCents / 100)}</b><span>All platform net</span><b>{money(channelResult.allPlatformNetRevenueCents / 100)}</b><span>Blended platform fees</span><b>{money(channelResult.platformFeesCents / 100)}</b><span>Blended net revenue</span><b>{money(channelResult.blendedNetRevenueCents / 100)}</b><span>Effective deduction</span><b>{channelResult.effectiveDeductionPercent.toFixed(1)}%</b></div></section></details>
+    </div><section className="financial-lines"><div><strong>Acquisition and exit</strong><span>Financed principal</span><b>{money(acquisitionResult.financedPrincipalCents / 100)}</b><span>Scheduled monthly payment</span><b>{money(acquisitionResult.scheduledMonthlyPaymentCents / 100)}</b><span>Interest through sale</span><b>{money(acquisitionResult.interestPaidCents / 100)}</b><span>Loan balance at sale</span><b>{money(acquisitionResult.loanBalanceAtSaleCents / 100)}</b><span>Sale equity after loan payoff</span><b>{money(acquisitionResult.saleEquityCents / 100)}</b></div><div><strong>Cash invested through sale</strong><span>Cash purchase net at sale</span><b>{money(acquisitionResult.cashPurchaseNetAtSaleCents / 100)}</b><span>Financed net at sale</span><b>{money(acquisitionResult.financedNetAtSaleCents / 100)}</b><span>Difference from financing interest</span><b>{money((acquisitionResult.financedNetAtSaleCents - acquisitionResult.cashPurchaseNetAtSaleCents) / 100)}</b></div><div><strong>Booking channel mix · {((30 * usage) / 100).toFixed(1)} rental days</strong><span>All direct net</span><b>{money(channelResult.allDirectNetRevenueCents / 100)}</b><span>All platform net</span><b>{money(channelResult.allPlatformNetRevenueCents / 100)}</b><span>Blended platform fees</span><b>{money(channelResult.platformFeesCents / 100)}</b><span>Blended net revenue</span><b>{money(channelResult.blendedNetRevenueCents / 100)}</b><span>Effective deduction</span><b>{channelResult.effectiveDeductionPercent.toFixed(1)}%</b></div></section>
+      <KeepSellPlanner car={car} defaults={{ operatingCash: expectedMonthlyOperatingCash, depreciation: expectedMonthlyDepreciation, interest: financeForMonth.interest, principal: financeForMonth.principal, monthlyDecline: monthlyMarketDecline }} money={money} />
+    </details>
     <DailyRateTester cars={cars} rentals={rentals} expenses={expenses} rentalGrossRevenue={rentalGrossRevenue} rentalRevenue={rentalRevenue} rentalDistance={rentalDistance} insuranceCostForMonth={insuranceCostForMonth} insuranceConfigured={insuranceConfigured} isManualFinanceEntry={isManualFinanceEntry} automaticFinanceForMonth={automaticLoanBreakdownForMonth} />
   </>;
 }
