@@ -135,10 +135,15 @@ test("rental-linked cash includes posted receipts and refunds by transaction dat
     { identification: 2, booking_source: "Turo" },
   ], "2026-12-01", "2026-12-31");
 
-  assert.deepEqual(result.channels.direct, { transactionCount: 2, receiptsCents: 10_000, refundsCents: 2_500, netCashCents: 7_500 });
-  assert.deepEqual(result.channels.turo, { transactionCount: 1, receiptsCents: 25_000, refundsCents: 0, netCashCents: 25_000 });
+  assert.deepEqual(result.channels.direct, { transactionCount: 2, receiptsCents: 10_000, refundsCents: 2_500, netCashCents: 7_500,
+    operatingExpensePaymentCount: 0, operatingExpenseCents: 0, channelLinkedNetCashCents: 7_500 });
+  assert.deepEqual(result.channels.turo, { transactionCount: 1, receiptsCents: 25_000, refundsCents: 0, netCashCents: 25_000,
+    operatingExpensePaymentCount: 0, operatingExpenseCents: 0, channelLinkedNetCashCents: 25_000 });
   assert.equal(result.channels.other.transactionCount, 0);
   assert.equal(result.unclassifiedTransactionCount, 1);
+  assert.equal(result.unattributedOperatingExpensePaymentCount, 0);
+  assert.equal(result.unattributedOperatingExpenseCents, 0);
+  assert.equal(result.totalOperatingCashFlowCents, null);
 });
 
 test("all-time rental-linked cash can be capped at the report end date", () => {
@@ -146,7 +151,55 @@ test("all-time rental-linked cash can be capped at the report end date", () => {
     { source_type: "rental", source_id: 1, type: "rental_receipt", status: "posted", transaction_date: "2026-12-31", amount_cents: 4_000 },
     { source_type: "rental", source_id: 1, type: "rental_receipt", status: "posted", transaction_date: "2027-01-01", amount_cents: 8_000 },
   ], [{ identification: 1, booking_source: "Direct" }], null, "2026-12-31");
-  assert.deepEqual(result.channels.direct, { transactionCount: 1, receiptsCents: 4_000, refundsCents: 0, netCashCents: 4_000 });
+  assert.deepEqual(result.channels.direct, { transactionCount: 1, receiptsCents: 4_000, refundsCents: 0, netCashCents: 4_000,
+    operatingExpensePaymentCount: 0, operatingExpenseCents: 0, channelLinkedNetCashCents: 4_000 });
+  assert.equal(result.totalOperatingCashFlowCents, 4_000);
+});
+
+test("channel cash attributes only posted business-funded linked operating payments by transaction date and booking source", () => {
+  const result = summarizeRentalLinkedCashByChannel([
+    { source_type: "rental", source_id: 10, type: "rental_receipt", status: "posted", transaction_date: "2026-12-01", amount_cents: 10_000 },
+    { source_type: "rental", source_id: 20, type: "rental_receipt", status: "posted", transaction_date: "2026-12-31", amount_cents: 20_000 },
+    { source_type: "expense", source_id: 101, type: "expense_payment", status: "posted", transaction_date: "2026-12-01", amount_cents: 1_500,
+      expense_treatment: "operating", funding_source: "business_account", rental_identification: 10, vehicle_identification: 1 },
+    // A second payment from the same switched rental stays with its booking channel, not the vehicle.
+    { source_type: "expense", source_id: 102, type: "expense_payment", status: "posted", transaction_date: "2026-12-31", amount_cents: 2_500,
+      expense_treatment: "operating", funding_source: "business_account", rental_identification: 20, vehicle_identification: 1 },
+    { source_type: "expense", source_id: 103, type: "expense_payment", status: "posted", transaction_date: "2026-12-15", amount_cents: 700,
+      expense_treatment: "operating", funding_source: "business_account", rental_identification: 30 },
+    { source_type: "expense", source_id: 104, type: "expense_payment", status: "posted", transaction_date: "2026-12-15", amount_cents: 900,
+      expense_treatment: "operating", funding_source: "business_account", rental_identification: null },
+    { source_type: "expense", source_id: 105, type: "expense_payment", status: "posted", transaction_date: "2026-12-15", amount_cents: 800,
+      expense_treatment: "operating", funding_source: "business_account" },
+    { source_type: "expense", source_id: 106, type: "expense_payment", status: "pending", transaction_date: "2026-12-15", amount_cents: 5_000,
+      expense_treatment: "operating", funding_source: "business_account", rental_identification: 10 },
+    { source_type: "expense", source_id: 107, type: "expense_payment", status: "void", transaction_date: "2026-12-15", amount_cents: 6_000,
+      expense_treatment: "operating", funding_source: "business_account", rental_identification: 10 },
+    { source_type: "expense", source_id: 108, type: "expense_payment", status: "posted", transaction_date: "2026-12-15", amount_cents: 7_000,
+      expense_treatment: "operating", funding_source: "shareholder_loan", rental_identification: 10 },
+    { source_type: "expense", source_id: 109, type: "expense_payment", status: "posted", transaction_date: "2026-12-15", amount_cents: 8_000,
+      expense_treatment: "loan_principal", funding_source: "business_account", rental_identification: 10 },
+    { source_type: "expense", source_id: 110, type: "expense_payment", status: "posted", transaction_date: "2026-11-30", amount_cents: 1_000,
+      expense_treatment: "operating", funding_source: "business_account", rental_identification: 10 },
+    { source_type: "expense", source_id: 111, type: "expense_payment", status: "posted", transaction_date: "2027-01-01", amount_cents: 1_100,
+      expense_treatment: "operating", funding_source: "business_account", rental_identification: 20 },
+    { source_type: "rental", source_id: 30, type: "rental_receipt", status: "posted", transaction_date: "2026-12-15", amount_cents: 600 },
+  ], [
+    { identification: 10, booking_source: "Direct" },
+    { identification: 20, booking_source: "Turo" },
+    { identification: 30, booking_source: "Unrecognized marketplace" },
+  ], "2026-12-01", "2026-12-31");
+
+  assert.equal(result.channels.direct.operatingExpensePaymentCount, 1);
+  assert.equal(result.channels.direct.operatingExpenseCents, 1_500);
+  assert.equal(result.channels.direct.channelLinkedNetCashCents, 8_500);
+  assert.equal(result.channels.turo.operatingExpensePaymentCount, 1);
+  assert.equal(result.channels.turo.operatingExpenseCents, 2_500);
+  assert.equal(result.channels.turo.channelLinkedNetCashCents, 17_500);
+  assert.equal(result.unattributedOperatingExpensePaymentCount, 3);
+  assert.equal(result.unattributedOperatingExpenseCents, 2_400);
+  assert.equal(result.unclassifiedTransactionCount, 1);
+  assert.equal(result.totalOperatingCashFlowCents, null);
 });
 
 test("channel rental results exclude cancelled and unconfirmed monthly rentals like dashboard utilization", () => {

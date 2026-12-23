@@ -264,7 +264,7 @@ export function ReportsPage({ context }: { context: PageContext }) {
           </p>
         </div>
         <div className="period-controls">
-          <button className="secondary" onClick={() => setTab("Hypotheticals")}>Open hypotheticals</button>
+          <button className="secondary" onClick={() => setTab("Hypotheticals")}>Open Scenario Planner</button>
           <select aria-label="Performance vehicle" value={vehicleFilter} onChange={(event) => setVehicleFilter(event.target.value)}>
             <option value="all">All vehicles</option>
             {cars.map((car) => <option key={car.identification} value={car.identification}>{car.name || `${car.make_model} ${car.year || ""}`.trim()}</option>)}
@@ -794,6 +794,7 @@ export function ReportsPage({ context }: { context: PageContext }) {
         isManualFinanceEntry={isManualFinanceEntry}
         insuranceCostForSelectedPeriod={insuranceCostForSelectedPeriod}
         automaticLoanBreakdownForSelectedPeriod={automaticLoanBreakdownForSelectedPeriod}
+        assignmentMileageReviewRows={selectedMileageReviewRows}
         showCalculation={showCalculation}
       />
       <div className="note-box report-note">

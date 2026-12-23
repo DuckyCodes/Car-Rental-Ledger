@@ -9,6 +9,32 @@ type CalculationDetails = {
   items: { label: string; value: string }[];
 };
 
+export type VehicleReportMileageReview = {
+  rental_identification: number;
+  vehicle_identification: number;
+  source_kilometres: number;
+  assigned_kilometres: number;
+  discrepancy_kilometres: number;
+  vehicle_segment_kilometres: number;
+  vehicle_segment_estimated: boolean;
+};
+
+export function vehicleReportMileageSummary(
+  rentals: Rental[],
+  distanceForPeriod: (rental: Rental) => number,
+  reviews: VehicleReportMileageReview[] = [],
+): { totalKm: number; recordedKm: number; estimatedKm: number; mismatchRows: VehicleReportMileageReview[] } {
+  const totalKm = rentals.reduce((sum, rental) => sum + distanceForPeriod(rental), 0);
+  const estimatedKm = rentals.reduce((sum, rental) =>
+    sum + ((rental as Rental & { mileageEstimated?: boolean }).mileageEstimated ? distanceForPeriod(rental) : 0), 0);
+  return {
+    totalKm,
+    recordedKm: Math.max(0, totalKm - estimatedKm),
+    estimatedKm,
+    mismatchRows: reviews,
+  };
+}
+
 type Props = {
   cars: Car[];
   rentals: Rental[];
@@ -27,6 +53,7 @@ type Props = {
   isManualFinanceEntry: (expense: Expense) => boolean;
   insuranceCostForSelectedPeriod: (car: Car) => number;
   automaticLoanBreakdownForSelectedPeriod: (car: Car) => { payment: number; principal: number; interest: number };
+  assignmentMileageReviewRows?: VehicleReportMileageReview[];
   showCalculation: (details: CalculationDetails) => void;
 };
 
@@ -48,6 +75,7 @@ export function VehicleReportTable({
   isManualFinanceEntry,
   insuranceCostForSelectedPeriod,
   automaticLoanBreakdownForSelectedPeriod,
+  assignmentMileageReviewRows = [],
   showCalculation,
 }: Props) {
   return (
@@ -131,10 +159,12 @@ export function VehicleReportTable({
                 loan.principal,
               );
             const odometer = totalVehicleKilometres(car);
-            const rentalKm = carRentals.reduce(
-              (sum, rental) => sum + rentalDistanceForPeriod(rental),
-              0,
+            const mileage = vehicleReportMileageSummary(
+              carRentals,
+              rentalDistanceForPeriod,
+              assignmentMileageReviewRows.filter((row) => row.vehicle_identification === car.identification),
             );
+            const rentalKm = mileage.totalKm;
             const rentalDays = carRentals.reduce(
               (sum, rental) => sum + rentalDaysForPeriod(rental),
               0,
@@ -154,7 +184,13 @@ export function VehicleReportTable({
                 <td>{money(revenue)}</td>
                 <td>{money(operatingCosts)}</td>
                 <td>{money(principal)}</td>
-                <td>{rentalKm.toLocaleString()}</td>
+                <td>
+                  <strong>{rentalKm.toLocaleString()} km</strong>
+                  <small className="cell-sub">{mileage.recordedKm.toLocaleString()} km recorded · {mileage.estimatedKm.toLocaleString()} km estimated</small>
+                  {mileage.mismatchRows.length > 0 && <small className="cell-sub accounting-warning" role="status">
+                    Review rental mileage: {mileage.mismatchRows.map((row) => `#${row.rental_identification}`).join(", ")}
+                  </small>}
+                </td>
                 <td>{rentalDays.toLocaleString()}</td>
                 <td>{odometer.toLocaleString()}</td>
                 <td>{money(depreciation)}</td>
@@ -180,6 +216,9 @@ export function VehicleReportTable({
                           { label: "Operating costs total", value: money(operatingCosts) },
                           { label: "Loan principal (cash only)", value: money(principal) },
                           { label: "Rental km in period", value: `${rentalKm.toLocaleString()} km` },
+                          { label: "Recorded rental km", value: `${mileage.recordedKm.toLocaleString()} km` },
+                          { label: "Estimated rental km", value: `${mileage.estimatedKm.toLocaleString()} km` },
+                          { label: "Mileage mismatches to review", value: `${mileage.mismatchRows.length}` },
                           { label: "Current odometer", value: `${odometer.toLocaleString()} km` },
                           { label: "Depreciation rate", value: `${money(num(car.depreciation_per_km))}/km` },
                           { label: "Estimated depreciation", value: money(depreciation) },

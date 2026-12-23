@@ -495,17 +495,17 @@ app.get('/api/accounting/payment-history', (req,res) => {
 app.get('/api/dashboard/cash-transactions', (_req,res) => {
   const rows=db.prepare(`SELECT rp.identification,rp.transaction_date,rp.payment_type AS type,rp.amount_cents,
       'rental' AS source_type,rp.rental_identification AS source_id,r.vehicle_identification,
-      rp.status,'' AS expense_category,'' AS expense_treatment,'' AS funding_source
+      rp.status,'' AS expense_category,'' AS expense_treatment,'' AS funding_source,NULL AS rental_identification
     FROM rental_payments rp JOIN rentals r ON r.identification=rp.rental_identification
     UNION ALL
     SELECT ep.identification,ep.transaction_date,'expense_payment',ep.amount_cents,
       'expense' AS source_type,ep.expense_identification AS source_id,e.vehicle_identification,
-      ep.status,e.category AS expense_category,e.treatment AS expense_treatment,ep.funding_source
+      ep.status,e.category AS expense_category,e.treatment AS expense_treatment,ep.funding_source,e.rental_identification
     FROM expense_payments ep JOIN expenses e ON e.identification=ep.expense_identification
     UNION ALL
     SELECT ir.identification,ir.transaction_date,'insurance_reimbursement',ir.amount_cents,
       'insurance' AS source_type,ir.insurance_identification AS source_id,ins.vehicle_identification,
-      ir.status,'' AS expense_category,'insurance_reimbursement' AS expense_treatment,'' AS funding_source
+      ir.status,'' AS expense_category,'insurance_reimbursement' AS expense_treatment,'' AS funding_source,NULL AS rental_identification
     FROM insurance_reimbursements ir JOIN insurance_records ins ON ins.identification=ir.insurance_identification
     ORDER BY 2,1`).all();
   const cancelled=db.prepare(`SELECT e.rental_identification FROM rental_contract_events e

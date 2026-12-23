@@ -25,10 +25,18 @@ Advisor and Audit are strictly read-only. Never modify application code in those
 ## Safety and scope
 
 - Never delete, overwrite, or migrate away existing user data. Database changes must be additive, preserve old records, and include a safe migration path. Back up before any operation that can alter real data.
-- Never push to GitHub, publish, deploy, or run a destructive production/data operation without the user's explicit permission for that action.
+- The user authorizes automatic commits, safe merges into `main`, and pushes to GitHub after each completed and verified milestone. Do not ask again for routine Git operations. Never force-push, bypass failing checks or repository protections, overwrite unrelated changes, or include private business data.
+- Deployment and destructive business-data operations still require the user's explicit approval. Never run destructive operations against the business database.
 - Preserve pre-existing user changes. Inspect `git status` before editing and do not revert unrelated work.
 - For significant changes, verify affected behavior and regressions with relevant existing checks; add focused tests when needed to cover changed behavior. For minor changes, run checks only when the user asks or correctness requires them. Report exact commands and observed results.
 - Keep changes focused. Avoid new product features unless requested.
+
+## Git workflow and branch names
+
+- Use professional branch prefixes such as `fix/`, `feature/`, `improvement/`, or `docs/`. Do not use `codex/`, `ai/`, or `agent/` prefixes where branch naming is configurable.
+- Before merging, verify the branch's tests and build, review its diff, and check for private data. Integrate only verified work into `main`, then test the combined result and push `main`.
+- Never force-push. Fetch the latest `main` before integration and resolve conflicts without overwriting unrelated work.
+- Delete temporary branches only after verifying every commit is reachable from `main`. Preserve branches with unique or unmerged work. Remove their worktrees only after checking for uncommitted changes and confirming the worktree is disposable.
 
 ## Significant changes
 
@@ -37,7 +45,7 @@ Advisor and Audit are strictly read-only. Never modify application code in those
 3. Implement the smallest complete change, following existing conventions and preserving compatibility.
 4. Ask the Code Reviewer to independently inspect the resulting diff. Address valid findings and ask for a follow-up review of fixes.
 5. For significant changes, run relevant existing checks and verify affected existing behavior; add focused tests when existing coverage is inadequate. Report actual results, any checks not run, and unresolved risks.
-6. Obtain explicit user permission before push, deploy, or destructive data actions, even when implementation and review are complete.
+6. Commit, merge verified changes into `main`, and push according to the user's standing authorization above. Obtain explicit approval before deployment or destructive business-data operations.
 
 ## Agent selection
 

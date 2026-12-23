@@ -33,7 +33,7 @@ import type { LoanScheduleRow } from "../../financialCalculations";
 import { estimateCanadaVehicleCosts, canadaEstimatorSources } from "../../canadaVehicleEstimator";
 import { VehicleEstimateChart } from "../VehicleEstimateChart";
 import { archiveVehicleBatch, resetVehicleSelection, selectionAfterVehicleArchive, visibleVehicleSelection } from "../../vehicleBulkArchive";
-import { vehicleDisplayNameUpdatePayload, vehicleNotesDraftIsDirty, vehicleNotesUpdatePayload } from "../../vehicleQuickEdit";
+import { canOpenVehicleNotesEditor, vehicleDisplayNameUpdatePayload, vehicleNotesDraftIsDirty, vehicleNotesUpdatePayload } from "../../vehicleQuickEdit";
 import { registerNavigationCloseGuard, requestRegisteredNavigationClose } from "../../navigationCloseGuard";
 import { useBeforeUnloadGuard } from "../../hooks/useBeforeUnloadGuard";
 
@@ -363,7 +363,7 @@ export function CarsPage({ context }: { context: PageContext }) {
                     <button type="button" className="secondary compact-button" disabled={savingVehicleNotesId === c.identification} onClick={() => { setEditingVehicleNotesId(null); setVehicleNotesError(""); }}>Cancel</button>
                   </div>
                 </form>
-              ) : <div className="cell-sub vehicle-note-line"><span>{c.notes?.trim() ? c.notes : "No vehicle notes"}</span><button type="button" className="text-button" aria-label={`Edit notes for ${c.name || `vehicle ${c.identification}`}`} onClick={() => { if (!requestRegisteredNavigationClose()) return; const notes = c.notes || ""; setVehicleNotesDraft(notes); setVehicleNotesOriginal(notes); setVehicleNotesError(""); setEditingVehicleNotesId(c.identification); }}>Edit notes</button></div>}
+              ) : <div className="cell-sub vehicle-note-line"><span>{c.notes?.trim() ? c.notes : "No vehicle notes"}</span><button type="button" className="text-button" disabled={!canOpenVehicleNotesEditor(savingVehicleNotesId)} aria-label={`Edit notes for ${c.name || `vehicle ${c.identification}`}`} onClick={() => { if (!canOpenVehicleNotesEditor(savingVehicleNotesId) || !requestRegisteredNavigationClose()) return; const notes = c.notes || ""; setVehicleNotesDraft(notes); setVehicleNotesOriginal(notes); setVehicleNotesError(""); setEditingVehicleNotesId(c.identification); }}>Edit notes</button></div>}
               <p>
                 {c.make_model} {c.year || ""}
               </p>

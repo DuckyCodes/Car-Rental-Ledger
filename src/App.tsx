@@ -484,7 +484,6 @@ function App() {
       <AppSidebar
         tab={tab}
         setTab={navigateToTab}
-        expensesCount={expenses.length}
         openData={() => setModal("data")}
       />
       <main className="main">
@@ -504,12 +503,12 @@ function App() {
                       : tab === "Valuations"
                         ? "Vehicle valuations"
                         : tab === "Hypotheticals"
-                          ? "Rental hypotheticals"
+                          ? "Scenario Planner"
                           : tab === "Accounting"
                             ? "Corporate accounting"
                             : tab === "Calendar"
                               ? "Fleet calendar"
-                          : "Reports & analysis"}
+                          : "Reports & Profitability"}
             </h1>
           </div>
           <div className="top-actions">

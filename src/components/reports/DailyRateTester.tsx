@@ -3,6 +3,20 @@ import { NumericInput } from "../NumericInput";
 import { Calculator } from "lucide-react";
 import { dateDiff, money, num, today } from "../../model";
 import type { Car, Expense, Rental } from "../../model";
+import { rentalAssignmentSegments } from "../../financialCalculations";
+
+/** Expand booking history through the canonical assignment allocator before vehicle analysis. */
+export function expandPlanningRentalAssignments(
+  rentals: Rental[],
+  vehicleIds: ReadonlySet<number>,
+  rentalRevenue: (rental: Rental) => number,
+): Rental[] {
+  return rentals.flatMap((rental) => rentalAssignmentSegments(
+    rental,
+    vehicleIds,
+    Math.round(rentalRevenue(rental) * 100),
+  ).segments);
+}
 
 type Props = {
   cars: Car[];

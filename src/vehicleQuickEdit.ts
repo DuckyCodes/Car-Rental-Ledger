@@ -21,3 +21,7 @@ export function vehicleNotesUpdatePayload(value: unknown): { notes: string } | n
 export function vehicleNotesDraftIsDirty(original: unknown, draft: unknown): boolean {
   return typeof original === "string" && typeof draft === "string" && draft.trim() !== original.trim();
 }
+
+export function canOpenVehicleNotesEditor(savingVehicleIdentification: number | null): boolean {
+  return savingVehicleIdentification === null;
+}

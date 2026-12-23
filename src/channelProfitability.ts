@@ -47,6 +47,10 @@ export type RentalCashTransaction = {
   status?: string;
   transaction_date?: string;
   amount_cents?: number;
+  expense_treatment?: string;
+  funding_source?: string;
+  rental_identification?: number | string | null;
+  vehicle_identification?: number | string | null;
 };
 
 export type RentalLinkedCashChannelSummary = {
@@ -54,11 +58,18 @@ export type RentalLinkedCashChannelSummary = {
   receiptsCents: number;
   refundsCents: number;
   netCashCents: number;
+  operatingExpensePaymentCount: number;
+  operatingExpenseCents: number;
+  channelLinkedNetCashCents: number;
 };
 
 export type RentalLinkedCashSummary = {
   channels: Record<RentalChannel, RentalLinkedCashChannelSummary>;
   unclassifiedTransactionCount: number;
+  unattributedOperatingExpensePaymentCount: number;
+  unattributedOperatingExpenseCents: number;
+  /** Null whenever any in-period rental cash or paid operating cost lacks a recognized channel. */
+  totalOperatingCashFlowCents: number | null;
 };
 
 export type ChannelRentalSegment = {
@@ -93,38 +104,60 @@ export function isEligibleCompletedChannelRental(
     !(base.rental_type === "monthly" && base.accounting_review_status !== "confirmed");
 }
 
-/** Sum only posted rental receipts/refunds by transaction date and the rental's booking source. */
+/** Sum actual rental receipts/refunds and explicitly rental-linked operating payments by transaction date. */
 export function summarizeRentalLinkedCashByChannel(
   transactions: RentalCashTransaction[],
   rentals: Array<{ identification: number; booking_source?: string | null }>,
   fromDate: string | null,
   toDate: string | null,
 ): RentalLinkedCashSummary {
-  const empty = (): RentalLinkedCashChannelSummary => ({ transactionCount: 0, receiptsCents: 0, refundsCents: 0, netCashCents: 0 });
+  const empty = (): RentalLinkedCashChannelSummary => ({ transactionCount: 0, receiptsCents: 0, refundsCents: 0, netCashCents: 0,
+    operatingExpensePaymentCount: 0, operatingExpenseCents: 0, channelLinkedNetCashCents: 0 });
   const channels: Record<RentalChannel, RentalLinkedCashChannelSummary> = {
     direct: empty(), turo: empty(), other: empty(),
   };
   const rentalChannel = new Map(rentals.map((rental) => [Number(rental.identification), channelOf(rental.booking_source)]));
   let unclassifiedTransactionCount = 0;
+  let unattributedOperatingExpensePaymentCount = 0;
+  let unattributedOperatingExpenseCents = 0;
   for (const transaction of transactions) {
-    if (transaction.source_type !== "rental" || transaction.status !== "posted") continue;
-    if (transaction.type !== "rental_receipt" && transaction.type !== "rental_refund") continue;
+    const isRentalCash = transaction.source_type === "rental" && transaction.status === "posted" &&
+      (transaction.type === "rental_receipt" || transaction.type === "rental_refund");
+    const isOperatingPayment = transaction.source_type === "expense" && transaction.type === "expense_payment" &&
+      transaction.status === "posted" && transaction.funding_source === "business_account" && transaction.expense_treatment === "operating";
+    if (!isRentalCash && !isOperatingPayment) continue;
     const date = String(transaction.transaction_date || "");
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || (fromDate && date < fromDate) || (toDate && date > toDate)) continue;
     const amount = transaction.amount_cents;
     if (!Number.isSafeInteger(amount) || Number(amount) <= 0) continue;
-    const channel = rentalChannel.get(Number(transaction.source_id));
+    const channel = isRentalCash
+      ? rentalChannel.get(Number(transaction.source_id))
+      : rentalChannel.get(Number(transaction.rental_identification));
     if (!channel) {
-      unclassifiedTransactionCount += 1;
+      if (isRentalCash) unclassifiedTransactionCount += 1;
+      else {
+        unattributedOperatingExpensePaymentCount += 1;
+        unattributedOperatingExpenseCents += Number(amount);
+      }
       continue;
     }
     const summary = channels[channel];
-    summary.transactionCount += 1;
-    if (transaction.type === "rental_receipt") summary.receiptsCents += Number(amount);
-    else summary.refundsCents += Number(amount);
-    summary.netCashCents = summary.receiptsCents - summary.refundsCents;
+    if (isRentalCash) {
+      summary.transactionCount += 1;
+      if (transaction.type === "rental_receipt") summary.receiptsCents += Number(amount);
+      else summary.refundsCents += Number(amount);
+      summary.netCashCents = summary.receiptsCents - summary.refundsCents;
+    } else {
+      summary.operatingExpensePaymentCount += 1;
+      summary.operatingExpenseCents += Number(amount);
+    }
+    summary.channelLinkedNetCashCents = summary.netCashCents - summary.operatingExpenseCents;
   }
-  return { channels, unclassifiedTransactionCount };
+  const hasUnclassifiedCash = unclassifiedTransactionCount > 0 || unattributedOperatingExpensePaymentCount > 0;
+  const totalOperatingCashFlowCents = hasUnclassifiedCash ? null
+    : Object.values(channels).reduce((sum, summary) => sum + summary.channelLinkedNetCashCents, 0);
+  return { channels, unclassifiedTransactionCount, unattributedOperatingExpensePaymentCount,
+    unattributedOperatingExpenseCents, totalOperatingCashFlowCents };
 }
 
 function sumComplete(

@@ -44,32 +44,35 @@ function ChannelCard({ title, metrics, money }: { title: string; metrics: Actual
  * Net revenue is already adjusted for channel fees, which are shown separately.
  */
 function RentalLinkedCashPanel({ summary, periodLabel, money }: { summary: RentalLinkedCashSummary; periodLabel: string; money: Props["money"] }) {
-  return <section className="panel" aria-label="Rental-linked cash receipts and refunds">
-    <h4>Rental-linked cash collected/refunded</h4>
-    <p>Posted rental receipts and refunds grouped by booking source for transaction dates {periodLabel}. Deposit receipts, refunds, and retained deposits are excluded. This is rental-linked cash only; total channel cash flow remains unavailable because other paid costs are not fully attributable to channels.</p>
+  return <section className="panel" aria-label="Rental-linked cash and paid operating expenses">
+    <h4>Rental-linked cash and paid operating expenses</h4>
+    <p>Posted rental receipts and refunds, plus business-funded operating payments explicitly linked to a rental, grouped by booking source for transaction dates {periodLabel}. Deposit activity is excluded. The linked net is partial; unlinked costs stay separate and total channel cash flow is unavailable.</p>
     <div className="hypothetical-grid">
       {(["direct", "turo", "other"] as const).map((channel) => {
         const value = summary.channels[channel];
         return <div key={channel}>
-          <section className="panel" aria-label={`${channel} rental-linked cash`}>
+          <section className="panel" aria-label={`${channel} rental-linked cash and costs`}>
             <h5>{channel === "direct" ? "Direct" : channel === "turo" ? "Turo" : "Other"}</h5>
             <div className="financial-lines">
-              <span>Net collected</span><strong>{value.transactionCount ? money(value.netCashCents / 100) : "No posted receipts/refunds"}</strong>
+              <span>Net rental receipts / refunds</span><strong>{value.transactionCount ? money(value.netCashCents / 100) : "—"}</strong>
               <span>Receipts</span><strong>{value.transactionCount ? money(value.receiptsCents / 100) : "—"}</strong>
               <span>Refunds</span><strong>{value.transactionCount ? money(value.refundsCents / 100) : "—"}</strong>
+              <span>Explicitly linked operating payments</span><strong>{value.operatingExpensePaymentCount ? money(value.operatingExpenseCents / 100) : "—"}</strong>
+              <span>Linked operating cash change</span><strong>{value.transactionCount || value.operatingExpensePaymentCount ? money(value.channelLinkedNetCashCents / 100) : "—"}</strong>
             </div>
           </section>
         </div>;
       })}
     </div>
     {summary.unclassifiedTransactionCount > 0 && <p role="status">{summary.unclassifiedTransactionCount} posted rental receipt/refund transaction(s) have no recognized booking source and are excluded.</p>}
+    {summary.unattributedOperatingExpensePaymentCount > 0 && <p role="status">{summary.unattributedOperatingExpensePaymentCount} posted business-funded operating payment(s), totaling {money(summary.unattributedOperatingExpenseCents / 100)}, are not linked to a recognized booking source. They remain unattributed and are excluded from channel cash.</p>}
   </section>;
 }
 
 export function ActualChannelComparison({ bookings, availableVehicleDays, periodLabel, money, rentalCashByChannel, cashTransactionPeriodLabel }: Props) {
   const result = compareActualRentalChannels(bookings, availableVehicleDays);
   const hasValidBookings = Object.values(result.channels).some((channel) => channel.records > 0);
-  const hasLinkedCash = Object.values(rentalCashByChannel.channels).some((channel) => channel.transactionCount > 0);
+  const hasLinkedCash = Object.values(rentalCashByChannel.channels).some((channel) => channel.transactionCount > 0 || channel.operatingExpensePaymentCount > 0);
   if (!hasValidBookings && !hasLinkedCash) {
     return <section className="panel" aria-labelledby="actual-channel-heading">
       <h3 id="actual-channel-heading">Direct vs Turo · actuals</h3>

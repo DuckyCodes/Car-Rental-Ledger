@@ -4,7 +4,7 @@ import type { FocusEvent } from "react";
 import { Calculator } from "lucide-react";
 import { money, num } from "../../../model";
 import type { Car, Rental } from "../../../model";
-import { DailyRateTester } from "../../reports/DailyRateTester";
+import { DailyRateTester, expandPlanningRentalAssignments } from "../../reports/DailyRateTester";
 import { calculateAcquisitionScenario, calculateBreakEven, calculateChannelRevenue } from "../../../scenarioPlanning";
 import { BusinessPlanningPanel } from "./BusinessPlanningPanel";
 import { CashReservePlanningPanel } from "./CashReservePlanningPanel";
@@ -88,6 +88,11 @@ export function HypotheticalsPage({ context }: { context: Context }) {
   const [acquisition, setAcquisition] = useState<AcquisitionDraft>(() => acquisitionDefaults(cars[0]));
   const month = new Date().toISOString().slice(0, 7);
   const car = cars.find((candidate) => candidate.identification === carId) ?? cars[0];
+  const assignedRentalHistory = useMemo(() => expandPlanningRentalAssignments(
+    rentals,
+    new Set(cars.map((vehicle) => vehicle.identification)),
+    rentalRevenue,
+  ), [rentals, cars, rentalRevenue]);
   const update = (key: string, value: string) => setValues((current) => ({ ...current, [key]: value }));
 
   const costs = useMemo(() => {
@@ -99,11 +104,11 @@ export function HypotheticalsPage({ context }: { context: Context }) {
   }, [car, month, carExpenses, insuranceCostForMonth, automaticLoanBreakdownForMonth]);
 
   const historicalDeduction = useMemo(() => {
-    const completed = rentals.filter((rental) => rental.vehicle_identification === car?.identification && rental.end_date <= new Date().toISOString().slice(0, 10));
+    const completed = assignedRentalHistory.filter((rental) => rental.vehicle_identification === car?.identification && rental.end_date <= new Date().toISOString().slice(0, 10));
     const gross = completed.reduce((total, rental) => total + rentalGrossRevenue(rental), 0);
     const net = completed.reduce((total, rental) => total + rentalRevenue(rental), 0);
     return gross ? ((gross - net) / gross) * 100 : 0;
-  }, [rentals, car, rentalGrossRevenue, rentalRevenue]);
+  }, [assignedRentalHistory, car, rentalGrossRevenue, rentalRevenue]);
 
   if (!car) return <div className="empty-state"><h3>Add a vehicle first</h3><p>Hypotheticals use your vehicle costs and depreciation settings.</p></div>;
 
@@ -155,6 +160,6 @@ export function HypotheticalsPage({ context }: { context: Context }) {
     </div><section className="financial-lines"><div><strong>Acquisition and exit</strong><span>Financed principal</span><b>{money(acquisitionResult.financedPrincipalCents / 100)}</b><span>Scheduled monthly payment</span><b>{money(acquisitionResult.scheduledMonthlyPaymentCents / 100)}</b><span>Interest through sale</span><b>{money(acquisitionResult.interestPaidCents / 100)}</b><span>Loan balance at sale</span><b>{money(acquisitionResult.loanBalanceAtSaleCents / 100)}</b><span>Sale equity after loan payoff</span><b>{money(acquisitionResult.saleEquityCents / 100)}</b></div><div><strong>Cash invested through sale</strong><span>Cash purchase net at sale</span><b>{money(acquisitionResult.cashPurchaseNetAtSaleCents / 100)}</b><span>Financed net at sale</span><b>{money(acquisitionResult.financedNetAtSaleCents / 100)}</b><span>Difference from financing interest</span><b>{money((acquisitionResult.financedNetAtSaleCents - acquisitionResult.cashPurchaseNetAtSaleCents) / 100)}</b></div><div><strong>Booking channel mix · {((30 * usage) / 100).toFixed(1)} rental days</strong><span>All direct net</span><b>{money(channelResult.allDirectNetRevenueCents / 100)}</b><span>All platform net</span><b>{money(channelResult.allPlatformNetRevenueCents / 100)}</b><span>Blended platform fees</span><b>{money(channelResult.platformFeesCents / 100)}</b><span>Blended net revenue</span><b>{money(channelResult.blendedNetRevenueCents / 100)}</b><span>Effective deduction</span><b>{channelResult.effectiveDeductionPercent.toFixed(1)}%</b></div></section>
       <KeepSellPlanner car={car} defaults={{ operatingCash: expectedMonthlyOperatingCash, depreciation: expectedMonthlyDepreciation, interest: financeForMonth.interest, principal: financeForMonth.principal, monthlyDecline: monthlyMarketDecline }} money={money} />
     </details>
-    <DailyRateTester cars={cars} rentals={rentals} expenses={expenses} rentalGrossRevenue={rentalGrossRevenue} rentalRevenue={rentalRevenue} rentalDistance={rentalDistance} insuranceCostForMonth={insuranceCostForMonth} insuranceConfigured={insuranceConfigured} isManualFinanceEntry={isManualFinanceEntry} automaticFinanceForMonth={automaticLoanBreakdownForMonth} />
+    <DailyRateTester cars={cars} rentals={assignedRentalHistory} expenses={expenses} rentalGrossRevenue={rentalGrossRevenue} rentalRevenue={rentalRevenue} rentalDistance={rentalDistance} insuranceCostForMonth={insuranceCostForMonth} insuranceConfigured={insuranceConfigured} isManualFinanceEntry={isManualFinanceEntry} automaticFinanceForMonth={automaticLoanBreakdownForMonth} />
   </>;
 }

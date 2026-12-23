@@ -22,6 +22,7 @@ export function OverviewMetrics({ context }: { context: PageContext }) {
     otherCashFlows: cashData.otherCashFlows,
     availabilityBlocks: context.availabilityBlocks || [],
     period: context.month, today: context.today(), allThroughToday: context.allTimeBasis === "through-today",
+    insuranceCostForMonth: context.insuranceCostForMonth,
     vehicleId: context.vehicleFilter, rentalValue: (r) => dashboardRentalValue(r, context.rentalRevenue),
   });
   const selectedLabel = context.month === "all" ? "All time" : context.month;

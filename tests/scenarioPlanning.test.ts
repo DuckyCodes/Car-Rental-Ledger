@@ -1,6 +1,35 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { calculateAcquisitionScenario, calculateBreakEven, calculateChannelRevenue, calculateKeepSellScenario } from "../src/scenarioPlanning";
+import { expandPlanningRentalAssignments } from "../src/components/reports/DailyRateTester";
+import type { Rental } from "../src/model";
+
+test("break-even rental history assigns swapped Direct and Turo days and kilometres to each vehicle", () => {
+  const assignmentTimeline = JSON.stringify([
+    { vehicle_identification: 1, start_date: "2026-12-01", end_date: "2026-12-06", kilometres: 40 },
+    { vehicle_identification: 2, start_date: "2026-12-06", end_date: "2026-12-11", kilometres: 60 },
+  ]);
+  const turo = {
+    identification: 101, vehicle_identification: 1, renter: "Synthetic Turo renter",
+    start_date: "2026-12-01", end_date: "2026-12-11", start_km: 0, end_km: 100,
+    manually_entered_total_kilometres: 100, booking_source: "Turo", turo_gross_income: 100,
+    vehicle_assignments_json: assignmentTimeline,
+  } as Rental;
+  const direct = {
+    identification: 102, vehicle_identification: 1, renter: "Synthetic direct renter",
+    start_date: "2026-12-01", end_date: "2026-12-11", start_km: 0, end_km: 100,
+    manually_entered_total_kilometres: 100, booking_source: "Direct", direct_total_income: 80,
+    vehicle_assignments_json: assignmentTimeline,
+  } as Rental;
+  const segments = expandPlanningRentalAssignments([turo, direct], new Set([1, 2]), (rental) => rental.identification === 101 ? 100 : 80);
+  const vehicleTwo = segments.filter((rental) => rental.vehicle_identification === 2);
+  assert.equal(vehicleTwo.length, 2);
+  assert.deepEqual(vehicleTwo.map((rental) => rental.booking_source), ["Turo", "Direct"]);
+  assert.deepEqual(vehicleTwo.map((rental) => (rental as Rental & { assignedKilometres: number }).assignedKilometres), [60, 60]);
+  assert.deepEqual(vehicleTwo.map((rental) => (rental as Rental & { allocatedRevenueCents: number }).allocatedRevenueCents), [5_000, 4_000]);
+  assert.equal(segments.filter((rental) => rental.identification === 101).reduce((sum, rental) => sum + (rental as Rental & { allocatedRevenueCents: number }).allocatedRevenueCents, 0), 10_000);
+  assert.equal(segments.filter((rental) => rental.identification === 102).reduce((sum, rental) => sum + (rental as Rental & { allocatedRevenueCents: number }).allocatedRevenueCents, 0), 8_000);
+});
 
 test("break-even separates cash finance from economic depreciation and reaches exact monthly targets", () => {
   const result = calculateBreakEven({

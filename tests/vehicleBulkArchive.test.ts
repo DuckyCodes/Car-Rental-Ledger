@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { archiveVehicleBatch, resetVehicleSelection, selectionAfterVehicleArchive, visibleVehicleSelection } from "../src/vehicleBulkArchive";
-import { normalizeVehicleDisplayName, vehicleDisplayNameUpdatePayload, vehicleNotesDraftIsDirty, vehicleNotesUpdatePayload } from "../src/vehicleQuickEdit";
+import { canOpenVehicleNotesEditor, normalizeVehicleDisplayName, vehicleDisplayNameUpdatePayload, vehicleNotesDraftIsDirty, vehicleNotesUpdatePayload } from "../src/vehicleQuickEdit";
 
 test("vehicle archive deduplicates IDs and reports partial failures by vehicle", async () => {
   const attempted: number[] = [];
@@ -38,4 +38,6 @@ test("vehicle quick notes edit trims, supports clearing, and caps notes without 
   assert.equal(vehicleNotesUpdatePayload(42), null);
   assert.equal(vehicleNotesDraftIsDirty("same note", " same note "), false);
   assert.equal(vehicleNotesDraftIsDirty("old note", "new note"), true);
+  assert.equal(canOpenVehicleNotesEditor(null), true);
+  assert.equal(canOpenVehicleNotesEditor(12), false);
 });

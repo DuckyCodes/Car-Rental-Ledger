@@ -28,7 +28,7 @@ const expense = (overrides: Partial<Expense> = {}): Expense => ({
 const tx = (type: string, amount_cents: number, source_type: "rental" | "expense" | "insurance", source_id: number, extra: Partial<DashboardTransaction> = {}): DashboardTransaction => ({
   transaction_date: "2026-12-20", type, amount_cents, source_type, source_id, vehicle_identification: 1, status: "posted", ...extra,
 });
-const calc = (options: { rentals?: Rental[]; expenses?: Expense[]; transactions?: DashboardTransaction[]; recognized?: { rental_identification: number; vehicle_identification: number; month: string; revenue_cents: number }[]; otherCashFlows?: { transaction_date: string; vehicle_identification: number | null; amount_cents: number }[]; availabilityBlocks?: FleetAvailabilityBlock[]; period?: string; today?: string; cancelled?: number[]; cars?: Car[]; vehicleFilter?: string; rentalValue?: (r: Rental) => number } = {}) => calculateDashboardFinancials({
+const calc = (options: { rentals?: Rental[]; expenses?: Expense[]; transactions?: DashboardTransaction[]; recognized?: { rental_identification: number; vehicle_identification: number; month: string; revenue_cents: number }[]; otherCashFlows?: { transaction_date: string; vehicle_identification: number | null; amount_cents: number }[]; availabilityBlocks?: FleetAvailabilityBlock[]; period?: string; today?: string; cancelled?: number[]; cars?: Car[]; vehicleFilter?: string; rentalValue?: (r: Rental) => number; insuranceCostForMonth?: (car: Car, month: string) => number } = {}) => calculateDashboardFinancials({
   cars: options.cars || [car()], rentals: options.rentals || [rental()], expenses: options.expenses || [], transactions: options.transactions || [],
   recognizedRentalRevenue: options.recognized,
   otherCashFlows: options.otherCashFlows,
@@ -36,6 +36,7 @@ const calc = (options: { rentals?: Rental[]; expenses?: Expense[]; transactions?
   period: options.period || "2026-12", today: options.today || "2026-12-31", cancelledRentalIds: options.cancelled,
   vehicleId: options.vehicleFilter || "all",
   rentalValue: options.rentalValue || ((r) => Number(r.direct_total_income || 0)),
+  insuranceCostForMonth: options.insuranceCostForMonth,
 });
 
 test("dashboard keeps short-term revenue after retained deposits, reimbursements and mileage are calculated", () => {
@@ -296,6 +297,29 @@ test("confirmed future revenue follows selected periods and assignment service d
   assert.equal(secondVehicle.confirmedFutureRevenueCents, 120_000);
   assert.equal(firstVehicle.confirmedFutureRevenueCents + secondVehicle.confirmedFutureRevenueCents, allFuture.confirmedFutureRevenueCents);
   assert.equal(firstVehicle.forecastRevenueCents + secondVehicle.forecastRevenueCents, allFuture.forecastRevenueCents);
+});
+
+test("30-day forecast includes configured vehicle insurance once across a month boundary and by owner vehicle", () => {
+  const firstCar = car(1);
+  const secondCar = car(2);
+  const expenses = [
+    expense({ identification: 1, vehicle_identification: 1, amount: 310, category: "Insurance", recurring_monthly: 1 }),
+    expense({ identification: 2, vehicle_identification: 1, amount: 100, category: "Repairs", recurring_monthly: 1 }),
+    expense({ identification: 3, vehicle_identification: 2, amount: 620, category: "Insurance premium", recurring_monthly: 1 }),
+  ];
+  const insuranceCostForMonth = (vehicle: Car) => vehicle.identification === 1 ? 310 : 620;
+  const options = { cars: [firstCar, secondCar], rentals: [], expenses, period: "2026-12", today: "2026-12-20",
+    insuranceCostForMonth: (vehicle: Car) => insuranceCostForMonth(vehicle) };
+  const fleet = calc(options);
+  const firstVehicle = calc({ ...options, vehicleFilter: "1" });
+  const secondVehicle = calc({ ...options, vehicleFilter: "2" });
+
+  assert.equal(fleet.forecastExpenseCents, 100_000, "one month of recurring repairs plus $900 of prorated insurance");
+  assert.equal(firstVehicle.forecastExpenseCents, 40_000, "vehicle 1 keeps its $300 forecast insurance and $100 recurring repairs");
+  assert.equal(secondVehicle.forecastExpenseCents, 60_000, "vehicle 2 keeps its $600 forecast insurance");
+  assert.equal(firstVehicle.forecastExpenseCents + secondVehicle.forecastExpenseCents, fleet.forecastExpenseCents);
+  assert.equal(fleet.forecastOperatingProfitCents, -100_000, "forecast operating profit includes recurring costs and insurance");
+  assert.equal(fleet.forecastCashFlowCents, -200_000, "forecast cash flow includes recurring costs, insurance, and the scheduled loan payment");
 });
 
 test("switched rental cash and receivables are counted once at fleet level", () => {

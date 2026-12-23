@@ -1,5 +1,5 @@
 import type { Car, Expense, FleetAvailabilityBlock, Rental } from "./model";
-import { rentalAssignmentSegments } from "./financialCalculations";
+import { isInsuranceExpense, rentalAssignmentSegments } from "./financialCalculations";
 import { unavailableVehicleDays } from "./availabilityAccounting";
 
 export type DashboardTransaction = {
@@ -75,6 +75,7 @@ export function calculateDashboardFinancials(input: {
   allThroughToday?: boolean;
   vehicleId?: string;
   rentalValue: (rental: Rental) => number;
+  insuranceCostForMonth?: (car: Car, month: string) => number;
 }) {
   const bounds = periodFor(input.period, input.today, Boolean(input.allThroughToday));
   const selectedCars = input.vehicleId && input.vehicleId !== "all"
@@ -309,8 +310,24 @@ export function calculateDashboardFinancials(input: {
       const amount = days >= serviceDays ? totalFor(r) : Math.round(totalFor(r) * days / serviceDays);
       return sum + amount;
     }, 0);
-  const forecastRecurringCents = expenses.filter((e) => e.recurring_monthly && (!e.recurring_start_date || e.recurring_start_date < forecastEnd) && (!e.recurring_end_date || e.recurring_end_date >= forecastStart))
+  const forecastRecurringCents = expenses.filter((e) => e.recurring_monthly && (!e.recurring_start_date || e.recurring_start_date < forecastEnd) && (!e.recurring_end_date || e.recurring_end_date >= forecastStart)
+      && !(input.insuranceCostForMonth && e.vehicle_identification != null && isInsuranceExpense(e)))
     .reduce((sum, e) => sum + expenseAmount(e), 0);
+  let forecastInsuranceCents = 0;
+  if (input.insuranceCostForMonth) {
+    for (const car of selectedCars) {
+      for (let cursor = forecastStart; cursor < forecastEnd;) {
+        const month = cursor.slice(0, 7);
+        const [year, monthNumber] = month.split("-").map(Number);
+        const monthStart = `${month}-01`;
+        const monthEnd = dateAt(Date.UTC(year, monthNumber, 1));
+        const daysInMonth = dayCount(monthStart, monthEnd);
+        const daysInForecast = overlapDays(forecastStart, forecastEnd, monthStart, monthEnd);
+        forecastInsuranceCents += Math.round(dollarsToCents(input.insuranceCostForMonth(car, month)) * daysInForecast / daysInMonth);
+        cursor = monthEnd;
+      }
+    }
+  }
   const scheduledLoanCents = selectedCars.reduce((sum, car) => sum + (Number(car.loan_current_balance || 0) > 0 ? Math.max(0, Math.round(Number(car.loan_monthly_payment || 0) * 100)) : 0), 0);
   const forecastInterestCents = selectedCars.reduce((sum, car) => {
     const balance = Math.max(0, Number(car.loan_current_balance || 0));
@@ -344,11 +361,11 @@ export function calculateDashboardFinancials(input: {
     capitalPaidCents: capitalPaid,
     otherCashFlowCents,
     netCashFlowCents,
-    forecastRevenueCents, forecastExpenseCents: forecastRecurringCents,
+    forecastRevenueCents, forecastExpenseCents: forecastRecurringCents + forecastInsuranceCents,
     confirmedFutureRevenueCents,
     forecastLoanPaymentCents: scheduledLoanCents, forecastInterestCents,
-    forecastOperatingProfitCents: forecastRevenueCents - forecastRecurringCents - forecastInterestCents,
-    forecastCashFlowCents: forecastRevenueCents - forecastRecurringCents - scheduledLoanCents,
+    forecastOperatingProfitCents: forecastRevenueCents - forecastRecurringCents - forecastInsuranceCents - forecastInterestCents,
+    forecastCashFlowCents: forecastRevenueCents - forecastRecurringCents - forecastInsuranceCents - scheduledLoanCents,
     vehicleEconomics: selectedCars.map((car) => {
       const carRentals = rentals.filter((r) => r.vehicle_identification === car.identification);
       const carExpenses = accrued.filter((e) => e.vehicle_identification === car.identification);

@@ -15,23 +15,32 @@ import type { Tab } from "../model";
 type Props = {
   tab: Tab;
   setTab: (tab: Tab) => void;
-  expensesCount: number;
   openData: () => void;
 };
 
 const navigation = [
-  ["Overview", LayoutDashboard, "Dashboard"],
-  ["Cars", CarFront, "Vehicles"],
-  ["Rentals", Wallet, "Bookings"],
-  ["Calendar", CalendarDays, "Fleet calendar"],
-  ["Expenses", Receipt, "Transactions"],
-  ["Valuations", Gauge, "Depreciation"],
-  ["Hypotheticals", FlaskConical, "Hypotheticals"],
-  ["Reports", ChartNoAxesCombined, "Reports"],
-  ["Accounting", BookOpenCheck, "Accounting"],
+  {
+    label: "OPERATIONS",
+    items: [
+      ["Overview", LayoutDashboard, "Dashboard"],
+      ["Calendar", CalendarDays, "Fleet Calendar"],
+      ["Cars", CarFront, "Vehicles"],
+      ["Rentals", Wallet, "Bookings"],
+      ["Expenses", Receipt, "Transactions"],
+    ],
+  },
+  {
+    label: "FINANCIAL MANAGEMENT",
+    items: [
+      ["Reports", ChartNoAxesCombined, "Reports & Profitability"],
+      ["Hypotheticals", FlaskConical, "Scenario Planner"],
+      ["Valuations", Gauge, "Depreciation"],
+      ["Accounting", BookOpenCheck, "Accounting"],
+    ],
+  },
 ] as const;
 
-export function AppSidebar({ tab, setTab, expensesCount, openData }: Props) {
+export function AppSidebar({ tab, setTab, openData }: Props) {
   return (
     <aside className="sidebar">
       <div className="brand">
@@ -41,21 +50,24 @@ export function AppSidebar({ tab, setTab, expensesCount, openData }: Props) {
           <span>LOCAL FINANCE TRACKER</span>
         </div>
       </div>
-      <div className="nav-label">WORKSPACE</div>
-      <nav>
-        {navigation.map(([key, Icon, label]) => (
-          <button
-            key={key}
-            className={`nav-item ${tab === key ? "active" : ""}`}
-            aria-current={tab === key ? "page" : undefined}
-            onClick={() => setTab(key)}
-          >
-            <Icon size={18} />
-            <span>{label}</span>
-            {key === "Expenses" && <small>{expensesCount}</small>}
-          </button>
-        ))}
-      </nav>
+      {navigation.map((group) => (
+        <div className="nav-group" key={group.label}>
+          <div className="nav-label">{group.label}</div>
+          <nav aria-label={group.label.toLocaleLowerCase()}>
+            {group.items.map(([key, Icon, label]) => (
+              <button
+                key={key}
+                className={`nav-item ${tab === key ? "active" : ""}`}
+                aria-current={tab === key ? "page" : undefined}
+                onClick={() => setTab(key)}
+              >
+                <Icon size={18} />
+                <span>{label}</span>
+              </button>
+            ))}
+          </nav>
+        </div>
+      ))}
       <div className="sidebar-bottom">
         <div className="local-badge">
           <span className="status-dot" />
