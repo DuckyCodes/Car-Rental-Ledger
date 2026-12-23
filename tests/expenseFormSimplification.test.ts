@@ -21,10 +21,21 @@ test("tax fields remain in the collapsible form section with their save and revi
   const end = source.indexOf("</details>", start);
   assert.ok(start >= 0 && end > start, "tax details must be inside the native collapsible section");
   const section = source.slice(start, end);
+  const accountingFieldsStart = source.indexOf("const accountingFields = new Set(");
+  const accountingFieldsEnd = source.indexOf(");", accountingFieldsStart);
+  assert.ok(accountingFieldsStart >= 0 && accountingFieldsEnd > accountingFieldsStart);
+  const accountingFields = source.slice(accountingFieldsStart, accountingFieldsEnd);
+  const submitValidation = source.slice(source.indexOf("for (const [label, value] of [[\"Tax\""), start);
+  assert.ok(submitValidation.includes("Number(value) < 0"), "negative tax amounts stay blocked before the collapsed fields");
+  assert.ok(submitValidation.indexOf("d.tax_amount_cents") < start, "tax validation remains outside the disclosure");
+  assert.ok(submitValidation.includes("d.gst_amount_cents") && submitValidation.includes("d.pst_amount_cents"));
+  assert.match(source, /accountingFields\.has\(k\)[\s\S]*?setAccountingConfirmed\(false\)/,
+    "editing a tax field must continue to reset accounting confirmation");
   for (const label of ["Tax amount (CAD)", "GST amount (CAD)", "PST amount (CAD)", "Tax treatment", "Input tax credit status"]) {
     assert.ok(section.includes(label), `${label} remains available inside Tax details`);
   }
   for (const field of ["tax_amount_cents", "gst_amount_cents", "pst_amount_cents", "tax_treatment", "input_tax_credit_status"]) {
+    assert.ok(accountingFields.includes(`\"${field}\"`), `${field} remains an accounting-confirmed field`);
     assert.ok(source.includes(`set(\"${field}\"`), `${field} changes retain accounting-review handling`);
     assert.ok(source.includes(`${field}:`), `${field} remains in the saved expense payload`);
   }
