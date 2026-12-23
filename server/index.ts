@@ -1153,13 +1153,39 @@ app.patch('/api/expenses/:identification/notes', (req,res) => {
       if(notes.length>10000) throw Object.assign(new Error('Existing notes are at the maximum length; shorten them before appending'),{status:400});
       db.prepare('UPDATE expenses SET notes=? WHERE identification=? AND deleted_at IS NULL').run(notes,identification);
       db.prepare('INSERT INTO source_record_audit(source_type,source_identification,action,previous_payload,new_payload,reason) VALUES (?,?,?,?,?,?)')
-        .run('expense',identification,'updated',JSON.stringify({notes:previousNotes}),JSON.stringify({notes}), 'Bulk expense note appended');
+        .run('expenses',identification,'updated',JSON.stringify({notes:previousNotes}),JSON.stringify({notes}), 'Bulk expense note appended');
       return {identification,notes};
     })();
     res.json(result);
   } catch(e:any) {
     const status=Number(e.status)||(String(e.message||'').includes('requires manager')?403:400);
     res.status(status).json({error:e.message||'Could not append expense note'});
+  }
+});
+app.patch('/api/cars/:identification/notes', (req,res) => {
+  try {
+    requireRole('manager');
+    const identification=Number(req.params.identification);
+    if(!Number.isSafeInteger(identification)||identification<=0) return res.status(400).json({error:'Vehicle ID must be a positive safe integer'});
+    if(!req.body||typeof req.body!=='object'||Array.isArray(req.body)) return res.status(400).json({error:'Request body must be an object'});
+    if(typeof req.body.notes!=='string') return res.status(400).json({error:'Vehicle notes must be text'});
+    if(typeof req.body.expected_notes!=='string') return res.status(400).json({error:'Expected original vehicle notes are required'});
+    const notes=String(req.body.notes).trim();
+    if(notes.length>2000) return res.status(400).json({error:'Vehicle notes must be 2,000 characters or fewer'});
+    const result=db.transaction(()=>{
+      const before:any=db.prepare('SELECT notes FROM cars WHERE identification=? AND deleted_at IS NULL').get(identification);
+      if(!before) throw Object.assign(new Error('Vehicle not found'),{status:404});
+      const previousNotes=String(before.notes||'');
+      if(previousNotes!==req.body.expected_notes) throw Object.assign(new Error('Vehicle notes changed elsewhere; reload before saving'),{status:409});
+      db.prepare('UPDATE cars SET notes=? WHERE identification=? AND deleted_at IS NULL').run(notes,identification);
+      db.prepare('INSERT INTO source_record_audit(source_type,source_identification,action,previous_payload,new_payload,reason) VALUES (?,?,?,?,?,?)')
+        .run('cars',identification,'updated',JSON.stringify({notes:previousNotes}),JSON.stringify({notes}), 'Vehicle notes edited through quick edit');
+      return {identification,notes};
+    })();
+    res.json(result);
+  } catch(e:any) {
+    const status=Number(e.status)||(String(e.message||'').includes('requires manager')?403:400);
+    res.status(status).json({error:e.message||'Could not save vehicle notes'});
   }
 });
 app.put('/api/:table/:identification', (req,res) => {

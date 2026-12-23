@@ -9,3 +9,15 @@ export function vehicleDisplayNameUpdatePayload(value: unknown): { name: string 
   const name = normalizeVehicleDisplayName(value);
   return name === null ? null : { name };
 }
+
+/** Notes can be cleared, but the quick edit cannot change financial vehicle fields. */
+export function vehicleNotesUpdatePayload(value: unknown): { notes: string } | null {
+  if (typeof value !== "string") return null;
+  const notes = value.trim();
+  return notes.length <= 2000 ? { notes } : null;
+}
+
+/** Compares a quick edit against the exact note value loaded into its draft. */
+export function vehicleNotesDraftIsDirty(original: unknown, draft: unknown): boolean {
+  return typeof original === "string" && typeof draft === "string" && draft.trim() !== original.trim();
+}

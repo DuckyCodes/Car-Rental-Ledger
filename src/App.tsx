@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { CalculationModal, Metric, Empty, Modal, requestModalClose } from "./components/Ui";
 import { useUnsavedChangesInOtherTabs } from "./hooks/useUnsavedTabChanges";
+import { requestRegisteredNavigationClose } from "./navigationCloseGuard";
 import {
   Activity,
   ArrowDownToLine,
@@ -259,7 +260,8 @@ function App() {
     setModal(which);
   };
   const navigateToTab = (nextTab: Tab) => {
-    if (modal && !requestModalClose()) return;
+    if (!requestRegisteredNavigationClose()) return;
+    if (!requestModalClose()) return;
     setTab(nextTab);
   };
   async function save(table: string, data: any) {

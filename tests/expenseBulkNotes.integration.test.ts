@@ -79,6 +79,7 @@ test("manager-only bulk expense note appends do not alter posted accounting hist
   try {
     const beforeExpense = db.prepare("SELECT amount,date,category,treatment,accounting_version,notes FROM expenses WHERE identification=?").get(expenseId);
     const beforePayments = db.prepare("SELECT * FROM expense_payments WHERE expense_identification=? ORDER BY identification").all(expenseId);
+    assert.equal(beforePayments.length, 1, "synthetic posted payment fixture must exist");
     const beforeJournals = db.prepare("SELECT * FROM journal_entries WHERE source_type='expense' AND source_identification=? ORDER BY identification").all(expenseId);
     const beforeLines = db.prepare("SELECT jl.* FROM journal_lines jl JOIN journal_entries je ON je.identification=jl.journal_entry_identification WHERE je.source_type='expense' AND je.source_identification=? ORDER BY jl.identification").all(expenseId);
 
@@ -93,7 +94,7 @@ test("manager-only bulk expense note appends do not alter posted accounting hist
     assert.deepEqual(db.prepare("SELECT * FROM expense_payments WHERE expense_identification=? ORDER BY identification").all(expenseId), beforePayments);
     assert.deepEqual(db.prepare("SELECT * FROM journal_entries WHERE source_type='expense' AND source_identification=? ORDER BY identification").all(expenseId), beforeJournals);
     assert.deepEqual(db.prepare("SELECT jl.* FROM journal_lines jl JOIN journal_entries je ON je.identification=jl.journal_entry_identification WHERE je.source_type='expense' AND je.source_identification=? ORDER BY jl.identification").all(expenseId), beforeLines);
-    const audit = db.prepare("SELECT action,previous_payload,new_payload FROM source_record_audit WHERE source_type='expense' AND source_identification=? ORDER BY identification").all(expenseId) as any[];
+    const audit = db.prepare("SELECT action,previous_payload,new_payload FROM source_record_audit WHERE source_type='expenses' AND source_identification=? ORDER BY identification").all(expenseId) as any[];
     assert.deepEqual(audit.slice(-2).map((row) => row.action), ["updated", "updated"]);
     assert.equal(JSON.parse(audit[audit.length - 2].previous_payload).notes, "Original note");
     assert.equal(JSON.parse(audit[audit.length - 1].new_payload).notes, "Original note\nReceipt verified\nSupplier warranty filed");

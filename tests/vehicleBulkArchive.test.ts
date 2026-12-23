@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { archiveVehicleBatch, resetVehicleSelection, selectionAfterVehicleArchive, visibleVehicleSelection } from "../src/vehicleBulkArchive";
-import { normalizeVehicleDisplayName, vehicleDisplayNameUpdatePayload } from "../src/vehicleQuickEdit";
+import { normalizeVehicleDisplayName, vehicleDisplayNameUpdatePayload, vehicleNotesDraftIsDirty, vehicleNotesUpdatePayload } from "../src/vehicleQuickEdit";
 
 test("vehicle archive deduplicates IDs and reports partial failures by vehicle", async () => {
   const attempted: number[] = [];
@@ -29,4 +29,13 @@ test("vehicle quick rename trims and validates only the display name field", () 
   assert.equal(normalizeVehicleDisplayName(25), null);
   assert.deepEqual(vehicleDisplayNameUpdatePayload("  Blue Civic  "), { name: "Blue Civic" });
   assert.equal(vehicleDisplayNameUpdatePayload(""), null);
+});
+
+test("vehicle quick notes edit trims, supports clearing, and caps notes without exposing other fields", () => {
+  assert.deepEqual(vehicleNotesUpdatePayload("  service history  "), { notes: "service history" });
+  assert.deepEqual(vehicleNotesUpdatePayload("   "), { notes: "" });
+  assert.equal(vehicleNotesUpdatePayload("x".repeat(2001)), null);
+  assert.equal(vehicleNotesUpdatePayload(42), null);
+  assert.equal(vehicleNotesDraftIsDirty("same note", " same note "), false);
+  assert.equal(vehicleNotesDraftIsDirty("old note", "new note"), true);
 });

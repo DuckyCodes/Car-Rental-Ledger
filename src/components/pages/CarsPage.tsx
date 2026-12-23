@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { api } from "../../api";
 import { Metric, Empty } from "../Ui";
 import {
@@ -33,7 +33,9 @@ import type { LoanScheduleRow } from "../../financialCalculations";
 import { estimateCanadaVehicleCosts, canadaEstimatorSources } from "../../canadaVehicleEstimator";
 import { VehicleEstimateChart } from "../VehicleEstimateChart";
 import { archiveVehicleBatch, resetVehicleSelection, selectionAfterVehicleArchive, visibleVehicleSelection } from "../../vehicleBulkArchive";
-import { vehicleDisplayNameUpdatePayload } from "../../vehicleQuickEdit";
+import { vehicleDisplayNameUpdatePayload, vehicleNotesDraftIsDirty, vehicleNotesUpdatePayload } from "../../vehicleQuickEdit";
+import { registerNavigationCloseGuard, requestRegisteredNavigationClose } from "../../navigationCloseGuard";
+import { useBeforeUnloadGuard } from "../../hooks/useBeforeUnloadGuard";
 
 type PageContext = {
   cars: Car[];
@@ -64,6 +66,17 @@ export function CarsPage({ context }: { context: PageContext }) {
   const [vehicleNameDraft, setVehicleNameDraft] = useState("");
   const [savingVehicleNameId, setSavingVehicleNameId] = useState<number | null>(null);
   const [vehicleNameError, setVehicleNameError] = useState("");
+  const [editingVehicleNotesId, setEditingVehicleNotesId] = useState<number | null>(null);
+  const [vehicleNotesDraft, setVehicleNotesDraft] = useState("");
+  const [vehicleNotesOriginal, setVehicleNotesOriginal] = useState("");
+  const [savingVehicleNotesId, setSavingVehicleNotesId] = useState<number | null>(null);
+  const [vehicleNotesError, setVehicleNotesError] = useState("");
+  const vehicleNotesDirty = editingVehicleNotesId !== null && vehicleNotesDraftIsDirty(vehicleNotesOriginal, vehicleNotesDraft);
+  useBeforeUnloadGuard(vehicleNotesDirty);
+  useEffect(() => {
+    if (!vehicleNotesDirty) return;
+    return registerNavigationCloseGuard(() => window.confirm("Discard your unsaved vehicle note changes?"));
+  }, [vehicleNotesDirty]);
   const {
     month,
     monthRentals,
@@ -188,6 +201,22 @@ export function CarsPage({ context }: { context: PageContext }) {
       setVehicleNameError(error.message || "Could not rename this vehicle.");
     } finally {
       setSavingVehicleNameId(null);
+    }
+  };
+  const saveVehicleNotes = async (car: Car) => {
+    const payload = vehicleNotesUpdatePayload(vehicleNotesDraft);
+    if (!payload) { setVehicleNotesError("Vehicle notes must be 2,000 characters or fewer."); return; }
+    if (payload.notes === String(car.notes || "").trim()) { setEditingVehicleNotesId(null); setVehicleNotesError(""); return; }
+    setSavingVehicleNotesId(car.identification);
+    setVehicleNotesError("");
+    try {
+      await api(`/cars/${car.identification}/notes`, { method: "PATCH", body: JSON.stringify({ ...payload, expected_notes: vehicleNotesOriginal }) });
+      await refresh();
+      setEditingVehicleNotesId(null);
+    } catch (error: any) {
+      setVehicleNotesError(String(error.message || "").toLowerCase().includes("changed elsewhere") ? "Vehicle notes changed elsewhere. Cancel and reopen this edit before saving." : error.message || "Could not save vehicle notes.");
+    } finally {
+      setSavingVehicleNotesId(null);
     }
   };
   const runVehicleArchive = async (identifications: number[]) => {
@@ -321,6 +350,20 @@ export function CarsPage({ context }: { context: PageContext }) {
                   </div>
                 </form>
               ) : <div className="vehicle-name-line"><h3>{c.name}</h3><button type="button" className="text-button" aria-label={`Rename ${c.name || `vehicle ${c.identification}`}`} onClick={() => { setVehicleNameDraft(c.name || ""); setVehicleNameError(""); setRenamingVehicleId(c.identification); }}>Rename</button></div>}
+              {editingVehicleNotesId === c.identification ? (
+                <form className="vehicle-quick-name" onSubmit={(event) => { event.preventDefault(); void saveVehicleNotes(c); }}>
+                  <label>
+                    <span>Vehicle notes</span>
+                    <textarea autoFocus maxLength={2000} rows={3} value={vehicleNotesDraft} disabled={savingVehicleNotesId === c.identification} onChange={(event) => { setVehicleNotesDraft(event.target.value); setVehicleNotesError(""); }} />
+                  </label>
+                  <p className="cell-sub">{vehicleNotesDraft.length}/2,000 characters · Manager access required</p>
+                  {vehicleNotesError && <p className="error-banner" role="alert">{vehicleNotesError}</p>}
+                  <div className="row-actions">
+                    <button type="submit" className="primary compact-button" disabled={savingVehicleNotesId === c.identification}>{savingVehicleNotesId === c.identification ? "Saving…" : "Save notes"}</button>
+                    <button type="button" className="secondary compact-button" disabled={savingVehicleNotesId === c.identification} onClick={() => { setEditingVehicleNotesId(null); setVehicleNotesError(""); }}>Cancel</button>
+                  </div>
+                </form>
+              ) : <div className="cell-sub vehicle-note-line"><span>{c.notes?.trim() ? c.notes : "No vehicle notes"}</span><button type="button" className="text-button" aria-label={`Edit notes for ${c.name || `vehicle ${c.identification}`}`} onClick={() => { if (!requestRegisteredNavigationClose()) return; const notes = c.notes || ""; setVehicleNotesDraft(notes); setVehicleNotesOriginal(notes); setVehicleNotesError(""); setEditingVehicleNotesId(c.identification); }}>Edit notes</button></div>}
               <p>
                 {c.make_model} {c.year || ""}
               </p>
