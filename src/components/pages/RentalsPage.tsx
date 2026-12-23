@@ -36,6 +36,7 @@ import { InsuranceReimbursementPanel } from "./InsuranceReimbursementPanel";
 import { VehicleInsurancePremiumPanel } from "./VehicleInsurancePremiumPanel";
 import { createRentalDuplicateDraft } from "../../rentalDuplicate";
 import { AssignmentReconciliationPanel } from "./AssignmentReconciliationPanel";
+import { normalizeArchivedRentals, type ArchivedRental } from "../../rentalArchive";
 
 type PageContext = {
   cars: Car[];
@@ -58,9 +59,38 @@ export function RentalsPage({ context }: { context: PageContext }) {
   const [rentalToFilter,setRentalToFilter]=useState("");
   const [monthlyDashboardOpen,setMonthlyDashboardOpen]=useState(false);
   const [monthlyContracts,setMonthlyContracts]=useState<any[]>([]);
+  const [archivedRentals, setArchivedRentals] = useState<ArchivedRental[]>([]);
+  const [archivedRentalsOpen, setArchivedRentalsOpen] = useState(false);
+  const [archivedRentalsLoaded, setArchivedRentalsLoaded] = useState(false);
+  const [archivedRentalsError, setArchivedRentalsError] = useState("");
+  const [restoringRentalId, setRestoringRentalId] = useState<number | null>(null);
   const [reconcileRental, setReconcileRental] = useState<Rental | null>(null);
   useEffect(()=>{api<any[]>("/monthly-contracts").then(setMonthlyContracts).catch(()=>setMonthlyContracts([]));},[context.rentals]);
   const monthlyContract=(id:number)=>monthlyContracts.find(row=>Number(row.identification)===id);
+  const loadArchivedRentals = async () => {
+    setArchivedRentalsError("");
+    setArchivedRentalsLoaded(false);
+    try {
+      setArchivedRentals(normalizeArchivedRentals(await api<unknown>("/rentals/recently-deleted")));
+      setArchivedRentalsLoaded(true);
+    } catch (error: any) {
+      setArchivedRentalsError(error.message || "Could not load recently deleted rentals.");
+    }
+  };
+  const restoreArchivedRental = async (rental: ArchivedRental) => {
+    if (!window.confirm(`Restore rental #${rental.identification} for ${rental.renter || "this renter"}? Previous payments will remain void and accounting will need review.`)) return;
+    setRestoringRentalId(rental.identification);
+    setArchivedRentalsError("");
+    try {
+      await api(`/rentals/${rental.identification}/restore`, { method: "POST" });
+      await context.refresh();
+      await loadArchivedRentals();
+    } catch (error: any) {
+      setArchivedRentalsError(error.message || "Could not restore this rental.");
+    } finally {
+      setRestoringRentalId(null);
+    }
+  };
   const [paymentRentalId, setPaymentRentalId] = useState<number | null>(null);
   const [reimbursementRecord, setReimbursementRecord] = useState<any>(null);
   const [insuranceEdit, setInsuranceEdit] = useState<any>(null);
@@ -163,7 +193,16 @@ export function RentalsPage({ context }: { context: PageContext }) {
         <label>Booking source<select value={rentalSourceFilter} onChange={e=>setRentalSourceFilter(e.target.value)}><option value="all">All sources</option><option>Direct</option><option>Turo</option><option>Other platform</option></select></label>
         <label>Period from<input type="date" value={rentalFromFilter} onChange={e=>setRentalFromFilter(e.target.value)}/></label><label>Period to<input type="date" value={rentalToFilter} onChange={e=>setRentalToFilter(e.target.value)}/></label>
         <button type="button" className="secondary" onClick={()=>{setRentalTypeFilter("monthly");setMonthlyDashboardOpen(value=>!value);}}>Monthly Contracts Dashboard</button>
+        <button type="button" className="secondary" aria-expanded={archivedRentalsOpen} onClick={()=>{const open=!archivedRentalsOpen;setArchivedRentalsOpen(open);if(open)void loadArchivedRentals();}}>Recently deleted rentals</button>
       </section>
+      {archivedRentalsOpen&&<section className="panel" aria-label="Recently deleted rentals">
+        <h3>Recently deleted rentals</h3>
+        <p>Restoring reactivates the rental record for review. Payments that were voided during archive remain void, and existing journal entries stay in the audit history. Review the rental’s accounting before confirming it.</p>
+        {archivedRentalsError&&<div><p role="alert" className="negative">{archivedRentalsError}</p><button type="button" className="secondary compact-button" onClick={()=>void loadArchivedRentals()}>Retry loading</button></div>}
+        {!archivedRentalsLoaded&&!archivedRentalsError&&<p>Loading archived rentals…</p>}
+        {archivedRentalsLoaded&&archivedRentals.length===0&&!archivedRentalsError&&<p>No recently deleted rentals.</p>}
+        {archivedRentalsLoaded&&archivedRentals.length>0&&<div className="table-panel"><table><thead><tr><th>Renter / booking</th><th>Dates</th><th>Archived</th><th>Action</th></tr></thead><tbody>{archivedRentals.map(rental=><tr key={rental.identification}><td>{rental.renter||"Rental"}<span className="cell-sub">#{rental.identification}</span></td><td>{rental.start_date} – {rental.end_date}</td><td>{rental.deleted_at}</td><td><button type="button" className="secondary compact-button" disabled={restoringRentalId!==null} onClick={()=>void restoreArchivedRental(rental)}>{restoringRentalId===rental.identification?"Restoring…":"Restore rental"}</button></td></tr>)}</tbody></table></div>}
+      </section>}
       {monthlyDashboardOpen&&<section className="panel" style={{marginBottom:16}}><h3>Monthly Contracts Dashboard</h3><p>Contract status and installment receivables only. These are not revenue or profit metrics.</p><div className="metric-grid">{["active","upcoming","expiring_soon","completed"].map(status=><div className="metric-card" key={status}><span>{status.replace(/_/g," ")}</span><strong>{monthlyContracts.filter(row=>row.contract_status===status).length}</strong></div>)}<div className="metric-card"><span>Outstanding installments</span><strong>{money(monthlyContracts.reduce((sum,row)=>sum+Number(row.outstanding_cents||0),0)/100)}</strong></div><div className="metric-card"><span>Overdue installments</span><strong>{money(monthlyContracts.reduce((sum,row)=>sum+Number(row.overdue_cents||0),0)/100)}</strong></div><div className="metric-card"><span>Due within 7 days</span><strong>{money(monthlyContracts.reduce((sum,row)=>sum+Number(row.due_next_7_days_cents||0),0)/100)}</strong></div><div className="metric-card"><span>Partially paid installments</span><strong>{monthlyContracts.reduce((sum,row)=>sum+Number(row.partially_paid_count||0),0)}</strong></div></div></section>}
       {rentals.length === 0 ? (
         <Empty
