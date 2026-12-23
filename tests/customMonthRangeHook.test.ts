@@ -1,0 +1,81 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { useLedgerCalculations } from "../src/hooks/useLedgerCalculations";
+import type { Car, Expense, Rental } from "../src/model";
+
+const car = {
+  identification: 1, name: "Range test car", make_model: "Test", year: 2022,
+  purchase_date: "2026-01-01", purchase_price: 20000, current_value: 14000,
+  odometer_km: 40000, depreciation_per_km: 0.1, depreciation_model: "mileage",
+  annual_decline_rate: 0, residual_value: 0, personal_insurance_monthly: 100,
+  commercial_insurance_daily: 0, loan_original_amount: 12000,
+  loan_annual_interest_rate: 0.12, loan_term_months: 12,
+  loan_start_date: "2027-01-01", loan_current_balance: 0,
+  loan_balance_effective_date: null, loan_monthly_payment: 1066.19,
+  loan_total_interest: 794.28,
+} as unknown as Car;
+const switchedCar = { ...car, identification: 2, name: "Second assignment car", personal_insurance_monthly: 0,
+  loan_original_amount: 0, loan_annual_interest_rate: 0, loan_term_months: 0, loan_start_date: null,
+  loan_monthly_payment: 0, loan_total_interest: 0 } as unknown as Car;
+
+const rental = {
+  identification: 1, rental_type: "short_term", vehicle_identification: 1,
+  booking_source: "Direct", start_date: "2027-01-25", end_date: "2027-02-05",
+  start_km: 1000, end_km: 1240, manually_entered_total_kilometres: 0,
+  vehicle_assignments_json: JSON.stringify([
+    { vehicle_identification: 1, start_date: "2027-01-25", end_date: "2027-02-01" },
+    { vehicle_identification: 2, start_date: "2027-02-01", end_date: "2027-02-05" },
+  ]),
+  direct_total_income: 1200, daily_rate: 100, weekly_rate: 0, use_weekly_package: 0,
+  weekly_discount_percent: 0, extra_km_revenue: 0, turo_gross_income: 0, turo_fee: 0,
+  turo_provincial_sales_tax: 0, turo_goods_services_tax: 0,
+  on_trip_charging_fee: 0, post_trip_charging_fee: 0, ticket_fee: 0,
+  included_km_per_day: 0, extra_km_rate: 0, deposit_collected: 0,
+  deposit_returned: 0, other_revenue: 0,
+} as unknown as Rental;
+
+const recurringExpense = {
+  identification: 1, vehicle_identification: 1, rental_identification: null,
+  date: "2027-01-01", category: "Maintenance", description: "Monthly service",
+  amount: 40, treatment: "expense", recurring_monthly: 1, receipt_path: "", notes: "",
+  recurring_start_date: "2027-01-01", recurring_end_date: null,
+} as unknown as Expense;
+
+type Snapshot = ReturnType<typeof useLedgerCalculations>;
+function calculate(month: string, customMonthRange?: { startMonth: string; endMonth: string }): Snapshot {
+  let result: Snapshot | undefined;
+  function Probe() {
+    result = useLedgerCalculations({
+      cars: [car, switchedCar], rentals: [rental], expenses: [recurringExpense], insuranceRecords: [],
+      insuranceReimbursementTransactions: [], insuranceCashPayments: [], valuations: [],
+      month, customMonthRange, allTimeBasis: "full-month", search: "", carFilter: "all",
+      vehicleFilter: "all", depreciationCarIdentification: 1,
+    });
+    return React.createElement("span");
+  }
+  renderToStaticMarkup(React.createElement(Probe));
+  assert.ok(result);
+  return result;
+}
+
+test("whole-month range reconciles service allocation, recurring costs, insurance and loan flows", () => {
+  const january = calculate("2027-01");
+  const february = calculate("2027-02");
+  const range = calculate("2027-01", { startMonth: "2027-01", endMonth: "2027-02" });
+
+  assert.equal(range.revenue, january.revenue + february.revenue);
+  assert.equal(range.monthKm, january.monthKm + february.monthKm);
+  assert.equal(range.vehiclePerformanceFor(car).estimatedRentalKm,
+    january.vehiclePerformanceFor(car).estimatedRentalKm + february.vehiclePerformanceFor(car).estimatedRentalKm);
+  assert.equal(range.vehiclePerformanceFor(switchedCar).estimatedRentalKm,
+    january.vehiclePerformanceFor(switchedCar).estimatedRentalKm + february.vehiclePerformanceFor(switchedCar).estimatedRentalKm);
+  assert.equal(range.automaticInsurance, january.automaticInsurance + february.automaticInsurance);
+  assert.equal(range.automaticFinance, january.automaticFinance + february.automaticFinance);
+  assert.equal(range.automaticPrincipal, january.automaticPrincipal + february.automaticPrincipal);
+  assert.equal(range.automaticInterest, january.automaticInterest + february.automaticInterest);
+  assert.equal(range.monthExpenses, january.monthExpenses + february.monthExpenses);
+  assert.equal(range.totalLoanBalance, range.loanStateThroughMonth(car, "2027-02").balance);
+  assert.notEqual(range.totalLoanBalance, january.totalLoanBalance + february.totalLoanBalance);
+});

@@ -2,6 +2,7 @@ import { useMemo } from "react";
 import { useDepreciationChartData } from "./useDepreciationChartData";
 import { assignedRentalMileageTotals } from "../vehicleUnitEconomics";
 import { allocateAmountToMonthByServiceDays } from "../reportPeriodAllocation";
+import { monthKeysInclusive, monthRangeBounds, sumMonthlyLoanFlows, sumMonthlyValues, type MonthRange } from "../reportPeriodRange";
 import { today, money, num, dateDiff, monthKey } from "../model";
 import type { Car, Rental, Expense, Valuation } from "../model";
 import { calculateMonthlyContractTotal, calculateShortTermPrice } from "../rentalModels";
@@ -36,6 +37,7 @@ type Inputs = {
   insuranceCashPayments: any[];
   valuations: Valuation[];
   month: string;
+  customMonthRange?: MonthRange | null;
   allTimeBasis: "full-month" | "through-today";
   search: string;
   carFilter: string;
@@ -52,6 +54,7 @@ export function useLedgerCalculations({
   insuranceCashPayments,
   valuations,
   month,
+  customMonthRange = null,
   allTimeBasis,
   search,
   carFilter,
@@ -69,6 +72,11 @@ export function useLedgerCalculations({
           (expense) => String(expense.vehicle_identification) === vehicleFilter,
         );
   const allTimeEndMonth = today().slice(0, 7);
+  const customRangeMonths = monthKeysInclusive(customMonthRange || { startMonth: "", endMonth: "" });
+  const isCustomMonthRange = customRangeMonths.length > 0;
+  const customRangeBounds = isCustomMonthRange ? monthRangeBounds(customMonthRange!) : null;
+  const selectedRangeHasDate = (date: string) => Boolean(customRangeBounds && date >= customRangeBounds.startDate && date <= customRangeBounds.endDate);
+  const selectedPeriodEndMonth = isCustomMonthRange ? customRangeMonths[customRangeMonths.length - 1] : month === "all" ? allTimeEndMonth : month;
   const currentMonthFraction =
     new Date(today() + "T12:00:00").getDate() /
     new Date(
@@ -80,8 +88,9 @@ export function useLedgerCalculations({
     allTimeBasis === "through-today" && monthKeyValue === allTimeEndMonth
       ? currentMonthFraction
       : 1;
-  const calculationPeriod =
-    month === "all" && allTimeBasis === "through-today"
+  const calculationPeriod = isCustomMonthRange
+    ? "custom-range"
+    : month === "all" && allTimeBasis === "through-today"
       ? "all-through-today"
       : month;
   const carName = (identification: number | null | undefined) =>
@@ -211,6 +220,9 @@ export function useLedgerCalculations({
     const amount = isInsuranceReimbursement(expense)
       ? -Math.abs(num(expense.amount))
       : Math.abs(num(expense.amount));
+    if (period === "custom-range" && expense.recurring_monthly) {
+      return amount * customRangeMonths.filter((key) => expenseAppliesToMonth(expense, key)).length;
+    }
     if (period === "all" && expense.recurring_monthly)
       return amount * recurringMonthsThroughToday(expense);
     if (period === "all-through-today" && expense.recurring_monthly) {
@@ -220,10 +232,15 @@ export function useLedgerCalculations({
     }
     return amount;
   };
-  const expenseIncludedInPeriod = (expense: Expense, selectedMonth: string) =>
-    selectedMonth !== "all" ||
-    Boolean(expense.recurring_monthly) ||
-    expense.date <= today();
+  const expenseIncludedInPeriod = (expense: Expense, selectedMonth: string) => {
+    if (isCustomMonthRange) return expense.recurring_monthly
+      ? customRangeMonths.some((key) => expenseAppliesToMonth(expense, key))
+      : selectedRangeHasDate(expense.date);
+    return selectedMonth !== "all" || Boolean(expense.recurring_monthly) || expense.date <= today();
+  };
+  const expenseAppliesToSelectedPeriod = (expense: Expense) => isCustomMonthRange
+    ? customRangeMonths.some((key) => expenseAppliesToMonth(expense, key))
+    : month === "all" || expenseAppliesToMonth(expense, month);
   // The vehicle odometer is already the vehicle's cumulative distance.
   // Adding rental km to it would count those trips twice.
   const totalVehicleKilometres = (c: Car) => num(c.odometer_km);
@@ -286,15 +303,19 @@ export function useLedgerCalculations({
     return rentalDaysWithinMonth(r.start_date, r.end_date, monthKeyValue);
   };
   const rentalAmountForSelectedPeriod = (r: Rental, amount: number, unitsPerValue = 100) =>
-    month === "all"
-      ? amount
-      : allocateAmountToMonthByServiceDays(amount, r.start_date, r.end_date, month, unitsPerValue);
+    isCustomMonthRange
+      ? customRangeMonths.reduce((sum, key) => sum + allocateAmountToMonthByServiceDays(amount, r.start_date, r.end_date, key, unitsPerValue), 0)
+      : month === "all"
+        ? amount
+        : allocateAmountToMonthByServiceDays(amount, r.start_date, r.end_date, month, unitsPerValue);
   const rentalRevenueForSelectedPeriod = (r: Rental) =>
     Math.round(rentalAmountForSelectedPeriod(r, rentalRevenue(r)) * 100) / 100;
   const rentalDistanceForSelectedPeriod = (r: Rental) =>
     rentalAmountForSelectedPeriod(r, rentalDistance(r), 1000);
   const rentalDaysForSelectedPeriod = (r: Rental) =>
-    month === "all" ? dateDiff(r.start_date, r.end_date) : rentalDaysInMonth(r, month);
+    isCustomMonthRange
+      ? customRangeMonths.reduce((sum, key) => sum + rentalDaysInMonth(r, key), 0)
+      : month === "all" ? dateDiff(r.start_date, r.end_date) : rentalDaysInMonth(r, month);
   const rentalDepreciationForSelectedPeriod = (r: Rental) =>
     Math.round(rentalAmountForSelectedPeriod(r, rentalDepreciation(r)) * 100) / 100;
   const insuranceConfigured = (
@@ -347,6 +368,21 @@ export function useLedgerCalculations({
     .filter((record)=>carIds.includes(Number(record.vehicle_identification))&&record.responsibility!=='renter'&&(monthKeyValue==='all'?record.period_start<=today():String(record.period_start).slice(0,7)===monthKeyValue))
     .reduce((sum,record)=>sum+Number(record.amount_cents||0)/100,0);
   const insuranceReimbursementsForCoveragePeriods=(carIds:number[],monthKeyValue:string)=>calculateInsuranceReimbursementsForCoverageMonth(insuranceReimbursementTransactions,carIds,monthKeyValue,today());
+  const automaticLoanBreakdownForSelectedPeriod = (c: Car) => isCustomMonthRange
+    ? sumMonthlyLoanFlows(customRangeMonths, (key) => automaticLoanBreakdownForMonth(c, key))
+    : month === "all" ? automaticLoanBreakdownThroughToday(c) : automaticLoanBreakdownForMonth(c, month);
+  const insuranceCostForSelectedPeriod = (c: Car) => isCustomMonthRange
+    ? sumMonthlyValues(customRangeMonths, (key) => insuranceCostForMonth(c, key))
+    : month === "all" ? insuranceCostThroughToday(c) : insuranceCostForMonth(c, month);
+  const insuranceReimbursementCashForSelectedPeriod = (carIds: number[]) => isCustomMonthRange
+    ? sumMonthlyValues(customRangeMonths, (key) => insuranceReimbursementCashForMonth(carIds, key))
+    : insuranceReimbursementCashForMonth(carIds, month);
+  const insuranceCashPaidForSelectedPeriod = (carIds: number[]) => isCustomMonthRange
+    ? sumMonthlyValues(customRangeMonths, (key) => insuranceCashPaidForMonth(carIds, key))
+    : insuranceCashPaidForMonth(carIds, month);
+  const insuranceReimbursementsForCoverageSelectedPeriod = (carIds: number[]) => isCustomMonthRange
+    ? sumMonthlyValues(customRangeMonths, (key) => insuranceReimbursementsForCoveragePeriods(carIds, key))
+    : insuranceReimbursementsForCoveragePeriods(carIds, month);
   const loanConfigured = isLoanConfigured;
   const loanScheduleSummary = (c: Car) => {
     const contractual = loanContractualSummary(c);
@@ -372,15 +408,15 @@ export function useLedgerCalculations({
     if (original <= 0) return 0;
     return loanStateThroughMonth(c, monthKey(today())).balance;
   };
-  const totalLoanBalance = performanceCars.reduce((sum, car) => sum + loanBalance(car), 0);
+  const totalLoanBalance = performanceCars.reduce((sum, car) => sum + (isCustomMonthRange ? loanStateThroughMonth(car, selectedPeriodEndMonth).balance : loanBalance(car)), 0);
   const totalOriginalLoan = performanceCars.reduce((sum, car) => sum + Math.max(0, num(car.loan_original_amount)), 0);
   const totalLoanPrincipalPaid = performanceCars.reduce(
-    (sum, car) => sum + loanStateThroughMonth(car, monthKey(today())).total.principal,
+    (sum, car) => sum + loanStateThroughMonth(car, isCustomMonthRange ? selectedPeriodEndMonth : monthKey(today())).total.principal,
     0,
   );
   const loanRemainingPayments = (c: Car) =>
     loanStateThroughMonth(c, monthKey(today())).remainingPayments;
-  const totalLoanRemainingPayments = performanceCars.reduce((sum, car) => sum + loanRemainingPayments(car), 0);
+  const totalLoanRemainingPayments = performanceCars.reduce((sum, car) => sum + (isCustomMonthRange ? loanStateThroughMonth(car, selectedPeriodEndMonth).remainingPayments : loanRemainingPayments(car)), 0);
   const isManualFinanceRecord = (expense: Expense) => {
     const c = cars.find(
       (vehicle) => vehicle.identification === expense.vehicle_identification,
@@ -520,7 +556,7 @@ export function useLedgerCalculations({
         .filter(
           (e) =>
             expenseIncludedInPeriod(e, month) &&
-            (month === "all" || expenseAppliesToMonth(e, month)) &&
+            expenseAppliesToSelectedPeriod(e) &&
             (carFilter === "all" ||
               String(e.vehicle_identification || "") === carFilter) &&
             `${e.description} ${e.category} ${carName(e.vehicle_identification)}`
@@ -528,12 +564,11 @@ export function useLedgerCalculations({
               .includes(search.toLowerCase()),
         )
         .sort((first, second) => second.date.localeCompare(first.date)),
-    [performanceExpenses, month, carFilter, search, cars],
+    [performanceExpenses, month, customMonthRange, carFilter, search, cars],
   );
-  const monthRentals = performanceRentals.filter(
-    (r) =>
-      month === "all" || rentalDaysInMonth(r, month) > 0,
-  );
+  const monthRentals = performanceRentals.filter((r) => isCustomMonthRange
+    ? customRangeMonths.some((key) => rentalDaysInMonth(r, key) > 0)
+    : month === "all" || rentalDaysInMonth(r, month) > 0);
   const completedMonthRentals = monthRentals.filter(
     (r) => r.end_date <= today(),
   );
@@ -551,7 +586,9 @@ export function useLedgerCalculations({
     0,
   );
   const automaticInsurance =
-    month === "all"
+    isCustomMonthRange
+      ? performanceCars.reduce((sum, car) => sum + insuranceCostForSelectedPeriod(car), 0)
+      : month === "all"
       ? performanceCars.reduce(
           (sum, car) => sum + insuranceCostThroughToday(car),
           0,
@@ -562,10 +599,7 @@ export function useLedgerCalculations({
         );
   const selectedAutomaticLoan = performanceCars.reduce(
     (total, car) => {
-      const part =
-        month === "all"
-          ? automaticLoanBreakdownThroughToday(car)
-          : automaticLoanBreakdownForMonth(car, month);
+      const part = automaticLoanBreakdownForSelectedPeriod(car);
       return {
         payment: total.payment + part.payment,
         principal: total.principal + part.principal,
@@ -580,20 +614,17 @@ export function useLedgerCalculations({
     selectedAutomaticLoan.principal;
   const automaticInterest =
     selectedAutomaticLoan.interest;
-  const legacyInsuranceReimbursements = insuranceReimbursementsForPeriod(
-    performanceExpenses,
-    month,
-    expenseAmountForPeriod,
-    calculationPeriod,
-  );
-  const insuranceReimbursements = legacyInsuranceReimbursements + insuranceReimbursementCashForMonth(performanceCars.map(car=>car.identification),month);
-  const insuranceCoverageReimbursements = legacyInsuranceReimbursements + insuranceReimbursementsForCoveragePeriods(performanceCars.map(car=>car.identification),month);
+  const legacyInsuranceReimbursements = isCustomMonthRange
+    ? customRangeMonths.reduce((sum, key) => sum + insuranceReimbursementsForPeriod(performanceExpenses, key, expenseAmountForPeriod, key), 0)
+    : insuranceReimbursementsForPeriod(performanceExpenses, month, expenseAmountForPeriod, calculationPeriod);
+  const insuranceReimbursements = legacyInsuranceReimbursements + insuranceReimbursementCashForSelectedPeriod(performanceCars.map(car=>car.identification));
+  const insuranceCoverageReimbursements = legacyInsuranceReimbursements + insuranceReimbursementsForCoverageSelectedPeriod(performanceCars.map(car=>car.identification));
   const completedInsuranceReimbursements = performanceExpenses
     .filter(
       (expense) =>
         isInsuranceReimbursement(expense) &&
         expense.date <= today() &&
-        (month === "all" || monthKey(expense.date) === month),
+        (isCustomMonthRange ? selectedRangeHasDate(expense.date) : month === "all" || monthKey(expense.date) === month),
     )
     .reduce(
       (sum, expense) =>
@@ -604,7 +635,7 @@ export function useLedgerCalculations({
     .filter(
       (e) =>
         expenseIncludedInPeriod(e, month) &&
-        (month === "all" || expenseAppliesToMonth(e, month)) &&
+        expenseAppliesToSelectedPeriod(e) &&
         e.treatment !== "loan_principal" &&
         e.treatment !== "capital" &&
         !isManualFinanceEntry(e) &&
@@ -621,7 +652,7 @@ export function useLedgerCalculations({
     .filter(
       (e) =>
         expenseIncludedInPeriod(e, month) &&
-        (month === "all" || expenseAppliesToMonth(e, month)) &&
+        expenseAppliesToSelectedPeriod(e) &&
         !isManualFinanceEntry(e) &&
         !isInsuranceExpense(e) &&
         !isInsuranceReimbursement(e),
@@ -631,7 +662,7 @@ export function useLedgerCalculations({
     .filter(
       (e) =>
         expenseIncludedInPeriod(e, month) &&
-        (month === "all" || expenseAppliesToMonth(e, month)) &&
+        expenseAppliesToSelectedPeriod(e) &&
         !isManualFinanceEntry(e) &&
         !isInsuranceExpense(e) &&
         !isInsuranceReimbursement(e),
@@ -644,8 +675,8 @@ export function useLedgerCalculations({
       else items.push({ label, value: amount });
       return items;
     }, [] as { label: string; value: number }[]);
-  const insuranceCashOutflow=insuranceCashPaidForMonth(performanceCars.map(car=>car.identification),month)+performanceCars.reduce((sum,car)=>{
-    const periods=month==='all'?monthKeysBetween(monthKey(car.purchase_date||allTimeEndMonth+'-01'),allTimeEndMonth):[month];
+  const insuranceCashOutflow=insuranceCashPaidForSelectedPeriod(performanceCars.map(car=>car.identification))+performanceCars.reduce((sum,car)=>{
+    const periods=isCustomMonthRange?customRangeMonths:month==='all'?monthKeysBetween(monthKey(car.purchase_date||allTimeEndMonth+'-01'),allTimeEndMonth):[month];
     return sum+periods.filter(key=>!insuranceRecords.some(record=>Number(record.vehicle_identification)===car.identification&&String(record.period_start).slice(0,7)===key)).reduce((sub,key)=>sub+insuranceCostForMonth(car,key),0);
   },0);
   const cashExpenses =
@@ -669,7 +700,7 @@ export function useLedgerCalculations({
     .filter(
       (e) =>
         expenseIncludedInPeriod(e, month) &&
-        (month === "all" || expenseAppliesToMonth(e, month)) &&
+        expenseAppliesToSelectedPeriod(e) &&
         e.treatment === "loan_principal" &&
         !isManualFinanceEntry(e) &&
         !isInsuranceReimbursement(e),
@@ -682,14 +713,7 @@ export function useLedgerCalculations({
     (sum, rental) => sum + rentalDistanceForSelectedPeriod(rental),
     0,
   );
-  const rentalDays = monthRentals.reduce(
-    (s, r) =>
-      s +
-      (month === "all"
-        ? dateDiff(r.start_date, r.end_date)
-        : rentalDaysInMonth(r, month)),
-    0,
-  );
+  const rentalDays = monthRentals.reduce((sum, rental) => sum + rentalDaysForSelectedPeriod(rental), 0);
   const distanceTrackedRentals = monthRentals.filter(
     (r) => rentalDistance(r) > 0,
   );
@@ -701,14 +725,7 @@ export function useLedgerCalculations({
     (s, r) => s + rentalRevenueForSelectedPeriod(r),
     0,
   );
-  const distanceTrackedRentalDays = distanceTrackedRentals.reduce(
-    (sum, rental) =>
-      sum +
-      (month === "all"
-        ? dateDiff(rental.start_date, rental.end_date)
-        : rentalDaysInMonth(rental, month)),
-    0,
-  );
+  const distanceTrackedRentalDays = distanceTrackedRentals.reduce((sum, rental) => sum + rentalDaysForSelectedPeriod(rental), 0);
   const revenueTrackedRentals = monthRentals.filter(
     (r) => rentalRevenueForSelectedPeriod(r) > 0,
   );
@@ -716,14 +733,7 @@ export function useLedgerCalculations({
     (s, r) => s + rentalRevenueForSelectedPeriod(r),
     0,
   );
-  const revenueTrackedDays = revenueTrackedRentals.reduce(
-    (sum, rental) =>
-      sum +
-      (month === "all"
-        ? dateDiff(rental.start_date, rental.end_date)
-        : rentalDaysInMonth(rental, month)),
-    0,
-  );
+  const revenueTrackedDays = revenueTrackedRentals.reduce((sum, rental) => sum + rentalDaysForSelectedPeriod(rental), 0);
   const averageRentalRevenue = revenueTrackedRentals.length
     ? revenueTrackedTotal / revenueTrackedRentals.length
     : 0;
@@ -748,21 +758,17 @@ export function useLedgerCalculations({
   );
   const operatingProfit = revenue - monthExpenses;
   const cashProfitBeforePrincipal =
-    completedRevenue + completedInsuranceReimbursements + insuranceReimbursementCashForMonth(performanceCars.map(car=>car.identification),month) - (cashExpenses - principal);
+    completedRevenue + completedInsuranceReimbursements + insuranceReimbursementCashForSelectedPeriod(performanceCars.map(car=>car.identification)) - (cashExpenses - principal);
   const profit = operatingProfit - estimatedDep;
   // Cash flow is a booking forecast for the selected period: include active
   // and future bookings alongside the cash expenses allocated to that period.
   const cashFlow = revenue + insuranceReimbursements - cashExpenses;
-  const performancePeriodStart =
-    month === "all"
-      ? monthRentals.map((r) => r.start_date).sort()[0] || today()
-      : `${month}-01`;
-  const performancePeriodEnd =
-    month === "all"
-      ? today()
-      : new Date(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0, 12)
-          .toISOString()
-          .slice(0, 10);
+  const performancePeriodStart = isCustomMonthRange
+    ? customRangeBounds!.startDate
+    : month === "all" ? monthRentals.map((r) => r.start_date).sort()[0] || today() : `${month}-01`;
+  const performancePeriodEnd = isCustomMonthRange
+    ? customRangeBounds!.endDate
+    : month === "all" ? today() : new Date(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0, 12).toISOString().slice(0, 10);
   const performancePeriodDays = Math.max(
     1,
     Math.floor(
@@ -779,16 +785,10 @@ export function useLedgerCalculations({
       (expense) =>
         expense.vehicle_identification === car.identification &&
         expenseIncludedInPeriod(expense, month) &&
-        (month === "all" || expenseAppliesToMonth(expense, month)),
+        expenseAppliesToSelectedPeriod(expense),
     );
-    const loan =
-      month === "all"
-        ? automaticLoanBreakdownThroughToday(car)
-        : automaticLoanBreakdownForMonth(car, month);
-    const insurance =
-      month === "all"
-        ? insuranceCostThroughToday(car)
-        : insuranceCostForMonth(car, month);
+    const loan = automaticLoanBreakdownForSelectedPeriod(car);
+    const insurance = insuranceCostForSelectedPeriod(car);
     const legacyInsuranceReimbursements = carExpenses
       .filter(isInsuranceReimbursement)
       .reduce(
@@ -796,8 +796,8 @@ export function useLedgerCalculations({
           sum + Math.abs(expenseAmountForPeriod(expense, calculationPeriod)),
         0,
       );
-    const insuranceCoverageReimbursements=legacyInsuranceReimbursements+insuranceReimbursementsForCoveragePeriods([car.identification],month);
-    const insuranceReimbursements=legacyInsuranceReimbursements+insuranceReimbursementCashForMonth([car.identification],month);
+    const insuranceCoverageReimbursements=legacyInsuranceReimbursements+insuranceReimbursementsForCoverageSelectedPeriod([car.identification]);
+    const insuranceReimbursements=legacyInsuranceReimbursements+insuranceReimbursementCashForSelectedPeriod([car.identification]);
     const completedInsuranceReimbursements = carExpenses
       .filter((expense) => isInsuranceReimbursement(expense) && expense.date <= today())
       .reduce(
@@ -850,27 +850,13 @@ export function useLedgerCalculations({
           sum + expenseAmountForPeriod(expense, calculationPeriod),
         loan.principal,
       );
-    const rentalDays = carRentals.reduce(
-      (sum, rental) =>
-        sum +
-        (month === "all"
-          ? dateDiff(rental.start_date, rental.end_date)
-          : rentalDaysInMonth(rental, month)),
-      0,
-    );
+    const rentalDays = carRentals.reduce((sum, rental) => sum + rentalDaysForSelectedPeriod(rental), 0);
     const mileageTotals = assignedRentalMileageTotals(carRentals.map((rental) => ({
       kilometres: rentalDistanceForSelectedPeriod(rental),
       estimated: Boolean((rental as any).mileageEstimated),
     })));
     const { totalKm: rentalKm, estimatedKm: estimatedRentalKm } = mileageTotals;
-    const completedRentalDays = completedRentals.reduce(
-      (sum, rental) =>
-        sum +
-        (month === "all"
-          ? dateDiff(rental.start_date, rental.end_date)
-          : rentalDaysInMonth(rental, month)),
-      0,
-    );
+    const completedRentalDays = completedRentals.reduce((sum, rental) => sum + rentalDaysForSelectedPeriod(rental), 0);
     const distanceTrackedRentals = carRentals.filter(
       (rental) => rentalDistance(rental) > 0,
     );
@@ -878,14 +864,7 @@ export function useLedgerCalculations({
       (sum, rental) => sum + rentalDistanceForSelectedPeriod(rental),
       0,
     );
-    const distanceTrackedRentalDays = distanceTrackedRentals.reduce(
-      (sum, rental) =>
-        sum +
-        (month === "all"
-          ? dateDiff(rental.start_date, rental.end_date)
-          : rentalDaysInMonth(rental, month)),
-      0,
-    );
+    const distanceTrackedRentalDays = distanceTrackedRentals.reduce((sum, rental) => sum + rentalDaysForSelectedPeriod(rental), 0);
     const revenueTrackedRentals = carRentals.filter(
       (rental) => rentalRevenueForSelectedPeriod(rental) > 0,
     );
@@ -893,14 +872,7 @@ export function useLedgerCalculations({
       (sum, rental) => sum + rentalRevenueForSelectedPeriod(rental),
       0,
     );
-    const revenueTrackedDays = revenueTrackedRentals.reduce(
-      (sum, rental) =>
-        sum +
-        (month === "all"
-          ? dateDiff(rental.start_date, rental.end_date)
-          : rentalDaysInMonth(rental, month)),
-      0,
-    );
+    const revenueTrackedDays = revenueTrackedRentals.reduce((sum, rental) => sum + rentalDaysForSelectedPeriod(rental), 0);
     const distanceTrackedRevenue = distanceTrackedRentals.reduce(
       (sum, rental) => sum + rentalRevenueForSelectedPeriod(rental),
       0,
@@ -910,19 +882,19 @@ export function useLedgerCalculations({
       0,
     );
     const completedDepreciation = completedRentals.reduce(
-      (sum, rental) => sum + rentalDepreciation(rental),
+      (sum, rental) => sum + rentalDepreciationForSelectedPeriod(rental),
       0,
     );
     const operatingProfit = revenue - operatingCosts;
     const completedOperatingProfit = completedRevenue - operatingCosts;
-    const periodKeys=month==='all'?monthKeysBetween(monthKey(car.purchase_date||allTimeEndMonth+'-01'),allTimeEndMonth):[month];
+    const periodKeys=isCustomMonthRange?customRangeMonths:month==='all'?monthKeysBetween(monthKey(car.purchase_date||allTimeEndMonth+'-01'),allTimeEndMonth):[month];
     const fallbackInsuranceCash=periodKeys.filter(key=>!insuranceRecords.some(record=>Number(record.vehicle_identification)===car.identification&&String(record.period_start).slice(0,7)===key)).reduce((sum,key)=>sum+insuranceCostForMonth(car,key),0);
-    const cashInsurance=insuranceCashPaidForMonth([car.identification],month)+fallbackInsuranceCash;
+    const cashInsurance=insuranceCashPaidForSelectedPeriod([car.identification])+fallbackInsuranceCash;
     const cashExpenses = loan.interest + otherOperatingCosts + carRentals.reduce((sum,rental)=>sum+rentalPlatformCosts(rental),0) + cashInsurance + principal;
     const completedCashFlow =
-      completedRevenue + completedInsuranceReimbursements + insuranceReimbursementCashForMonth([car.identification],month) - cashExpenses;
+      completedRevenue + completedInsuranceReimbursements + insuranceReimbursementCashForSelectedPeriod([car.identification]) - cashExpenses;
     const estimatedProfit = operatingProfit - depreciation;
-    const currentLoanBalance = loanBalance(car);
+    const currentLoanBalance = isCustomMonthRange ? loanStateThroughMonth(car, selectedPeriodEndMonth).balance : loanBalance(car);
     return {
       car,
       bookings: carRentals.length,
@@ -939,9 +911,9 @@ export function useLedgerCalculations({
       cashExpenses,
       insuranceReimbursements,
       principal,
-      principalPaid: loanStateThroughMonth(car, monthKey(today())).total.principal,
+      principalPaid: loanStateThroughMonth(car, isCustomMonthRange ? selectedPeriodEndMonth : monthKey(today())).total.principal,
       loanBalance: currentLoanBalance,
-      remainingLoanPayments: loanRemainingPayments(car),
+      remainingLoanPayments: isCustomMonthRange ? loanStateThroughMonth(car, selectedPeriodEndMonth).remainingPayments : loanRemainingPayments(car),
       cashFlow: revenue + insuranceReimbursements - cashExpenses,
       cashFlowMargin:
         revenue > 0
@@ -992,12 +964,14 @@ export function useLedgerCalculations({
         .map((e) => e.date),
       today(),
     ].sort();
-    const start =
-      month === "all"
+    const start = isCustomMonthRange
+      ? customRangeBounds!.startDate
+      : month === "all"
         ? allDates[0] || today()
         : month + "-01";
-    const end =
-      month === "all"
+    const end = isCustomMonthRange
+      ? customRangeBounds!.endDate
+      : month === "all"
         ? today()
         : new Date(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0, 12)
             .toISOString()
@@ -1069,7 +1043,7 @@ export function useLedgerCalculations({
         costs: Math.round(cost),
       };
     });
-  }, [performanceRentals, performanceExpenses, performanceCars, month]);
+  }, [performanceRentals, performanceExpenses, performanceCars, month, customMonthRange]);
   const depreciationCar =
     performanceCars.find((c) => c.identification === depreciationCarIdentification) ||
     performanceCars[0];
@@ -1088,6 +1062,8 @@ export function useLedgerCalculations({
     rentalEarnings,
     rentalPlatformCosts,
     expenseAppliesToMonth,
+    expenseAppliesToSelectedPeriod,
+    expenseIncludedInPeriod,
     recurringMonthsThroughToday,
     expenseAmountForPeriod,
     rentalDistance,
@@ -1102,6 +1078,7 @@ export function useLedgerCalculations({
     rentalDaysInMonth,
     insuranceConfigured,
     insuranceCostForMonth,
+    insuranceCostForSelectedPeriod,
     loanConfigured,
     loanScheduleSummary,
     loanBreakdownForMonth,
@@ -1115,6 +1092,7 @@ export function useLedgerCalculations({
     automaticPrincipalForMonth,
     automaticInterestForMonth,
     automaticLoanBreakdownForMonth,
+    automaticLoanBreakdownForSelectedPeriod,
     automaticLoanBreakdownThroughToday,
     insuranceCostThroughToday,
     vehicleCostSummary,

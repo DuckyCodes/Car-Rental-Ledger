@@ -78,6 +78,7 @@ function App() {
   const [paymentTarget, setPaymentTarget] = useState<"rental" | "expense">("rental");
   const [search, setSearch] = useState("");
   const [month, setMonth] = useState(today().slice(0, 7));
+  const [reportMonthRange, setReportMonthRange] = useState<{ startMonth: string; endMonth: string } | null>(null);
   const [allTimeBasis, setAllTimeBasis] = useState<"full-month" | "through-today">("full-month");
   const [carFilter, setCarFilter] = useState("all");
   const [vehicleFilter, setVehicleFilter] = useState("all");
@@ -96,6 +97,8 @@ function App() {
     rentalEarnings,
     rentalPlatformCosts,
     expenseAppliesToMonth,
+    expenseAppliesToSelectedPeriod,
+    expenseIncludedInPeriod,
     recurringMonthsThroughToday,
     expenseAmountForPeriod,
     rentalDistance,
@@ -111,6 +114,7 @@ function App() {
     insuranceConfigured,
     loanScheduleSummary,
     insuranceCostForMonth,
+    insuranceCostForSelectedPeriod,
     loanConfigured,
     loanBreakdownForMonth,
     loanBreakdownThroughMonth,
@@ -123,6 +127,7 @@ function App() {
     automaticPrincipalForMonth,
     automaticInterestForMonth,
     automaticLoanBreakdownForMonth,
+    automaticLoanBreakdownForSelectedPeriod,
     automaticLoanBreakdownThroughToday,
     insuranceCostThroughToday,
     vehicleCostSummary,
@@ -183,6 +188,7 @@ function App() {
     insuranceCashPayments,
     valuations,
     month,
+    customMonthRange: tab === "Reports" ? reportMonthRange : null,
     allTimeBasis,
     vehicleFilter,
     search,
@@ -354,6 +360,8 @@ function App() {
   };
   const pageContext = {
     month,
+    reportMonthRange,
+    setReportMonthRange,
     allTimeBasis,
     vehicleFilter,
     setVehicleFilter,
@@ -449,13 +457,17 @@ function App() {
     totalLoanPrincipalPaid,
     totalLoanRemainingPayments,
     automaticLoanBreakdownForMonth,
+    automaticLoanBreakdownForSelectedPeriod,
     automaticLoanBreakdownThroughToday,
     expenseAppliesToMonth,
+    expenseAppliesToSelectedPeriod,
+    expenseIncludedInPeriod,
     expenseAmountForPeriod,
     isManualFinanceEntry,
     isManualPrincipalEntry,
     isManualInterestEntry,
     insuranceCostForMonth,
+    insuranceCostForSelectedPeriod,
     insuranceCostThroughToday,
     insuranceConfigured,
     loanScheduleSummary,

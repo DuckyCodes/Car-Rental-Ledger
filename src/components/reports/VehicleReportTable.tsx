@@ -21,18 +21,12 @@ type Props = {
   rentalDepreciationForPeriod: (rental: Rental) => number;
   rentalPlatformCosts: (rental: Rental) => number;
   totalVehicleKilometres: (car: Car) => number;
-  expenseAppliesToMonth: (expense: Expense, month: string) => boolean;
+  expenseAppliesToSelectedPeriod: (expense: Expense) => boolean;
+  expenseIncludedInPeriod: (expense: Expense, selectedMonth: string) => boolean;
   expenseAmountForPeriod: (expense: Expense, period: string) => number;
   isManualFinanceEntry: (expense: Expense) => boolean;
-  insuranceCostForMonth: (car: Car, month: string) => number;
-  insuranceCostThroughToday: (car: Car) => number;
-  automaticLoanBreakdownForMonth: (
-    car: Car,
-    month: string,
-  ) => { payment: number; principal: number; interest: number };
-  automaticLoanBreakdownThroughToday: (
-    car: Car,
-  ) => { payment: number; principal: number; interest: number };
+  insuranceCostForSelectedPeriod: (car: Car) => number;
+  automaticLoanBreakdownForSelectedPeriod: (car: Car) => { payment: number; principal: number; interest: number };
   showCalculation: (details: CalculationDetails) => void;
 };
 
@@ -48,13 +42,12 @@ export function VehicleReportTable({
   rentalDepreciationForPeriod,
   rentalPlatformCosts,
   totalVehicleKilometres,
-  expenseAppliesToMonth,
+  expenseAppliesToSelectedPeriod,
+  expenseIncludedInPeriod,
   expenseAmountForPeriod,
   isManualFinanceEntry,
-  insuranceCostForMonth,
-  insuranceCostThroughToday,
-  automaticLoanBreakdownForMonth,
-  automaticLoanBreakdownThroughToday,
+  insuranceCostForSelectedPeriod,
+  automaticLoanBreakdownForSelectedPeriod,
   showCalculation,
 }: Props) {
   return (
@@ -88,21 +81,15 @@ export function VehicleReportTable({
             const carExpenses = expenses.filter(
               (expense) =>
                 expense.vehicle_identification === car.identification &&
-                expense.date <= today() &&
-                (month === "all" || expenseAppliesToMonth(expense, month)),
+                expenseIncludedInPeriod(expense, month) &&
+                expenseAppliesToSelectedPeriod(expense),
             );
-            const loan =
-              month === "all"
-                ? automaticLoanBreakdownThroughToday(car)
-                : automaticLoanBreakdownForMonth(car, month);
+            const loan = automaticLoanBreakdownForSelectedPeriod(car);
             const platformCosts = carRentals.reduce(
               (sum, rental) => sum + rentalPlatformCosts(rental),
               0,
             );
-            const insurance =
-              month === "all"
-                ? insuranceCostThroughToday(car)
-                : insuranceCostForMonth(car, month);
+            const insurance = insuranceCostForSelectedPeriod(car);
             const reimbursements = carExpenses
               .filter(isInsuranceReimbursement)
               .reduce(
