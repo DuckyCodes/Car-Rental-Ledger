@@ -273,7 +273,7 @@ export function RentalsPage({ context }: { context: PageContext }) {
           onClick={() => openNew("rental")}
         />
       ) : (
-        <div className="panel table-panel">
+        <div className="panel table-panel" tabIndex={0} role="region" aria-label="Rental records table">
           <table>
             <thead>
               <tr>
