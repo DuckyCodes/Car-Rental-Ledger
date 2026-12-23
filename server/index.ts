@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { adjustRentalContract, buildRentalAssignmentReconciliationPreview, ensureRentalBaseContractTerm, getLedgerAccountBalanceCents, installAccountingSchema, postExpenseAccrual, postJournal, postRentalAssignmentExpenseReclassification, postRentalAssignmentRevenueReclassification, postRentalRecognitionThrough, recordExpensePayment, recordRentalPayment, recordInsuranceReimbursement, voidInsuranceReimbursement, reverseActiveSourceJournals } from './accounting';
+import { appendRentalSwitchContractAdjustment, adjustRentalContract, buildRentalAssignmentReconciliationPreview, ensureRentalBaseContractTerm, getLedgerAccountBalanceCents, installAccountingSchema, postExpenseAccrual, postJournal, postRentalAssignmentExpenseReclassification, postRentalAssignmentRevenueReclassification, postRentalRecognitionThrough, recordExpensePayment, recordRentalPayment, recordInsuranceReimbursement, voidInsuranceReimbursement, reverseActiveSourceJournals } from './accounting';
 import { installInsuranceSchema, insuranceBackupTables } from './insuranceSchema';
 import { allocateCentsByWeights, installmentStatus, planInstallmentAllocations } from '../src/rentalReceivables';
 import { calculateInsurancePassThroughCents, calculateMileageLedger } from '../src/rentalModels';
@@ -16,6 +16,7 @@ import { isValidIsoDate } from './dateValidation';
 import { validateRentalAssignmentAvailability } from './vehicleAssignmentValidation';
 import { validateAvailabilityBlockConflicts, validateAvailabilityBlock, validateRentalAssignmentsAgainstAvailabilityBlocks } from './fleetAvailabilityValidation';
 import { validateVehicleAssignments } from '../src/rentalAssignments';
+import { calculateRentalSwitchPrice, rentalSwitchPricingModes, type RentalSwitchPricing } from '../src/rentalSwitch';
 import { MAX_BACKUP_BYTES, MAX_RECEIPT_BYTES, parseBackupJson, validateBackupReceipts } from './backupValidation';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -627,6 +628,251 @@ const assignmentReconciliationPreview = (rentalId:number, rawAssignments:unknown
   } catch(error:any) { blockers.push(String(error?.message||'Proposed assignment timeline is not available.')); }
   return buildRentalAssignmentReconciliationPreview(db,rentalId,proposal,new Date().toISOString().slice(0,10),blockers);
 };
+type RentalSwitchRequest = {
+  switch_date:string; replacement_vehicle_identification:number;
+  original_return_odometer_km?:number; replacement_start_odometer_km?:number;
+  pricing:RentalSwitchPricing; reason:string; expected_contract_version:number;
+};
+const switchTimelineFor = (rental:any, request:RentalSwitchRequest) => {
+  const ids=new Set((db.prepare('SELECT identification FROM cars').all() as any[]).map((row)=>Number(row.identification)));
+  const current=validateVehicleAssignments(rental,rental.vehicle_assignments_json||'[]',ids);
+  if(!current.valid) throw new Error(current.error);
+  if(!isValidIsoDate(request.switch_date)||request.switch_date<rental.start_date||request.switch_date>=rental.end_date)
+    throw new Error('Switch date must be inside the rental period and before its exclusive return date.');
+  const replacementId=Number(request.replacement_vehicle_identification);
+  if(!Number.isSafeInteger(replacementId)||!ids.has(replacementId)) throw new Error('Choose a vehicle that exists in the fleet.');
+  const index=current.assignments.findIndex((a)=>request.switch_date>=a.start_date&&request.switch_date<a.end_date || a.start_date===a.end_date&&request.switch_date===a.start_date);
+  if(index<0) throw new Error('Switch date does not fall inside a current vehicle assignment.');
+  const source=current.assignments[index];
+  if(source.vehicle_identification===replacementId) throw new Error('Choose a different replacement vehicle.');
+  const returnKm=request.original_return_odometer_km==null?null:Number(request.original_return_odometer_km);
+  const startKm=request.replacement_start_odometer_km==null?null:Number(request.replacement_start_odometer_km);
+  for(const [label,value] of [['Original return odometer',returnKm],['Replacement starting odometer',startKm]] as const)
+    if(value!=null&&(!Number.isFinite(value)||value<0)) throw new Error(`${label} must be a non-negative kilometre reading.`);
+  if(request.switch_date>source.start_date&&(source.kilometres!=null||source.end_km!=null)&&returnKm==null)
+    throw new Error('Enter the original vehicle return odometer before splitting a segment that already has a mileage total.');
+  const timeline=[...current.assignments.slice(0,index),...(request.switch_date===source.start_date?[]:[{
+    ...source,end_date:request.switch_date,end_km:returnKm,
+    kilometres:source.start_km!=null&&returnKm!=null?Math.max(0,returnKm-Number(source.start_km)):null,
+  }]),{
+    vehicle_identification:replacementId,start_date:request.switch_date,end_date:source.end_date,
+    start_km:startKm,end_km:null,kilometres:null,
+  },...current.assignments.slice(index+1)];
+  const normalized=validateVehicleAssignments(rental,timeline,ids);
+  if(!normalized.valid) throw new Error(normalized.error);
+  return {timeline:normalized.assignments,original_vehicle_identification:source.vehicle_identification,segment_end_date:source.end_date};
+};
+const rentalSwitchPriceContext = (rental:any, switchDate:string, endDate:string, originalStartDate:string) => {
+  const totalDays=Math.max(1,Math.round((Date.parse(`${rental.end_date}T00:00:00Z`)-Date.parse(`${rental.start_date}T00:00:00Z`))/86400000));
+  const serviceDays=Math.max(1,Math.round((Date.parse(`${endDate}T00:00:00Z`)-Date.parse(`${switchDate}T00:00:00Z`))/86400000));
+  const terms=db.prepare('SELECT switch_date,service_end_date,contract_delta_cents FROM rental_switch_price_terms WHERE rental_identification=? ORDER BY identification').all(Number(rental.identification)) as any[];
+  const priorDeltaTotal=terms.reduce((sum,term)=>sum+Number(term.contract_delta_cents||0),0);
+  const currentSegmentAdjustmentCents=terms.reduce((sum,term)=>{
+    const start=String(term.switch_date)>switchDate?String(term.switch_date):switchDate;
+    const end=String(term.service_end_date)<endDate?String(term.service_end_date):endDate;
+    const overlap=Math.max(0,Math.round((Date.parse(`${end}T00:00:00Z`)-Date.parse(`${start}T00:00:00Z`))/86400000));
+    const termDays=Math.max(1,Math.round((Date.parse(`${term.service_end_date}T00:00:00Z`)-Date.parse(`${term.switch_date}T00:00:00Z`))/86400000));
+    return sum+Math.round(Number(term.contract_delta_cents||0)*overlap/termDays);
+  },0);
+  const originalSegmentDays=Math.max(0,Math.round((Date.parse(`${switchDate}T00:00:00Z`)-Date.parse(`${originalStartDate}T00:00:00Z`))/86400000));
+  const originalSegmentAdjustmentCents=terms.reduce((sum,term)=>{
+    const start=String(term.switch_date)>originalStartDate?String(term.switch_date):originalStartDate;
+    const end=String(term.service_end_date)<switchDate?String(term.service_end_date):switchDate;
+    const overlap=Math.max(0,Math.round((Date.parse(`${end}T00:00:00Z`)-Date.parse(`${start}T00:00:00Z`))/86400000));
+    const termDays=Math.max(1,Math.round((Date.parse(`${term.service_end_date}T00:00:00Z`)-Date.parse(`${term.switch_date}T00:00:00Z`))/86400000));
+    return sum+Math.round(Number(term.contract_delta_cents||0)*overlap/termDays);
+  },0);
+  const baseWhole=calculateRentalSwitchPrice(rental,rental.start_date,rental.end_date,{mode:'keep_original'}).original_segment_subtotal_cents;
+  const retainedChargesCents=Number(rental.contract_amount_cents)-baseWhole-priorDeltaTotal;
+  const replacementRetainedChargeShareCents=Math.round(retainedChargesCents*serviceDays/totalDays);
+  const originalRetainedChargeShareCents=Math.round(retainedChargesCents*originalSegmentDays/totalDays);
+  const originalSegmentBaseCents=Math.round(baseWhole*originalSegmentDays/totalDays);
+  return {currentSegmentAdjustmentCents,retainedChargeShareCents:replacementRetainedChargeShareCents,
+    originalSegmentSubtotalCents:originalSegmentBaseCents+originalSegmentAdjustmentCents+originalRetainedChargeShareCents};
+};
+const rentalSwitchInstallmentPlan = (rentalId:number,switchDate:string,serviceEnd:string,deltaCents:number) => {
+  const eligible=installmentsForRental(rentalId).filter((row:any)=>row.status!=='cancelled'&&String(row.service_start)<serviceEnd&&String(row.service_end)>switchDate);
+  const outstanding=eligible.reduce((sum:number,row:any)=>sum+Number(row.outstanding_cents||0),0);
+  const applicableDelta=deltaCents<0?-Math.min(-deltaCents,outstanding):deltaCents;
+  if(!eligible.length&&deltaCents<0) return {eligible:[],adjustments:[],createSupplement:false,service_end:serviceEnd,unapplied_credit_cents:-deltaCents};
+  if(!eligible.length&&deltaCents>0) return {eligible:[],adjustments:[],createSupplement:true,service_end:serviceEnd};
+  const weights=eligible.map((row:any)=>deltaCents<0?Number(row.outstanding_cents||0):Math.max(0,Math.round((Date.parse(`${String(row.service_end)<serviceEnd?String(row.service_end):serviceEnd}T00:00:00Z`)-Date.parse(`${String(row.service_start)>switchDate?String(row.service_start):switchDate}T00:00:00Z`))/86400000)));
+  const amounts=allocateCentsByWeights(weights,Math.abs(applicableDelta));
+  return {eligible,adjustments:amounts.map((amount,index)=>({installment_identification:Number(eligible[index].identification),amount_cents:Math.sign(deltaCents)*amount})).filter((row)=>row.amount_cents!==0),createSupplement:false,service_end:serviceEnd,
+    unapplied_credit_cents:Math.max(0,-deltaCents-outstanding)};
+};
+const applyRentalSwitchInstallmentPlan = (rental:any,switchDate:string,plan:any,deltaCents:number,reason:string) => {
+  if(rental.rental_type!=='monthly'||!deltaCents) return;
+  if(plan.createSupplement) {
+    const next=Number((db.prepare('SELECT COALESCE(MAX(installment_number),0)+1 AS n FROM rental_installments WHERE rental_identification=?').get(Number(rental.identification)) as any).n);
+    db.prepare('INSERT INTO rental_installments(rental_identification,installment_number,service_start,service_end,issue_date,due_date,original_amount_cents) VALUES (?,?,?,?,?,?,?)')
+      .run(Number(rental.identification),next,switchDate,String(plan.service_end||rental.end_date),new Date().toISOString().slice(0,10),switchDate,deltaCents);
+    return;
+  }
+  for(const row of plan.adjustments) {
+    db.prepare('INSERT INTO rental_installment_adjustments(installment_identification,effective_date,amount_cents,reason) VALUES (?,?,?,?)')
+      .run(row.installment_identification,switchDate,row.amount_cents,`Vehicle switch pricing: ${reason}`);
+    const installment:any=db.prepare('SELECT service_start,service_end FROM rental_installments WHERE identification=?').get(row.installment_identification);
+    db.prepare('UPDATE rental_billing_schedule SET amount_cents=amount_cents+? WHERE rental_identification=? AND service_start=? AND service_end=?')
+      .run(row.amount_cents,Number(rental.identification),installment.service_start,installment.service_end);
+  }
+};
+const rentalSwitchPreview = (rentalId:number,request:RentalSwitchRequest) => {
+  const rental:any=db.prepare('SELECT * FROM rentals WHERE identification=? AND deleted_at IS NULL').get(rentalId);
+  if(!rental) return null;
+  const blockers:string[]=[];
+  let proposed:any[]=[];
+  let originalVehicleId:number|null=null;
+  let segmentEnd=rental.end_date;
+  let price:any=null;
+  let availabilityError:string|null=null;
+  try {
+    if(Number(request.expected_contract_version)!==Number(rental.contract_version||1)) throw new Error('Rental contract changed; reload the rental before previewing this switch.');
+    if(rental.contract_amount_cents==null||!Number.isSafeInteger(Number(rental.contract_amount_cents))) throw new Error('Confirm the existing rental contract amount before switching vehicles.');
+    if(String(request.reason||'').trim().length<8) throw new Error('Explain the agreed vehicle-switch price and reason (at least 8 characters).');
+    const split=switchTimelineFor(rental,request); proposed=split.timeline; originalVehicleId=split.original_vehicle_identification; segmentEnd=split.segment_end_date;
+    const validation=validateRentalAssignmentsForSave(rental,proposed,rentalId,false);
+    const originalStart=proposed.find((assignment:any)=>assignment.vehicle_identification===split.original_vehicle_identification&&assignment.end_date===request.switch_date)?.start_date||request.switch_date;
+    const context=rentalSwitchPriceContext(rental,request.switch_date,segmentEnd,originalStart);
+    price=calculateRentalSwitchPrice(rental,request.switch_date,segmentEnd,request.pricing,context);
+    if(Number(rental.contract_amount_cents)+price.contract_delta_cents<0) throw new Error('Revised contract total cannot be negative.');
+    if(price.contract_delta_cents<0&&rental.rental_type==='monthly') rentalSwitchInstallmentPlan(rentalId,request.switch_date,segmentEnd,price.contract_delta_cents);
+    if(price.contract_delta_cents>0&&rental.rental_type==='monthly') rentalSwitchInstallmentPlan(rentalId,request.switch_date,segmentEnd,price.contract_delta_cents);
+    if(validation!==JSON.stringify(proposed)) proposed=JSON.parse(validation);
+  } catch(error:any) { availabilityError=String(error?.message||'The replacement vehicle is not available for this period.'); blockers.push(availabilityError); }
+  let assignmentPreview:any=null;
+  if(proposed.length) {
+    assignmentPreview=buildRentalAssignmentReconciliationPreview(db,rentalId,JSON.stringify(proposed),new Date().toISOString().slice(0,10));
+    for(const blocker of assignmentPreview.blockers||[]) if(!String(blocker).includes('would alter monthly rental revenue totals')) blockers.push(blocker);
+  }
+  let plan:any=null;
+  try { if(price&&rental.rental_type==='monthly') plan=rentalSwitchInstallmentPlan(rentalId,request.switch_date,segmentEnd,price.contract_delta_cents); }
+  catch(error:any) { if(!blockers.includes(error.message)) blockers.push(error.message); }
+  const paid=rentalPaymentSummary(rentalId);
+  const revised=price?Number(rental.contract_amount_cents)+Number(price.contract_delta_cents):Number(rental.contract_amount_cents);
+  const openBlocks=db.prepare("SELECT identification,vehicle_identification,block_type,start_date,end_date,title FROM fleet_availability_blocks WHERE status='active' ORDER BY identification").all();
+  const payments=db.prepare('SELECT identification,payment_type,amount_cents,transaction_date,status FROM rental_payments WHERE rental_identification=? ORDER BY identification').all(rentalId);
+  const otherRentals=db.prepare('SELECT identification,vehicle_identification,start_date,end_date,vehicle_assignments_json FROM rentals WHERE deleted_at IS NULL AND identification!=? ORDER BY identification').all(rentalId);
+  const terms=db.prepare('SELECT * FROM rental_switch_price_terms WHERE rental_identification=? ORDER BY identification').all(rentalId);
+  const effectivePriorTerm=terms.filter((term:any)=>String(term.switch_date)<=request.switch_date&&request.switch_date<String(term.service_end_date)).at(-1) as any;
+  const originalPricingMode=effectivePriorTerm?.pricing_mode||(rental.rental_type==='monthly'?'monthly':rental.use_weekly_package?'weekly':'daily');
+  const originalRateCents=effectivePriorTerm?.rate_cents==null
+    ? (originalPricingMode==='monthly'?Math.round(Number(rental.monthly_rate||0)*100):originalPricingMode==='weekly'?Math.round(Number(rental.weekly_rate||0)*100):originalPricingMode==='daily'?Math.round(Number(rental.daily_rate||0)*100):null)
+    : Number(effectivePriorTerm.rate_cents);
+  const result={rental_identification:rentalId,switch_date:request.switch_date,original_vehicle_identification:originalVehicleId,
+    replacement_vehicle_identification:Number(request.replacement_vehicle_identification),original_segment_start_date:proposed.find((a)=>a.vehicle_identification===originalVehicleId&&a.end_date===request.switch_date)?.start_date||request.switch_date,
+    original_segment_end_date:request.switch_date,replacement_segment_start_date:request.switch_date,replacement_segment_end_date:segmentEnd,
+    original_pricing_mode:originalPricingMode,original_rate_basis:originalPricingMode,
+    original_rate_cents:originalRateCents,
+    replacement_rate_cents:price?.rate_cents??null,
+    proposed_vehicle_assignments:proposed,pricing:request.pricing,original_segment_subtotal_cents:price?.original_segment_subtotal_cents??null,
+    replacement_segment_subtotal_cents:price?.replacement_segment_subtotal_cents??null,rate_cents:price?.rate_cents??null,
+    requires_confirmation:true,
+    previous_contract_total_cents:rental.contract_amount_cents==null?null:Number(rental.contract_amount_cents),revised_contract_total_cents:Number.isSafeInteger(revised)?revised:null,
+    contract_delta_cents:price?.contract_delta_cents??null,total_received_cents:paid.total_received_cents,total_refunded_cents:paid.total_refunded_cents,
+    previous_balance_cents:paid.remaining_balance_cents,updated_balance_cents:price&&paid.net_received_cents!=null?Math.max(0,revised-Number(paid.net_received_cents)):paid.remaining_balance_cents,
+    updated_overpaid_cents:price&&paid.net_received_cents!=null?Math.max(0,Number(paid.net_received_cents)-revised):paid.overpaid_cents,
+    availability:{available:!availabilityError,conflicts:availabilityError?[availabilityError]:[]},
+    monthly_installment_adjustments:plan?.adjustments||[],unapplied_monthly_credit_cents:plan?.unapplied_credit_cents||0,
+    unchanged_charges_note:'Existing mileage, insurance, tax, platform fees, and one-off charges are left unchanged; only the agreed base segment price changes.',
+    blockers:[...new Set(blockers)],expected_contract_version:Number(rental.contract_version||1)};
+  const preview_hash=createHash('sha256').update(JSON.stringify({request,result,rental,assignments:rental.vehicle_assignments_json,
+    payments,terms,openBlocks,otherRentals,assignmentPreview})).digest('hex');
+  return {...result,preview_hash};
+};
+const parseRentalSwitchRequest = (body:any,confirm=false):RentalSwitchRequest => {
+  const allowed=new Set(['switch_date','replacement_vehicle_identification','original_return_odometer_km','replacement_start_odometer_km','pricing','reason','expected_contract_version',...(confirm?['preview_hash','confirm_contract_change']:[])]);
+  if(!body||typeof body!=='object'||Object.keys(body).some((key)=>!allowed.has(key))) throw new Error('Vehicle switch request contains unsupported fields.');
+  if(confirm&&(body.confirm_contract_change!==true||!/^[a-f0-9]{64}$/.test(String(body.preview_hash||'')))) throw new Error('Confirm the displayed contract change using its current preview.');
+  const pricing=body.pricing;
+  if(!pricing||typeof pricing!=='object'||Array.isArray(pricing)||!rentalSwitchPricingModes.includes(pricing.mode)) throw new Error('Choose a supported vehicle-switch pricing option.');
+  if(Object.keys(pricing).some((key)=>!['mode','rate_cents','adjustment_cents'].includes(key))) throw new Error('Pricing request contains unsupported fields.');
+  if(!Number.isSafeInteger(Number(body.expected_contract_version))||Number(body.expected_contract_version)<1) throw new Error('Expected contract version is invalid.');
+  return {switch_date:String(body.switch_date||''),replacement_vehicle_identification:Number(body.replacement_vehicle_identification),
+    original_return_odometer_km:body.original_return_odometer_km==null?undefined:Number(body.original_return_odometer_km),
+    replacement_start_odometer_km:body.replacement_start_odometer_km==null?undefined:Number(body.replacement_start_odometer_km),
+    pricing:pricing as RentalSwitchPricing,reason:String(body.reason||''),expected_contract_version:Number(body.expected_contract_version)};
+};
+app.post('/api/rentals/:identification/switch/preview',(req,res)=>{
+  const rentalId=Number(req.params.identification);
+  if(!Number.isSafeInteger(rentalId)||rentalId<=0) return res.status(400).json({error:'Rental ID is invalid.'});
+  try { requireRole('manager'); } catch(error:any) { return res.status(403).json({error:error.message}); }
+  try {
+    const input=parseRentalSwitchRequest(req.body,false);
+    const preview=rentalSwitchPreview(rentalId,input);
+    if(!preview) return res.status(404).json({error:'Rental not found.'});
+    return res.json(preview);
+  } catch(error:any) { return res.status(400).json({error:error.message}); }
+});
+app.post('/api/rentals/:identification/switch/confirm',(req,res)=>{
+  const rentalId=Number(req.params.identification);
+  if(!Number.isSafeInteger(rentalId)||rentalId<=0) return res.status(400).json({error:'Rental ID is invalid.'});
+  try { requireRole('manager'); } catch(error:any) { return res.status(403).json({error:error.message}); }
+  try {
+    const input=parseRentalSwitchRequest(req.body,true), previewHash=String(req.body.preview_hash);
+    const result=db.transaction(()=>{
+      const replay:any=db.prepare('SELECT result_payload FROM rental_switch_price_terms WHERE rental_identification=? AND preview_hash=?').get(rentalId,previewHash);
+      if(replay?.result_payload) return {...JSON.parse(replay.result_payload),replayed:true};
+      const preview:any=rentalSwitchPreview(rentalId,input);
+      if(!preview) { const error:any=new Error('Rental not found.'); error.statusCode=404; throw error; }
+      if(preview.preview_hash!==previewHash) { const error:any=new Error('Rental, payments, availability, or pricing changed after preview. Generate a fresh preview.'); error.statusCode=409; throw error; }
+      if(preview.blockers.length||!preview.availability.available) { const error:any=new Error(`Vehicle switch cannot be confirmed: ${preview.blockers.join(' ')||preview.availability.conflicts.join(' ')}`); error.statusCode=409; throw error; }
+      const before:any=db.prepare('SELECT * FROM rentals WHERE identification=? AND deleted_at IS NULL').get(rentalId);
+      if(!before) { const error:any=new Error('Rental not found.'); error.statusCode=404; throw error; }
+      if(before.contract_amount_cents==null||!Number.isSafeInteger(Number(before.contract_amount_cents))) { const error:any=new Error('Confirm the existing rental contract amount before switching vehicles.'); error.statusCode=409; throw error; }
+      const assignmentPreview=buildRentalAssignmentReconciliationPreview(db,rentalId,JSON.stringify(preview.proposed_vehicle_assignments),new Date().toISOString().slice(0,10));
+      if(!assignmentPreview) { const error:any=new Error('Vehicle assignment preview is no longer available. Refresh and try again.'); error.statusCode=409; throw error; }
+      const blockers=(assignmentPreview.blockers||[]).filter((row:string)=>!String(row).includes('would alter monthly rental revenue totals'));
+      if(blockers.length) { const error:any=new Error(`Vehicle switch cannot safely reclassify linked accounting: ${blockers.join(' ')}`); error.statusCode=409; throw error; }
+      const journalStart=Number((db.prepare('SELECT COALESCE(MAX(identification),0) AS id FROM journal_entries').get() as any).id);
+      let updated:any;
+      const delta=Number(preview.contract_delta_cents);
+      db.prepare('UPDATE rentals SET vehicle_identification=?,vehicle_assignments_json=? WHERE identification=?')
+        .run(Number(preview.proposed_vehicle_assignments[0].vehicle_identification),JSON.stringify(preview.proposed_vehicle_assignments),rentalId);
+      const current:any=db.prepare('SELECT * FROM rentals WHERE identification=?').get(rentalId);
+      if(delta) updated=appendRentalSwitchContractAdjustment(db,{rental_identification:rentalId,effective_date:input.switch_date,delta_cents:delta,
+        service_end_date:String(preview.replacement_segment_end_date),
+        reason:`Vehicle switch (${input.pricing.mode}): ${input.reason}`});
+      else {
+        db.prepare('UPDATE rentals SET contract_version=contract_version+1 WHERE identification=?').run(rentalId);
+        updated=db.prepare('SELECT * FROM rentals WHERE identification=?').get(rentalId);
+      }
+      const installmentPlan=rentalSwitchInstallmentPlan(rentalId,input.switch_date,String(preview.replacement_segment_end_date),delta);
+      applyRentalSwitchInstallmentPlan(updated,input.switch_date,installmentPlan,delta,input.reason);
+      for(const assignment of assignmentPreview.linked_expense_assignments||[]) {
+        if(assignment.target_vehicle_identification==null||assignment.target_vehicle_identification===assignment.current_vehicle_identification) continue;
+        const prior:any=db.prepare('SELECT * FROM expenses WHERE identification=?').get(Number(assignment.expense_identification));
+        if(!prior) throw new Error(`Linked expense #${assignment.expense_identification} disappeared during switch confirmation.`);
+        db.prepare('UPDATE expenses SET vehicle_identification=? WHERE identification=?').run(Number(assignment.target_vehicle_identification),Number(assignment.expense_identification));
+        const next:any=db.prepare('SELECT * FROM expenses WHERE identification=?').get(Number(assignment.expense_identification));
+        db.prepare("INSERT INTO source_record_audit(source_type,source_identification,action,previous_payload,new_payload,reason) VALUES ('expenses',?,'updated',?,?,?)")
+          .run(Number(assignment.expense_identification),JSON.stringify(prior),JSON.stringify(next),`Vehicle switch for rental #${rentalId}: ${input.reason}`);
+      }
+      postRentalAssignmentExpenseReclassification(db,{rental_identification:rentalId,entity_identification:Number(updated.entity_identification),
+        contract_version:Number(updated.contract_version||1),expense_by_month:assignmentPreview.expense_by_month||[],idempotency_key:`rental-switch:${rentalId}:${previewHash}`,reason:input.reason});
+      updated=db.prepare('SELECT * FROM rentals WHERE identification=?').get(rentalId);
+      postRentalRecognitionThrough(db,updated,new Date().toISOString().slice(0,10));
+      const previousPayments=rentalPaymentSummary(rentalId);
+      const termResult=db.prepare(`INSERT INTO rental_switch_price_terms(rental_identification,contract_version,switch_date,original_vehicle_identification,replacement_vehicle_identification,service_end_date,pricing_mode,rate_cents,adjustment_cents,original_segment_subtotal_cents,replacement_segment_subtotal_cents,contract_delta_cents,reason,preview_hash,actor_name,actor_role)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(rentalId,Number(updated.contract_version||1),input.switch_date,Number(preview.original_vehicle_identification),Number(preview.replacement_vehicle_identification),String(preview.replacement_segment_end_date),input.pricing.mode,
+          input.pricing.rate_cents==null?null:Number(input.pricing.rate_cents),input.pricing.adjustment_cents==null?null:Number(input.pricing.adjustment_cents),Number(preview.original_segment_subtotal_cents),Number(preview.replacement_segment_subtotal_cents),delta,input.reason,previewHash,actorName,actorRole);
+      db.prepare('INSERT INTO rental_adjustments(rental_identification,effective_date,adjustment_type,amount_cents,details,actor_name,actor_role) VALUES (?,?,?,?,?,?,?)')
+        .run(rentalId,input.switch_date,'vehicle_switch_price',delta,JSON.stringify({pricing:input.pricing,original_segment_subtotal_cents:preview.original_segment_subtotal_cents,
+          replacement_segment_subtotal_cents:preview.replacement_segment_subtotal_cents,preview_hash:previewHash}),actorName,actorRole);
+      db.prepare('INSERT INTO rental_contract_events(rental_identification,event_type,effective_date,previous_payload,new_payload,reason,actor_name,actor_role) VALUES (?,?,?,?,?,?,?,?)')
+        .run(rentalId,'vehicle_switch',input.switch_date,JSON.stringify(before),JSON.stringify(updated),input.reason,actorName,actorRole);
+      db.prepare('INSERT INTO rental_authorization_audit(actor_name,actor_role,action,rental_identification,previous_payload,new_payload,reason) VALUES (?,?,\'vehicle_switch_confirmed\',?,?,?,?)')
+        .run(actorName,actorRole,rentalId,JSON.stringify(before),JSON.stringify({rental:updated,preview,paid_before:previousPayments}),input.reason);
+      db.prepare("INSERT INTO source_record_audit(source_type,source_identification,action,previous_payload,new_payload,reason) VALUES ('rental',?,'updated',?,?,?)")
+        .run(rentalId,JSON.stringify(before),JSON.stringify(updated),`Vehicle switch: ${input.reason}`);
+      const journalIds=(db.prepare('SELECT identification FROM journal_entries WHERE identification>? ORDER BY identification').all(journalStart) as any[]).map((row)=>Number(row.identification));
+      const response={rental:updated,preview,summary:rentalPaymentSummary(rentalId),installments:installmentsForRental(rentalId),journal_entry_identifications:journalIds,replayed:false};
+      db.prepare('UPDATE rental_switch_price_terms SET result_payload=? WHERE identification=?').run(JSON.stringify(response),Number(termResult.lastInsertRowid));
+      return response;
+    })();
+    return res.json(result);
+  } catch(error:any) { return res.status(Number(error?.statusCode)||400).json({error:error.message}); }
+});
 app.post('/api/rentals/:identification/assignment-reconciliation/preview', (req,res) => {
   const rentalId=Number(req.params.identification);
   if(!Number.isSafeInteger(rentalId)||rentalId<=0) return res.status(400).json({error:'Rental ID is invalid.'});
@@ -895,7 +1141,7 @@ app.put('/api/availability-blocks/:identification', (req,res) => {
     return res.json(saved);
   } catch(e:any) { return res.status(400).json({error:e.message}); }
 });
-const backupTables=['accounting_entities','accounts','financial_accounts','cars','fleet_availability_blocks','valuations','rentals','rental_assignment_reconciliation_actions','expenses',...insuranceBackupTables,'rental_contract_terms','contract_adjustments','monthly_contract_terms','rental_billing_schedule','rental_mileage_ledger','rental_adjustments','rental_payments','rental_installments','rental_installment_adjustments','rental_payment_allocations','rental_insurance_charges','rental_contract_events','rental_authorization_audit','expense_payments','journal_entries','journal_lines','accounting_review_flags','source_record_audit'];
+const backupTables=['accounting_entities','accounts','financial_accounts','cars','fleet_availability_blocks','valuations','rentals','rental_assignment_reconciliation_actions','rental_switch_price_terms','expenses',...insuranceBackupTables,'rental_contract_terms','contract_adjustments','monthly_contract_terms','rental_billing_schedule','rental_mileage_ledger','rental_adjustments','rental_payments','rental_installments','rental_installment_adjustments','rental_payment_allocations','rental_insurance_charges','rental_contract_events','rental_authorization_audit','expense_payments','journal_entries','journal_lines','accounting_review_flags','source_record_audit'];
 app.get('/api/backup', (_req,res) => {
   const out:any={exportedAt:new Date().toISOString(),version:2,tables:{}};
   for(const table of backupTables) out.tables[table]=db.prepare(`SELECT * FROM ${table}`).all();
@@ -1315,13 +1561,15 @@ app.post('/api/restore', (req,res) => {
   const hasAccounting=Number((db.prepare(`SELECT
     (SELECT COUNT(*) FROM journal_entries)+(SELECT COUNT(*) FROM rental_payments)+(SELECT COUNT(*) FROM expense_payments)+
     (SELECT COUNT(*) FROM contract_adjustments)+(SELECT COUNT(*) FROM rental_contract_terms)+(SELECT COUNT(*) FROM source_record_audit)+
-    (SELECT COUNT(*) FROM rental_assignment_reconciliation_actions) AS count`).get() as any).count)>0;
+    (SELECT COUNT(*) FROM rental_assignment_reconciliation_actions)+(SELECT COUNT(*) FROM rental_switch_price_terms) AS count`).get() as any).count)>0;
   const hasAvailabilityBlocks=Number((db.prepare('SELECT COUNT(*) AS count FROM fleet_availability_blocks').get() as any).count)>0;
   if(input.version!==2&&hasAccounting) return res.status(409).json({error:'This legacy backup does not contain accounting journals or payment history. Export a version 2 backup before restoring.'});
   if(hasAvailabilityBlocks&&(input.version!==2||!Array.isArray(inputTables.fleet_availability_blocks))) return res.status(409).json({error:'This backup does not contain restorable fleet availability blocks. Export a current version 2 backup before restoring.'});
   const hasReconciliationActions=Number((db.prepare('SELECT COUNT(*) AS count FROM rental_assignment_reconciliation_actions').get() as any).count)>0;
   if(input.version===2&&hasReconciliationActions&&!Array.isArray(inputTables.rental_assignment_reconciliation_actions)) return res.status(409).json({error:'This version 2 backup predates rental assignment reconciliation history. Export a current backup before restoring.'});
-  const optionalBackupTables=['fleet_availability_blocks','rental_assignment_reconciliation_actions','insurance_records','insurance_record_audit','insurance_reimbursements','insurance_reimbursement_audit','vehicle_insurance_premiums','rental_insurance_charges','monthly_contract_terms','rental_billing_schedule','rental_mileage_ledger','rental_adjustments','rental_installments','rental_installment_adjustments','rental_payment_allocations','rental_contract_events','rental_authorization_audit'];
+  const hasRentalSwitchTerms=Number((db.prepare('SELECT COUNT(*) AS count FROM rental_switch_price_terms').get() as any).count)>0;
+  if(input.version===2&&hasRentalSwitchTerms&&!Array.isArray(inputTables.rental_switch_price_terms)) return res.status(409).json({error:'This version 2 backup predates rental vehicle-switch price history. Export a current backup before restoring.'});
+  const optionalBackupTables=['fleet_availability_blocks','rental_assignment_reconciliation_actions','rental_switch_price_terms','insurance_records','insurance_record_audit','insurance_reimbursements','insurance_reimbursement_audit','vehicle_insurance_premiums','rental_insurance_charges','monthly_contract_terms','rental_billing_schedule','rental_mileage_ledger','rental_adjustments','rental_installments','rental_installment_adjustments','rental_payment_allocations','rental_contract_events','rental_authorization_audit'];
   if(input.version===2&&backupTables.some((table)=>!Array.isArray(inputTables[table])&&!optionalBackupTables.includes(table))) return res.status(400).json({error:'Accounting backup is incomplete'});
   const backupDir=path.join(dataDir,'backups'); fs.mkdirSync(backupDir,{recursive:true});
   const before:any={exportedAt:new Date().toISOString(),version:2,tables:{}};
@@ -1348,11 +1596,11 @@ app.post('/api/restore', (req,res) => {
       }
     }
     const restore=db.transaction(()=>{
-    const tablesToClear=['rental_assignment_reconciliation_actions','journal_lines','journal_entries','rental_insurance_charges','rental_payment_allocations','rental_installment_adjustments','rental_installments','rental_contract_events','rental_authorization_audit','rental_payments','expense_payments','rental_adjustments','rental_mileage_ledger','rental_billing_schedule','monthly_contract_terms','insurance_reimbursement_audit','insurance_reimbursements','contract_adjustments','rental_contract_terms','insurance_record_audit','insurance_records','vehicle_insurance_premiums','fleet_availability_blocks','source_record_audit','accounting_review_flags','financial_accounts','expenses','rentals','valuations','cars'];
+    const tablesToClear=['rental_assignment_reconciliation_actions','rental_switch_price_terms','journal_lines','journal_entries','rental_insurance_charges','rental_payment_allocations','rental_installment_adjustments','rental_installments','rental_contract_events','rental_authorization_audit','rental_payments','expense_payments','rental_adjustments','rental_mileage_ledger','rental_billing_schedule','monthly_contract_terms','insurance_reimbursement_audit','insurance_reimbursements','contract_adjustments','rental_contract_terms','insurance_record_audit','insurance_records','vehicle_insurance_premiums','fleet_availability_blocks','source_record_audit','accounting_review_flags','financial_accounts','expenses','rentals','valuations','cars'];
       if(input.version===2) tablesToClear.push('accounts','accounting_entities');
       for(const table of tablesToClear) db.prepare(`DELETE FROM ${table}`).run();
       if(input.version===2) {
-        for(const table of ['accounting_entities','accounts','financial_accounts','cars','fleet_availability_blocks','valuations','rentals','rental_assignment_reconciliation_actions','expenses','insurance_records','insurance_record_audit','insurance_reimbursements','insurance_reimbursement_audit','vehicle_insurance_premiums','rental_contract_terms','contract_adjustments','monthly_contract_terms','rental_billing_schedule','rental_mileage_ledger','rental_adjustments','rental_payments','rental_installments','rental_installment_adjustments','rental_payment_allocations','rental_insurance_charges','rental_contract_events','rental_authorization_audit','expense_payments','journal_entries','journal_lines','accounting_review_flags','source_record_audit']) {
+        for(const table of ['accounting_entities','accounts','financial_accounts','cars','fleet_availability_blocks','valuations','rentals','rental_assignment_reconciliation_actions','rental_switch_price_terms','expenses','insurance_records','insurance_record_audit','insurance_reimbursements','insurance_reimbursement_audit','vehicle_insurance_premiums','rental_contract_terms','contract_adjustments','monthly_contract_terms','rental_billing_schedule','rental_mileage_ledger','rental_adjustments','rental_payments','rental_installments','rental_installment_adjustments','rental_payment_allocations','rental_insurance_charges','rental_contract_events','rental_authorization_audit','expense_payments','journal_entries','journal_lines','accounting_review_flags','source_record_audit']) {
           const rows=(inputTables[table]||[]) as Record<string,unknown>[];
           for(const row of rows) {
             if(table==='expenses') { insertExpenseBackupRow(db,row); continue; }

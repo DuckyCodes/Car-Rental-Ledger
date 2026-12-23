@@ -2,6 +2,36 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { validateVehicleAssignments } from "../src/rentalAssignments";
 import { validateRentalAssignmentAvailability } from "../server/vehicleAssignmentValidation";
+import { rentalAssignmentDisplayRows, rentalMatchesVehicleFilter } from "../src/rentalVehicleFilter";
+
+test("rental vehicle filters match any switch segment and record rows show all dated segments", () => {
+  const rental = {
+    identification: 9, vehicle_identification: 1, start_date: "2026-12-01", end_date: "2026-12-11",
+    vehicle_assignments_json: JSON.stringify([
+      { vehicle_identification: 1, start_date: "2026-12-01", end_date: "2026-12-05" },
+      { vehicle_identification: 2, start_date: "2026-12-05", end_date: "2026-12-09" },
+      { vehicle_identification: 3, start_date: "2026-12-09", end_date: "2026-12-11" },
+    ]),
+  };
+  assert.equal(rentalMatchesVehicleFilter(rental, "1"), true);
+  assert.equal(rentalMatchesVehicleFilter(rental, "2"), true);
+  assert.equal(rentalMatchesVehicleFilter(rental, "3"), true);
+  assert.equal(rentalMatchesVehicleFilter(rental, "4"), false);
+  assert.equal(rentalMatchesVehicleFilter(rental, "all"), true);
+  assert.deepEqual(rentalAssignmentDisplayRows(rental).map(({ vehicle_identification, start_date, end_date }) => ({ vehicle_identification, start_date, end_date })), [
+    { vehicle_identification: 1, start_date: "2026-12-01", end_date: "2026-12-05" },
+    { vehicle_identification: 2, start_date: "2026-12-05", end_date: "2026-12-09" },
+    { vehicle_identification: 3, start_date: "2026-12-09", end_date: "2026-12-11" },
+  ]);
+});
+
+test("legacy and malformed rental timelines remain visible under their primary vehicle", () => {
+  const legacy = { identification: 9, vehicle_identification: 1, start_date: "2026-12-01", end_date: "2026-12-11", vehicle_assignments_json: "[]" };
+  const malformed = { ...legacy, vehicle_assignments_json: "not-json" };
+  assert.equal(rentalMatchesVehicleFilter(legacy, "1"), true);
+  assert.equal(rentalMatchesVehicleFilter(malformed, "1"), true);
+  assert.equal(rentalAssignmentDisplayRows(malformed)[0].vehicle_identification, 1);
+});
 
 test("vehicle assignments reject malformed, gapped, overlapping, out-of-range and invalid-vehicle timelines", () => {
   const rental={identification:9,vehicle_identification:1,start_date:"2026-12-01",end_date:"2026-12-11"};

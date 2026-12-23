@@ -47,6 +47,8 @@ export function RentalForm({
   onCancel: () => void;
 }) {
   const reschedulePreview = initial.__calendarReschedulePreview;
+  const existingRental = Number(initial.identification) > 0;
+  const lockExistingAssignments = existingRental && initialAssignmentError(initial) === "";
   const initialFormState = { ...blankRental, ...initial };
   const initialContractAmount =
     initial.contract_amount_cents == null
@@ -173,10 +175,12 @@ export function RentalForm({
         <p>{reschedulePreview.previous_start_date}–{reschedulePreview.previous_end_date} moves to {reschedulePreview.next_start_date}–{reschedulePreview.next_end_date} ({reschedulePreview.day_delta > 0 ? `${reschedulePreview.day_delta} days later` : `${Math.abs(reschedulePreview.day_delta)} days earlier`}). Vehicle segments and recorded distances stay attached to their original assignments.</p>
         <div className="table-panel"><table><thead><tr><th>Vehicle</th><th>Current segment</th><th>Proposed segment</th></tr></thead><tbody>{reschedulePreview.previous_assignments.map((assignment: any, index: number) => <tr key={`${assignment.vehicle_identification}-${index}`}><td>{cars.find((car) => car.identification === Number(assignment.vehicle_identification))?.name || `Vehicle #${assignment.vehicle_identification}`}</td><td>{assignment.start_date}–{assignment.end_date}</td><td>{reschedulePreview.next_assignments[index]?.start_date}–{reschedulePreview.next_assignments[index]?.end_date}</td></tr>)}</tbody></table></div>
       </section>}
+      {existingRental && <p className="field wide">For an existing booking, use the dedicated Switch vehicle action so availability, rate, payments, and the revised contract balance are previewed together. This form can still update segment odometer and distance readings.</p>}
       <Field label="Vehicle">
         <select
           required
           value={d.vehicle_identification}
+          disabled={lockExistingAssignments}
           onChange={(e) => { setAssignmentEdited(true); setAssignmentError(""); set("vehicle_identification", e.target.value); setAssignments((current) => [{ ...(current[0] || {}), vehicle_identification: Number(e.target.value) }, ...current.slice(1)]); }}
         >
           {cars.map((c) => (
@@ -188,14 +192,14 @@ export function RentalForm({
       </Field>
       <div className="field wide"><div className="section-divider">Vehicle assignment timeline</div><p className="cell-sub">Dates use [start, end): the next vehicle starts on the switch date. Enter actual segment distance or odometer readings when known; blank values remain unknown.</p>
         {assignments.map((assignment, index) => <div className="form-grid" key={`assignment-${index}`}>
-          <Field label={index === 0 ? "First vehicle" : `Vehicle ${index + 1}`}><select required value={index === 0 ? d.vehicle_identification : assignment.vehicle_identification} disabled={index === 0} onChange={e => setAssignments(current => current.map((row, rowIndex) => rowIndex === index ? { ...row, vehicle_identification: Number(e.target.value) } : row))}>{cars.map(car => <option key={car.identification} value={car.identification}>{car.name}</option>)}</select></Field>
-          {index > 0 && <Field label="Vehicle starts on"><input type="date" min={d.start_date} max={d.end_date} required value={assignment.start_date} onChange={e => { setAssignmentEdited(true); setAssignmentError(""); setAssignments(current => current.map((row, rowIndex) => rowIndex === index ? { ...row, start_date: e.target.value } : row)); }}/></Field>}
+          <Field label={index === 0 ? "First vehicle" : `Vehicle ${index + 1}`}><select required value={index === 0 ? d.vehicle_identification : assignment.vehicle_identification} disabled={index === 0 || lockExistingAssignments} onChange={e => setAssignments(current => current.map((row, rowIndex) => rowIndex === index ? { ...row, vehicle_identification: Number(e.target.value) } : row))}>{cars.map(car => <option key={car.identification} value={car.identification}>{car.name}</option>)}</select></Field>
+          {index > 0 && <Field label="Vehicle starts on"><input type="date" min={d.start_date} max={d.end_date} required disabled={lockExistingAssignments} value={assignment.start_date} onChange={e => { setAssignmentEdited(true); setAssignmentError(""); setAssignments(current => current.map((row, rowIndex) => rowIndex === index ? { ...row, start_date: e.target.value } : row)); }}/></Field>}
           <Field label="Actual distance for this segment (km; optional)"><NumericInput min="0" step="0.1" value={assignment.kilometres ?? ""} onChange={e => setAssignments(current => current.map((row, rowIndex) => rowIndex === index ? { ...row, kilometres: e.target.value === "" ? null : Number(e.target.value) } : row))}/></Field>
           <Field label="Starting odometer (km; optional)"><NumericInput min="0" step="0.1" value={assignment.start_km ?? ""} onChange={e => setAssignments(current => current.map((row, rowIndex) => rowIndex === index ? { ...row, start_km: e.target.value === "" ? null : Number(e.target.value) } : row))}/></Field>
           <Field label="Ending odometer (km; optional)"><NumericInput min="0" step="0.1" value={assignment.end_km ?? ""} onChange={e => setAssignments(current => current.map((row, rowIndex) => rowIndex === index ? { ...row, end_km: e.target.value === "" ? null : Number(e.target.value) } : row))}/></Field>
-          {index > 0 && <button type="button" className="secondary" onClick={() => setAssignments(current => current.filter((_, rowIndex) => rowIndex !== index))}>Remove this vehicle segment</button>}
+          {index > 0 && !lockExistingAssignments && <button type="button" className="secondary" onClick={() => setAssignments(current => current.filter((_, rowIndex) => rowIndex !== index))}>Remove this vehicle segment</button>}
         </div>)}
-        {cars.length > 1 && <button type="button" className="secondary" onClick={() => { setAssignmentEdited(true); setAssignmentError(""); setAssignments(current => [...current, { vehicle_identification: cars.find(car => car.identification !== Number(current[current.length - 1]?.vehicle_identification))?.identification || cars[0].identification, start_date: "", end_date: d.end_date, start_km: null, end_km: null, kilometres: null }]); }}>Add vehicle switch</button>}
+        {cars.length > 1 && !lockExistingAssignments && <button type="button" className="secondary" onClick={() => { setAssignmentEdited(true); setAssignmentError(""); setAssignments(current => [...current, { vehicle_identification: cars.find(car => car.identification !== Number(current[current.length - 1]?.vehicle_identification))?.identification || cars[0].identification, start_date: "", end_date: d.end_date, start_km: null, end_km: null, kilometres: null }]); }}>Add vehicle switch</button>}
         {assignmentError && <p className="error-banner" role="alert">{assignmentError}</p>}
       </div>
       {d.rental_type !== "monthly" && <Field label="Booking source">

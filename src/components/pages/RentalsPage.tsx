@@ -1,6 +1,6 @@
-import { Metric, Empty, Modal } from "../Ui";
+import { Metric, Empty, Modal, requestModalClose } from "../Ui";
 import { NumericInput } from "../NumericInput";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Activity,
   ArrowDownToLine,
@@ -38,6 +38,9 @@ import { createRentalDuplicateDraft } from "../../rentalDuplicate";
 import { AssignmentReconciliationPanel } from "./AssignmentReconciliationPanel";
 import { normalizeArchivedRentals, type ArchivedRental } from "../../rentalArchive";
 import { archiveRentalBatch, resetRentalSelection, selectionAfterRentalArchive, visibleRentalSelection } from "../../rentalBulkArchive";
+import { rentalAssignmentDisplayRows, rentalMatchesVehicleFilter } from "../../rentalVehicleFilter";
+import { addCalendarDays, findVehiclesAvailableDuring } from "../../fleetCalendar";
+import "./RentalsPage.css";
 
 type PageContext = {
   cars: Car[];
@@ -71,6 +74,7 @@ export function RentalsPage({ context }: { context: PageContext }) {
   const [archiveError, setArchiveError] = useState("");
   const [archiveRefreshError, setArchiveRefreshError] = useState("");
   const [reconcileRental, setReconcileRental] = useState<Rental | null>(null);
+  const [switchRental, setSwitchRental] = useState<Rental | null>(null);
   useEffect(()=>{api<any[]>("/monthly-contracts").then(setMonthlyContracts).catch(()=>setMonthlyContracts([]));},[context.rentals]);
   const monthlyContract=(id:number)=>monthlyContracts.find(row=>Number(row.identification)===id);
   const loadArchivedRentals = async () => {
@@ -175,7 +179,7 @@ export function RentalsPage({ context }: { context: PageContext }) {
   const visibleRentals = [...rentals].filter((r) =>
     (rentalTypeFilter === "all" || (r.rental_type || "short_term") === rentalTypeFilter) &&
     (rentalFrequencyFilter === "all" || Boolean(r.use_weekly_package) === (rentalFrequencyFilter === "weekly")) &&
-    (rentalVehicleFilter === "all" || r.vehicle_identification === Number(rentalVehicleFilter)) &&
+    rentalMatchesVehicleFilter(r, rentalVehicleFilter) &&
     (!rentalCustomerFilter || String(r.renter || "").toLowerCase().includes(rentalCustomerFilter.toLowerCase())) &&
     (rentalSourceFilter === "all" || r.booking_source === rentalSourceFilter) &&
     (!rentalFromFilter || r.end_date >= rentalFromFilter) &&
@@ -312,7 +316,7 @@ export function RentalsPage({ context }: { context: PageContext }) {
                       <strong>{r.renter || "Rental booking"}</strong>
                       <span className="cell-sub">#{r.identification} · {r.rental_type === "monthly" ? "Monthly contract" : r.use_weekly_package ? "Weekly package" : "Daily booking"}</span>
                     </td>
-                    <td>{(() => { try { const assignments=JSON.parse(r.vehicle_assignments_json||"[]"); return assignments.length>1 ? <>{carName(assignments[0].vehicle_identification)}<span className="cell-sub">Switch to {carName(assignments[1].vehicle_identification)} on {assignments[1].start_date}</span></> : carName(r.vehicle_identification); } catch { return carName(r.vehicle_identification); } })()}</td>
+                     <td>{rentalAssignmentDisplayRows(r).map((assignment, index) => <span className="cell-sub rental-assignment-cell" key={`${r.identification}-${assignment.vehicle_identification}-${index}`}><strong>{carName(assignment.vehicle_identification)}</strong><span>{assignment.start_date === assignment.end_date ? `${assignment.start_date} (same-day)` : `${assignment.start_date} – ${assignment.end_date} (end exclusive)`}</span></span>)}</td>
                     <td>
                       {r.start_date}
                       <span className="cell-sub">to {r.end_date}</span>
@@ -341,6 +345,7 @@ export function RentalsPage({ context }: { context: PageContext }) {
                           <Settings2 size={16} />
                         </button>
                         <button type="button" className="secondary compact-button" onClick={() => setReconcileRental(r)} title="Preview a correction to vehicle assignments and posted revenue">Correct vehicle revenue</button>
+                        <button type="button" className="secondary compact-button" onClick={() => setSwitchRental(r)}>Switch vehicle</button>
                         <button
                           className="icon-button"
                           title="Duplicate booking"
@@ -397,7 +402,183 @@ export function RentalsPage({ context }: { context: PageContext }) {
         <RentalPaymentPanel rentalId={paymentRentalId} entities={entities as AccountingEntity[]} onChanged={refresh} />
       </Modal>}
       {reconcileRental && <AssignmentReconciliationPanel rental={reconcileRental} cars={cars} onClose={() => setReconcileRental(null)} onChanged={refresh} />}
+      {switchRental && <RentalSwitchDialog rental={switchRental} cars={cars} rentals={rentals} blocks={context.availabilityBlocks || []} cancelledRentalIds={context.dashboardCashData?.cancelledRentalIds || []} onClose={() => setSwitchRental(null)} onChanged={async () => { setSwitchRental(null); await refresh(); }} />}
       {reimbursementRecord&&<Modal title={`Insurance reimbursements · #${reimbursementRecord.identification}`} onClose={()=>setReimbursementRecord(null)}><InsuranceReimbursementPanel record={reimbursementRecord} onChanged={async()=>{await refresh();}}/></Modal>}
     </>
   );
+}
+
+type SwitchPricingMode = "keep_original" | "daily" | "weekly" | "monthly" | "custom_adjustment" | "complimentary_upgrade" | "discount_credit";
+type RentalSwitchRequest = {
+  switch_date: string;
+  replacement_vehicle_identification: number;
+  original_return_odometer_km?: number | null;
+  replacement_start_odometer_km?: number | null;
+  pricing: { mode: SwitchPricingMode; rate_cents?: number; adjustment_cents?: number };
+  reason: string;
+  expected_contract_version: number;
+};
+type RentalSwitchPreview = {
+  preview_hash: string;
+  expected_contract_version: number;
+  proposed_vehicle_assignments: Array<{ vehicle_identification: number; start_date: string; end_date: string }>;
+  original_vehicle_identification: number;
+  replacement_vehicle_identification: number;
+  original_segment_start_date: string;
+  original_segment_end_date: string;
+  replacement_segment_start_date: string;
+  replacement_segment_end_date: string;
+  original_rate_basis: string;
+  original_rate_cents: number;
+  replacement_rate_cents: number | null;
+  original_segment_subtotal_cents: number;
+  replacement_segment_subtotal_cents: number;
+  previous_contract_total_cents: number;
+  revised_contract_total_cents: number;
+  contract_delta_cents: number;
+  total_received_cents: number;
+  total_refunded_cents: number;
+  previous_balance_cents: number;
+  updated_balance_cents: number;
+  updated_overpaid_cents: number;
+  unapplied_monthly_credit_cents?: number;
+  availability: { available: boolean; conflicts: string[] };
+  blockers: string[];
+  unchanged_charges_note: string;
+};
+
+function assignmentForDate(rental: Rental, date: string) {
+  const rows = rentalAssignmentDisplayRows(rental);
+  return rows.find((row) => row.start_date <= date && date < row.end_date) || null;
+}
+
+function initialSwitchDate(rental: Rental) {
+  const lastServiceDate = addCalendarDays(rental.end_date, -1);
+  const now = today();
+  if (rental.start_date <= now && now <= lastServiceDate) return now;
+  return rental.start_date < lastServiceDate ? addCalendarDays(rental.start_date, 1) : rental.start_date;
+}
+
+function RentalSwitchDialog({ rental, cars, rentals, blocks, cancelledRentalIds, onClose, onChanged }: {
+  rental: Rental;
+  cars: Car[];
+  rentals: Rental[];
+  blocks: Array<{ vehicle_identification: number; start_date: string; end_date: string; status: "active" | "cancelled" }>;
+  cancelledRentalIds: number[];
+  onClose: () => void;
+  onChanged: () => Promise<void>;
+}) {
+  const [switchDate, setSwitchDate] = useState(() => initialSwitchDate(rental));
+  const [replacementId, setReplacementId] = useState(0);
+  const [originalReturnOdometer, setOriginalReturnOdometer] = useState("");
+  const [replacementStartOdometer, setReplacementStartOdometer] = useState("");
+  const [pricingMode, setPricingMode] = useState<SwitchPricingMode>("keep_original");
+  const [rate, setRate] = useState("");
+  const [adjustment, setAdjustment] = useState("");
+  const [reason, setReason] = useState("");
+  const [preview, setPreview] = useState<RentalSwitchPreview | null>(null);
+  const [confirmed, setConfirmed] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const previewRevision = useRef(0);
+  const lastServiceDate = addCalendarDays(rental.end_date, -1);
+  const currentAssignment = assignmentForDate(rental, switchDate);
+  const currentVehicleId = currentAssignment?.vehicle_identification ?? 0;
+  const replacementEndDate = currentAssignment?.end_date || rental.end_date;
+  const cancellationIds = new Set<number>(cancelledRentalIds.map(Number));
+  const availabilityEndDate = addCalendarDays(replacementEndDate, -1);
+  const availability = currentAssignment && switchDate <= availabilityEndDate ? findVehiclesAvailableDuring({
+    cars,
+    rentals: rentals.filter((row) => row.identification !== rental.identification),
+    blocks,
+    cancelledRentalIds: cancellationIds,
+    start: switchDate,
+    through: availabilityEndDate,
+  }).availableVehicleIds.filter((id) => id !== currentVehicleId) : [];
+  const offeredIds = availability;
+
+  useEffect(() => {
+    if (!offeredIds.includes(replacementId)) setReplacementId(offeredIds[0] || 0);
+  }, [offeredIds.join(","), replacementId]);
+
+  const buildRequest = (): RentalSwitchRequest => ({
+    switch_date: switchDate,
+    replacement_vehicle_identification: replacementId,
+    original_return_odometer_km: originalReturnOdometer === "" ? null : Number(originalReturnOdometer),
+    replacement_start_odometer_km: replacementStartOdometer === "" ? null : Number(replacementStartOdometer),
+    pricing: {
+      mode: pricingMode,
+      ...(["daily", "weekly", "monthly"].includes(pricingMode) ? { rate_cents: Math.round(Number(rate || 0) * 100) } : {}),
+      ...(["custom_adjustment", "discount_credit"].includes(pricingMode) ? { adjustment_cents: Math.round(Number(adjustment || 0) * 100) } : {}),
+    },
+    reason: reason.trim(),
+    expected_contract_version: Number((rental as Rental & { contract_version?: number }).contract_version || 1),
+  });
+
+  const update = (setter: (value: any) => void) => (value: any) => {
+    previewRevision.current += 1;
+    setter(value);
+    setPreview(null);
+    setConfirmed(false);
+    setError("");
+  };
+  const requestPreview = async (event: React.FormEvent) => {
+    event.preventDefault();
+    const revision = ++previewRevision.current;
+    const request = buildRequest();
+    setBusy(true); setError(""); setPreview(null); setConfirmed(false);
+    try {
+      const result = await api<RentalSwitchPreview>(`/rentals/${rental.identification}/switch/preview`, { method: "POST", body: JSON.stringify(request) });
+      if (previewRevision.current === revision) setPreview(result);
+    } catch (requestError: any) {
+      if (previewRevision.current === revision) setError(requestError.message || "Could not preview the vehicle switch.");
+    } finally { setBusy(false); }
+  };
+  const confirmSwitch = async () => {
+    if (!preview || !confirmed || !preview.availability.available || preview.availability.conflicts.length > 0 || preview.blockers.length > 0) return;
+    setBusy(true); setError("");
+    try {
+      await api(`/rentals/${rental.identification}/switch/confirm`, { method: "POST", body: JSON.stringify({ ...buildRequest(), preview_hash: preview.preview_hash, confirm_contract_change: true }) });
+      await onChanged();
+    } catch (requestError: any) {
+      setError(requestError.message || "Could not confirm the vehicle switch.");
+    } finally { setBusy(false); }
+  };
+  const carLabel = (id: number) => cars.find((car) => car.identification === id)?.name || `Vehicle #${id}`;
+  const dollars = (cents: number) => money(Number(cents || 0) / 100);
+
+  return <Modal title={`Switch vehicle · ${rental.renter || `Rental #${rental.identification}`}`} onClose={onClose}>
+    <form className="form-grid rental-switch-form" onSubmit={requestPreview}>
+      <p className="field wide">Review availability and the contract impact before saving. Payments already received are not changed.</p>
+      <label>Effective switch date<input type="date" required min={rental.start_date} max={lastServiceDate} value={switchDate} onChange={(event) => update(setSwitchDate)(event.target.value)} /></label>
+      <label>Current vehicle<input readOnly value={currentAssignment ? carLabel(currentVehicleId) : "No valid assignment on this date"} /></label>
+      <label>Replacement vehicle<select required value={replacementId || ""} onChange={(event) => update(setReplacementId)(Number(event.target.value))} disabled={!offeredIds.length}><option value="">{offeredIds.length ? "Choose a vehicle" : "No vehicles available for the remaining period"}</option>{offeredIds.map((id) => <option value={id} key={id}>{carLabel(id)}</option>)}</select></label>
+      <label>Original vehicle return odometer (km; optional)<input type="number" min="0" step="0.1" value={originalReturnOdometer} onChange={(event) => update(setOriginalReturnOdometer)(event.target.value)} /></label>
+      <label>Replacement vehicle starting odometer (km; optional)<input type="number" min="0" step="0.1" value={replacementStartOdometer} onChange={(event) => update(setReplacementStartOdometer)(event.target.value)} /></label>
+      <p className="field wide">Remaining assigned period: {switchDate || "Choose a date"} to {replacementEndDate} (end date exclusive). A later existing switch remains in place.</p>
+      <label>Replacement pricing<select value={pricingMode} onChange={(event) => update(setPricingMode)(event.target.value as SwitchPricingMode)}>
+        <option value="keep_original">Keep original contract price</option><option value="daily">New daily rate</option><option value="weekly">New weekly rate</option><option value="monthly">New monthly rate</option><option value="custom_adjustment">Custom price adjustment</option><option value="complimentary_upgrade">Complimentary upgrade</option><option value="discount_credit">Discount or credit</option>
+      </select></label>
+      {["daily", "weekly", "monthly"].includes(pricingMode) && <label>Agreed {pricingMode} rate (CAD)<input type="number" min="0" step="0.01" required value={rate} onChange={(event) => update(setRate)(event.target.value)} /></label>}
+      {["custom_adjustment", "discount_credit"].includes(pricingMode) && <label>{pricingMode === "discount_credit" ? "Discount / credit (CAD; enter a negative amount)" : "Custom adjustment (CAD; positive charge, negative credit)"}<input type="number" step="0.01" required value={adjustment} onChange={(event) => update(setAdjustment)(event.target.value)} /></label>}
+      <label className="field wide">Reason for switch / price agreement<textarea required minLength={8} maxLength={500} value={reason} onChange={(event) => update(setReason)(event.target.value)} /><small>Enter at least 8 characters, including the agreed price decision.</small></label>
+      {error && <p className="error-banner field wide" role="alert">{error}</p>}
+      <div className="field wide rental-switch-actions"><button type="submit" className="primary" disabled={busy || !replacementId || !currentAssignment || reason.trim().length < 8 || switchDate < rental.start_date || switchDate > lastServiceDate}>{busy ? "Calculating…" : "Preview switch and price"}</button><button type="button" className="secondary" onClick={() => requestModalClose()} disabled={busy}>Cancel</button></div>
+      {preview && <section className="panel field wide rental-switch-preview" aria-label="Vehicle switch financial and availability preview">
+        <h3>Switch and contract impact preview</h3>
+        <div className="table-panel"><table><thead><tr><th>Segment</th><th>Vehicle / period</th><th>Rate</th><th>Subtotal</th></tr></thead><tbody>
+          <tr><th scope="row">Original</th><td>{carLabel(preview.original_vehicle_identification)} · {preview.original_segment_start_date}–{preview.original_segment_end_date}</td><td>{dollars(preview.original_rate_cents)} / {preview.original_rate_basis}</td><td>{dollars(preview.original_segment_subtotal_cents)}</td></tr>
+          <tr><th scope="row">Replacement</th><td>{carLabel(preview.replacement_vehicle_identification)} · {preview.replacement_segment_start_date}–{preview.replacement_segment_end_date}</td><td>{preview.replacement_rate_cents == null ? "Original contract allocation" : `${dollars(preview.replacement_rate_cents)} / ${pricingMode}`}</td><td>{dollars(preview.replacement_segment_subtotal_cents)}</td></tr>
+        </tbody></table></div>
+        <div className="metrics"><div className="metric-card"><span>Previous contract total</span><strong>{dollars(preview.previous_contract_total_cents)}</strong></div><div className="metric-card"><span>Revised contract total</span><strong>{dollars(preview.revised_contract_total_cents)}</strong></div><div className="metric-card"><span>Additional charge / credit</span><strong>{dollars(preview.contract_delta_cents)}</strong></div><div className="metric-card"><span>Payments received</span><strong>{dollars(preview.total_received_cents)}</strong><small>Refunds recorded: {dollars(preview.total_refunded_cents)}</small></div><div className="metric-card"><span>Outstanding before</span><strong>{dollars(preview.previous_balance_cents)}</strong></div><div className="metric-card"><span>Outstanding after</span><strong>{dollars(preview.updated_balance_cents)}</strong>{preview.updated_overpaid_cents > 0 && <small>Overpaid / credit: {dollars(preview.updated_overpaid_cents)}</small>}</div></div>
+        <p>{pricingMode === "keep_original" || pricingMode === "complimentary_upgrade" ? "Replacement segment keeps the existing contract price." : pricingMode === "custom_adjustment" || pricingMode === "discount_credit" ? "The agreed adjustment applies to the replacement segment base price." : `Replacement segment uses the agreed ${pricingMode} rate, with its service-period calculation shown above.`}</p>
+        {preview.unchanged_charges_note && <p>{preview.unchanged_charges_note}</p>}
+        {Number(preview.unapplied_monthly_credit_cents || 0) > 0 && <p className="hint-box">Monthly credit beyond unpaid installments: {dollars(Number(preview.unapplied_monthly_credit_cents))}. Paid installment and payment history stays unchanged; the revised contract balance is shown above.</p>}
+        <p>Vehicles passing the local availability search for this period: {offeredIds.map(carLabel).join(", ") || "None"}. The server rechecks availability before confirmation.</p>
+        {(preview.availability.conflicts.length > 0 || preview.blockers.length > 0 || !preview.availability.available) && <div className="error-banner" role="alert"><strong>Switch cannot be confirmed</strong><ul>{[...preview.availability.conflicts, ...preview.blockers].map((conflict, index) => <li key={`${index}-${conflict}`}>{conflict}</li>)}</ul></div>}
+        <label className="rental-switch-confirm"><input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} />I reviewed the availability and revised contract total and confirm this switch.</label>
+        <div className="rental-switch-actions"><button type="button" className="primary" onClick={() => void confirmSwitch()} disabled={busy || !confirmed || !preview.availability.available || preview.availability.conflicts.length > 0 || preview.blockers.length > 0}>{busy ? "Saving…" : "Confirm vehicle switch and price"}</button><button type="button" className="secondary" onClick={() => { setPreview(null); setConfirmed(false); }} disabled={busy}>Edit switch</button></div>
+      </section>}
+    </form>
+  </Modal>;
 }

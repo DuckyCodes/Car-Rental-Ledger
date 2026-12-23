@@ -1,6 +1,19 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { archiveRentalBatch, resetRentalSelection, selectionAfterRentalArchive, visibleRentalSelection } from "../src/rentalBulkArchive";
+
+test("existing rentals use the dedicated preview-confirm vehicle switch and lock generic assignment edits", () => {
+  const page = readFileSync(new URL("../src/components/pages/RentalsPage.tsx", import.meta.url), "utf8");
+  const form = readFileSync(new URL("../src/components/forms/RentalForm.tsx", import.meta.url), "utf8");
+  assert.match(page, /Switch vehicle/);
+  assert.match(page, /\/rentals\/\$\{rental\.identification\}\/switch\/preview/);
+  assert.match(page, /\/rentals\/\$\{rental\.identification\}\/switch\/confirm/);
+  assert.match(page, /confirm_contract_change: true/);
+  assert.match(page, /payments already received are not changed/i);
+  assert.match(form, /For an existing booking, use the dedicated Switch vehicle action/);
+  assert.match(form, /disabled=\{index === 0 \|\| lockExistingAssignments\}/);
+});
 
 test("rental archive deduplicates IDs and reports partial failures by rental", async () => {
   const attempted: number[] = [];

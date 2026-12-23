@@ -183,7 +183,31 @@ export function installAccountingSchema(db: Database.Database) {
         adjustment_reason TEXT NOT NULL DEFAULT '',
         created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
       );
+      CREATE TABLE IF NOT EXISTS rental_switch_price_terms (
+        identification INTEGER PRIMARY KEY,
+        rental_identification INTEGER NOT NULL REFERENCES rentals(identification),
+        contract_version INTEGER NOT NULL,
+        switch_date TEXT NOT NULL,
+        original_vehicle_identification INTEGER NOT NULL,
+        replacement_vehicle_identification INTEGER NOT NULL,
+        service_end_date TEXT NOT NULL,
+        pricing_mode TEXT NOT NULL CHECK(pricing_mode IN ('keep_original','daily','weekly','monthly','custom_adjustment','complimentary_upgrade','discount_credit')),
+        rate_cents INTEGER,
+        adjustment_cents INTEGER,
+        original_segment_subtotal_cents INTEGER NOT NULL,
+        replacement_segment_subtotal_cents INTEGER NOT NULL,
+        contract_delta_cents INTEGER NOT NULL,
+        reason TEXT NOT NULL,
+        preview_hash TEXT NOT NULL,
+        actor_name TEXT NOT NULL DEFAULT '',
+        actor_role TEXT NOT NULL DEFAULT '',
+        result_payload TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE(rental_identification,preview_hash)
+      );
     `);
+
+    addColumn(db, "rental_switch_price_terms", "result_payload", "TEXT NOT NULL DEFAULT ''");
 
     for (const [table, column, definition] of [
       ["cars", "owner_entity_identification", "INTEGER REFERENCES accounting_entities(identification)"],
@@ -430,6 +454,34 @@ export function adjustRentalContract(db: Database.Database, input: any) {
     .run(rentalId,JSON.stringify(rental),JSON.stringify(updated),`Contract adjustment: ${reason}`);
   postRentalRecognitionThrough(db,updated,new Date().toISOString().slice(0,10));
   return {rental:updated,adjustment:db.prepare("SELECT * FROM contract_adjustments WHERE identification=last_insert_rowid()").get()};
+}
+
+/** Append a dated rental price adjustment without rewriting prior recognition journals. */
+export function appendRentalSwitchContractAdjustment(db: Database.Database, input: {
+  rental_identification: number; effective_date: string; service_end_date?: string; delta_cents: number; reason: string;
+}) {
+  const rentalId = Number(input.rental_identification);
+  const rental = db.prepare("SELECT * FROM rentals WHERE identification=? AND deleted_at IS NULL").get(rentalId) as any;
+  if (!rental || rental.accounting_review_status !== "confirmed" || !rental.entity_identification || rental.contract_amount_cents == null || !Number.isSafeInteger(Number(rental.contract_amount_cents)))
+    throw new Error("Confirm the rental entity and contract amount before changing switch pricing.");
+  const serviceEnd = input.service_end_date || String(rental.end_date);
+  if (!validDate(input.effective_date) || input.effective_date < rental.start_date || input.effective_date >= serviceEnd || serviceEnd > rental.end_date)
+    throw new Error("Switch pricing date must be inside the rental service period.");
+  const delta = Number(input.delta_cents);
+  if (!Number.isSafeInteger(delta)) throw new Error("Switch price change must be whole cents.");
+  if (!delta) return db.prepare("SELECT * FROM rentals WHERE identification=?").get(rentalId) as any;
+  const reason = String(input.reason || "").trim();
+  if (reason.length < 8) throw new Error("Explain the agreed vehicle-switch price change.");
+  const newTotal = Number(rental.contract_amount_cents) + delta;
+  if (newTotal < 0) throw new Error("Switch price change cannot make the contract total negative.");
+  // Switch prices can change historically. Recognition is recalculated below via
+  // append-only journal deltas, and the payment ledger remains untouched.
+  db.prepare("INSERT INTO contract_adjustments(rental_identification,effective_date,delta_cents,reason) VALUES (?,?,?,?)")
+    .run(rentalId, input.effective_date, delta, reason);
+  db.prepare(`INSERT INTO rental_contract_terms(rental_identification,effective_date,service_start_date,service_end_date,amount_cents,adjustment_reason)
+    VALUES (?,?,?,?,?,?)`).run(rentalId, input.effective_date, input.effective_date, serviceEnd, delta, reason);
+  db.prepare("UPDATE rentals SET contract_amount_cents=?,contract_version=contract_version+1 WHERE identification=?").run(newTotal, rentalId);
+  return db.prepare("SELECT * FROM rentals WHERE identification=?").get(rentalId) as any;
 }
 
 const accountCodeForFinancialAccount = (

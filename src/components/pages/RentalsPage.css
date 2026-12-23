@@ -1,0 +1,16 @@
+.rental-assignment-cell{display:flex;flex-direction:column;gap:2px;margin:0 0 7px;white-space:nowrap}
+.rental-switch-form{max-height:min(78vh,760px);overflow:auto;padding:2px 4px}
+.rental-switch-preview{display:grid;gap:12px}
+.rental-switch-preview h3,.rental-switch-preview p{margin:0}
+.rental-switch-preview .table-panel{max-height:240px;overflow:auto}
+.rental-switch-preview table{min-width:570px;width:100%;border-collapse:collapse}
+.rental-switch-preview th,.rental-switch-preview td{padding:8px;text-align:left;border-bottom:1px solid #e7edf2}
+.rental-switch-preview .metrics{grid-template-columns:repeat(3,minmax(0,1fr))}
+.rental-switch-preview .metric-card{display:flex;flex-direction:column;align-items:flex-start;gap:6px;min-height:78px}
+.rental-switch-preview .metric-card span{font-size:11px;color:#718096;line-height:1.4}
+.rental-switch-preview .metric-card strong{font-size:18px;line-height:1.2;white-space:normal;overflow-wrap:anywhere}
+.rental-switch-preview .metric-card small{font-size:10px;line-height:1.4}
+.rental-switch-confirm{display:flex;align-items:flex-start;gap:9px;line-height:1.5}
+.rental-switch-confirm input{margin-top:3px}
+.rental-switch-actions{display:flex;flex-wrap:wrap;gap:8px}
+@media(max-width:650px){.rental-switch-form{max-height:82vh}.rental-switch-preview .metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.rental-switch-actions>*{flex:1 1 100%}}
