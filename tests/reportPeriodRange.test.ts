@@ -27,5 +27,7 @@ test("future-period completed days exclude future bookings and cap active rental
   const periodEnd = "2027-03-31";
   const asOf = "2027-02-15";
   assert.equal(completedRentalDaysInPeriod("2027-03-10", "2027-03-12", periodStart, periodEnd, asOf), 0);
-  assert.equal(completedRentalDaysInPeriod("2027-02-12", "2027-02-20", periodStart, periodEnd, asOf), 4);
+  assert.equal(completedRentalDaysInPeriod("2027-02-12", "2027-02-20", periodStart, periodEnd, asOf), 3);
+  assert.equal(completedRentalDaysInPeriod("2027-02-12", "2027-03-01", "2027-02-01", "2027-02-28", "2027-03-10"), 17);
+  assert.equal(completedRentalDaysInPeriod("2027-02-13", "2027-03-01", "2027-02-01", "2027-02-28", "2027-03-10"), 16);
 });

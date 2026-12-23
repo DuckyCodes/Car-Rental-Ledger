@@ -27,7 +27,7 @@ export function monthRangeBounds(range: MonthRange): { startDate: string; endDat
   return { startDate: `${range.startMonth}-01`, endDate: new Date(Date.UTC(year, month, 0)).toISOString().slice(0, 10) };
 }
 
-/** Count elapsed rental service days in a report window, capped at the as-of date. */
+/** Count service days in an inclusive report window, capped before the as-of date. */
 export function completedRentalDaysInPeriod(
   rentalStart: string,
   rentalEnd: string,
@@ -37,7 +37,7 @@ export function completedRentalDaysInPeriod(
 ): number {
   const dayAfter = (date: string) => new Date(Date.parse(`${date}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
   const start = rentalStart > periodStart ? rentalStart : periodStart;
-  const endCandidates = [rentalEnd, dayAfter(periodEnd), dayAfter(asOfDate)];
+  const endCandidates = [rentalEnd, dayAfter(periodEnd), asOfDate];
   const end = endCandidates.sort()[0];
   if (end <= start) return 0;
   return Math.floor((Date.parse(`${end}T00:00:00Z`) - Date.parse(`${start}T00:00:00Z`)) / 86_400_000);
