@@ -568,13 +568,15 @@ export function buildRentalAssignmentReconciliationPreview(
     if (targetVehicleId == null) blockers.push(`Linked expense #${expense.identification} (${serviceDate || "no service date"}) falls outside the proposed assignment timeline; its vehicle attribution cannot be inferred.`);
     const category = String(expense.category || "").toLowerCase();
     const treatment = String(expense.treatment || "").toLowerCase();
-    if (treatment === "capital" || treatment === "loan_principal" || treatment === "shareholder_advance" || category.includes("finance payment"))
-      blockers.push(`Linked expense #${expense.identification} uses capital/debt financing treatment and needs a separate asset or debt reconciliation.`);
+    if (treatment === "capital")
+      blockers.push(`Linked expense #${expense.identification} capitalizes an asset. Rental assignment history does not establish which vehicle received the improvement, and there is no asset subledger allocation to preserve; this correction stays blocked until that allocation is recorded explicitly.`);
+    if (treatment === "loan_principal" || treatment === "shareholder_advance" || category.includes("finance payment"))
+      blockers.push(`Linked expense #${expense.identification} affects financing or shareholder balances. Rental assignment history does not establish which vehicle owns the financed balance, so cash, principal, and liability attribution stay unchanged until an explicit debt allocation is available.`);
     if (category.includes("insurance") || treatment === "insurance_reimbursement")
-      blockers.push(`Linked expense #${expense.identification} is insurance-related and needs its coverage/reimbursement records reconciled separately.`);
+      blockers.push(`Linked expense #${expense.identification} is insurance-related. Its insurance record has one vehicle for the full coverage period, and reimbursement postings reuse that vehicle attribution; this correction stays blocked until coverage and reimbursement amounts can be allocated across the dated vehicle segments with an audit trail.`);
     const insuranceLink = db.prepare("SELECT identification FROM insurance_records WHERE expense_identification=? OR reimbursement_expense_identification=? LIMIT 1")
       .get(Number(expense.identification), Number(expense.identification));
-    if (insuranceLink) blockers.push(`Linked expense #${expense.identification} is attached to an insurance record; reconcile the insurance coverage record before changing its vehicle attribution.`);
+    if (insuranceLink) blockers.push(`Linked expense #${expense.identification} is attached to an insurance record. The record stores one vehicle for its full coverage period and its reimbursements reuse that attribution; this correction stays blocked until a dated coverage allocation and audit trail exist.`);
 
     const postedExpenseRows = db.prepare(`SELECT jl.identification AS journal_line_identification,jl.journal_entry_identification,
         je.entry_date,je.entity_identification,je.source_type,je.source_identification,je.idempotency_key,

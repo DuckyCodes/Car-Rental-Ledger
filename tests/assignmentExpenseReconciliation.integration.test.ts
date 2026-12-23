@@ -158,7 +158,38 @@ test("assignment reconciliation moves linked P&L expense by service date and lea
     { vehicle_identification: car1, start_date: secondRentalStart, end_date: "2026-05-06" },
     { vehicle_identification: car2, start_date: "2026-05-06", end_date: secondRentalEnd },
   ]);
+  const beforeCapitalPreview = (await request("/api/backup")).value;
   const blocked = await send(`/api/rentals/${secondId}/assignment-reconciliation/preview`, "POST", { vehicle_assignments_json: secondProposed });
   assert.equal(blocked.status, 200, JSON.stringify(blocked.value));
-  assert.ok(blocked.value.blockers.some((reason: string) => reason.includes("capital/debt financing")));
+  assert.ok(blocked.value.blockers.some((reason: string) => reason.includes("capitalizes an asset") && reason.includes("asset subledger allocation")));
+  assert.deepEqual((await request("/api/backup")).value.tables.journal_entries, beforeCapitalPreview.tables.journal_entries, "blocked capital preview must not post any history");
+
+  const thirdRentalStart = "2026-06-01", thirdRentalEnd = "2026-06-11";
+  const thirdRental = await send("/api/rentals", "POST", { rental_type: "short_term", vehicle_identification: car1,
+    vehicle_assignments_json: JSON.stringify([{ vehicle_identification: car1, start_date: thirdRentalStart, end_date: thirdRentalEnd }]),
+    renter: "Synthetic insurance renter", booking_source: "Direct", start_date: thirdRentalStart, end_date: thirdRentalEnd,
+    start_km: 0, end_km: 0, daily_rate: 100, direct_total_income: 1000, entity_identification: 1,
+    accounting_review_status: "confirmed", contract_amount_cents: 100_000 });
+  assert.equal(thirdRental.status, 200, JSON.stringify(thirdRental.value));
+  const thirdId = Number(thirdRental.value.identification);
+  const insuranceExpense = await send("/api/expenses", "POST", { vehicle_identification: car1, rental_identification: thirdId,
+    date: "2026-06-01", incurred_date: "2026-06-01", category: "Commercial insurance", description: "Synthetic linked insurance",
+    amount: 200, treatment: "operating", entity_identification: 1, accounting_review_status: "confirmed" });
+  assert.equal(insuranceExpense.status, 200, JSON.stringify(insuranceExpense.value));
+  const insuranceRecord = await send("/api/insurance-records", "POST", { vehicle_identification: car1, rental_identification: thirdId,
+    period_start: "2026-06-01", period_end: "2026-06-30", coverage_start: "2026-06-01", coverage_end: "2026-06-30",
+    provider: "Synthetic insurer", policy_reference: "SYNTHETIC-POLICY", amount_cents: 20_000,
+    responsibility: "company", expense_identification: Number(insuranceExpense.value.identification), reimbursement_expected_cents: 10_000 });
+  assert.equal(insuranceRecord.status, 200, JSON.stringify(insuranceRecord.value));
+  const beforeInsurancePreview = (await request("/api/backup")).value;
+  const insuranceProposed = JSON.stringify([
+    { vehicle_identification: car1, start_date: thirdRentalStart, end_date: "2026-06-06" },
+    { vehicle_identification: car2, start_date: "2026-06-06", end_date: thirdRentalEnd },
+  ]);
+  const insuranceBlocked = await send(`/api/rentals/${thirdId}/assignment-reconciliation/preview`, "POST", { vehicle_assignments_json: insuranceProposed });
+  assert.equal(insuranceBlocked.status, 200, JSON.stringify(insuranceBlocked.value));
+  assert.ok(insuranceBlocked.value.blockers.some((reason: string) => reason.includes("one vehicle for the full coverage period") && reason.includes("coverage and reimbursement amounts")));
+  const afterInsurancePreview = (await request("/api/backup")).value;
+  assert.deepEqual(afterInsurancePreview.tables.insurance_records, beforeInsurancePreview.tables.insurance_records);
+  assert.deepEqual(afterInsurancePreview.tables.journal_entries, beforeInsurancePreview.tables.journal_entries, "blocked insurance preview must not post any history");
 });
