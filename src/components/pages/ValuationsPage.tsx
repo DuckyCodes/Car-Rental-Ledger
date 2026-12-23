@@ -29,6 +29,7 @@ import {
 } from "recharts";
 import { today, money, num, dateDiff, monthKey, API } from "../../model";
 import type { Car, Rental, Expense, Valuation } from "../../model";
+import { archiveValuationBatch, selectionAfterValuationArchive, visibleValuationSelection } from "../../valuationBulkArchive";
 
 type PageContext = {
   cars: Car[];
@@ -46,6 +47,12 @@ export function ValuationsPage({ context }: { context: PageContext }) {
   const [archivedValuationsLoaded, setArchivedValuationsLoaded] = useState(false);
   const [archivedValuationsError, setArchivedValuationsError] = useState("");
   const [restoringValuationId, setRestoringValuationId] = useState<number | null>(null);
+  const [selectedValuationIds, setSelectedValuationIds] = useState<Set<number>>(() => new Set());
+  const [archivingValuations, setArchivingValuations] = useState(false);
+  const [archiveSummary, setArchiveSummary] = useState("");
+  const [archiveError, setArchiveError] = useState("");
+  const [archiveRefreshError, setArchiveRefreshError] = useState("");
+  const [archivedValuationsOpen, setArchivedValuationsOpen] = useState(false);
   const {
     month,
     monthRentals,
@@ -59,7 +66,6 @@ export function ValuationsPage({ context }: { context: PageContext }) {
     setTab,
     openNew,
     openEdit,
-    remove,
     carName,
     depreciationCar,
     depreciationChartData,
@@ -136,6 +142,42 @@ export function ValuationsPage({ context }: { context: PageContext }) {
     } catch (error: any) { setArchivedValuationsError(error.message || "Could not restore this valuation."); }
     finally { setRestoringValuationId(null); }
   };
+  const selectedVisibleValuationIds = visibleValuationSelection(valuations.map((valuation) => valuation.identification), selectedValuationIds);
+  const allVisibleValuationsSelected = valuations.length > 0 && selectedVisibleValuationIds.length === valuations.length;
+  const runValuationArchive = async (identifications: number[]) => {
+    setArchivingValuations(true);
+    setArchiveSummary("");
+    setArchiveError("");
+    setArchiveRefreshError("");
+    try {
+      const result = await archiveValuationBatch(identifications, (identification) =>
+        api(`/valuations/${identification}`, { method: "DELETE" }),
+      );
+      setSelectedValuationIds((current) => selectionAfterValuationArchive(current, result.archived));
+      setArchiveSummary(`${result.archived.length} valuation${result.archived.length === 1 ? "" : "s"} archived.${result.failed.length ? ` ${result.failed.length} could not be archived.` : ""}`);
+      setArchiveError(result.failed.map((failure) => `Valuation #${failure.identification}: ${failure.error}`).join(" "));
+      if (result.archived.length > 0) {
+        try {
+          await refresh();
+          if (archivedValuationsOpen) await loadArchivedValuations();
+        } catch (error: any) {
+          setArchiveRefreshError(error.message || "Archived valuations, but the ledger could not refresh.");
+        }
+      }
+    } finally {
+      setArchivingValuations(false);
+    }
+  };
+  const archiveSelectedValuations = async () => {
+    if (selectedVisibleValuationIds.length === 0) return;
+    const identifiers = selectedVisibleValuationIds.map((id) => `#${id}`).join(", ");
+    if (!window.confirm(`Archive ${selectedVisibleValuationIds.length} selected valuation${selectedVisibleValuationIds.length === 1 ? "" : "s"}: ${identifiers}? This archives only valuation history. Vehicle records and accounting journals will not change, and you can restore valuations later.`)) return;
+    await runValuationArchive(selectedVisibleValuationIds);
+  };
+  const archiveSingleValuation = async (identification: number) => {
+    if (!window.confirm(`Archive valuation #${identification}? This archives only valuation history. Vehicle records and accounting journals will not change, and you can restore this valuation later.`)) return;
+    await runValuationArchive([identification]);
+  };
   return (
     <>
       <div className="toolbar">
@@ -162,7 +204,7 @@ export function ValuationsPage({ context }: { context: PageContext }) {
           </p>
         </div>
       </div>
-      <details className="panel secondary-workflows" onToggle={(event) => { if (event.currentTarget.open) void loadArchivedValuations(); }}>
+      <details className="panel secondary-workflows" onToggle={(event) => { const open = event.currentTarget.open; setArchivedValuationsOpen(open); if (open) void loadArchivedValuations(); }}>
         <summary>Recently deleted valuations</summary>
         <div className="secondary-workflows-content">
           <p>Restore an archived valuation entry. This does not change the vehicle record or accounting journals.</p>
@@ -174,17 +216,30 @@ export function ValuationsPage({ context }: { context: PageContext }) {
           </tbody></table></div>}
         </div>
       </details>
+      {valuations.length > 0 && <div className="expense-bulk-tools" role="group" aria-label="Bulk valuation actions">
+        <button type="button" className="secondary compact-button" disabled={archivingValuations} onClick={() => setSelectedValuationIds(allVisibleValuationsSelected ? new Set() : new Set(valuations.map((valuation) => valuation.identification)))}>
+          {allVisibleValuationsSelected ? "Clear selection" : "Select all valuations"}
+        </button>
+        <span aria-live="polite">{selectedVisibleValuationIds.length} of {valuations.length} valuations selected</span>
+        <button type="button" className="secondary compact-button" disabled={selectedVisibleValuationIds.length === 0 || archivingValuations} onClick={() => void archiveSelectedValuations()}>
+          <Trash2 size={14} />{archivingValuations ? "Archiving…" : `Archive selected (${selectedVisibleValuationIds.length})`}
+        </button>
+      </div>}
+      {archiveSummary && <p className="expense-bulk-status" role="status">{archiveSummary}</p>}
+      {archiveError && <p className="error-banner expense-bulk-error" role="alert">{archiveError}</p>}
+      {archiveRefreshError && <p className="error-banner expense-bulk-error" role="alert">{archiveRefreshError}</p>}
       <div className="panel table-panel">
         <table>
           <thead>
             <tr>
+              <th scope="col">Select</th>
               <th>Date</th>
               <th>Vehicle</th>
               <th>Odometer</th>
               <th>Market value</th>
               <th>Change since prior entry</th>
               <th>Notes</th>
-              <th />
+              <th scope="col">Actions</th>
             </tr>
           </thead>
           <tbody>
@@ -204,6 +259,7 @@ export function ValuationsPage({ context }: { context: PageContext }) {
                 : num(v.market_value) - num(c?.purchase_price);
               return (
                 <tr key={v.identification}>
+                  <td style={{ width: 42, textAlign: "center" }}><input type="checkbox" aria-label={`Select valuation #${v.identification}`} style={{ width: 16, height: 16, accentColor: "#159f79" }} checked={selectedValuationIds.has(v.identification)} disabled={archivingValuations} onChange={(event) => setSelectedValuationIds((current) => { const next = new Set(current); if (event.target.checked) next.add(v.identification); else next.delete(v.identification); return next; })} /></td>
                   <td>{v.date}</td>
                   <td>{carName(v.vehicle_identification)}</td>
                   <td>{num(v.odometer_km).toLocaleString()} km</td>
@@ -223,7 +279,9 @@ export function ValuationsPage({ context }: { context: PageContext }) {
                       </button>
                       <button
                         className="icon-button danger"
-                        onClick={() => remove("valuations", v.identification)}
+                        aria-label={`Archive valuation #${v.identification}`}
+                        disabled={archivingValuations}
+                        onClick={() => void archiveSingleValuation(v.identification)}
                       >
                         <Trash2 size={16} />
                       </button>
