@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { api } from "../../api";
 import { Metric, Empty } from "../Ui";
 import {
   Activity,
@@ -47,6 +48,10 @@ export function CarsPage({ context }: { context: PageContext }) {
   const [vehicleQuery, setVehicleQuery] = useState("");
   const [ownershipFilter, setOwnershipFilter] = useState<"all" | "financed" | "no-financing">("all");
   const [vehicleSort, setVehicleSort] = useState<"name" | "odometer" | "purchase-price" | "current-value">("name");
+  const [archivedCars, setArchivedCars] = useState<{ identification: number; name: string; make_model: string; year: number; deleted_at: string }[]>([]);
+  const [archivedCarsLoaded, setArchivedCarsLoaded] = useState(false);
+  const [archivedCarsError, setArchivedCarsError] = useState("");
+  const [restoringCarId, setRestoringCarId] = useState<number | null>(null);
   const {
     month,
     monthRentals,
@@ -120,6 +125,23 @@ export function CarsPage({ context }: { context: PageContext }) {
     vehicleCostSummary,
     publicEstimates,
   } = context;
+  const loadArchivedCars = async () => {
+    setArchivedCarsError("");
+    try {
+      setArchivedCars(await api<typeof archivedCars>("/cars/recently-deleted"));
+      setArchivedCarsLoaded(true);
+    } catch (error: any) { setArchivedCarsError(error.message || "Could not load archived vehicles."); }
+  };
+  const restoreArchivedCar = async (identification: number) => {
+    setRestoringCarId(identification);
+    setArchivedCarsError("");
+    try {
+      await api(`/cars/${identification}/restore`, { method: "POST" });
+      await refresh();
+      await loadArchivedCars();
+    } catch (error: any) { setArchivedCarsError(error.message || "Could not restore this vehicle."); }
+    finally { setRestoringCarId(null); }
+  };
   const visibleCars = useMemo(() => cars
     .filter((car) => {
       const query = vehicleQuery.trim().toLocaleLowerCase();
@@ -161,6 +183,18 @@ export function CarsPage({ context }: { context: PageContext }) {
         </select></label>
         {(vehicleQuery || ownershipFilter !== "all") && <button type="button" className="secondary" onClick={() => { setVehicleQuery(""); setOwnershipFilter("all"); }}>Clear filters</button>}
       </section>}
+      <details className="panel secondary-workflows" onToggle={(event) => { if (event.currentTarget.open && !archivedCarsLoaded) void loadArchivedCars(); }}>
+        <summary>Recently deleted vehicles</summary>
+        <div className="secondary-workflows-content">
+          <p>Restore an archived vehicle record. Linked bookings, expenses, and accounting history are retained and are not rewritten.</p>
+          {archivedCarsError && <p className="error-banner" role="alert">{archivedCarsError}</p>}
+          {!archivedCarsLoaded && !archivedCarsError && <p className="cell-sub">Loading archived vehicles…</p>}
+          {archivedCarsLoaded && archivedCars.length === 0 && <p className="empty-inline">No archived vehicles.</p>}
+          {archivedCars.length > 0 && <div className="table-panel"><table><thead><tr><th>Vehicle</th><th>Archived</th><th /></tr></thead><tbody>
+            {archivedCars.map((car) => <tr key={car.identification}><td>{car.name || `${car.make_model} ${car.year || ""}`.trim()}<span className="cell-sub">#{car.identification}</span></td><td>{car.deleted_at}</td><td><button type="button" className="secondary compact-button" disabled={restoringCarId !== null} onClick={() => void restoreArchivedCar(car.identification)}>{restoringCarId === car.identification ? "Restoring…" : "Restore vehicle"}</button></td></tr>)}
+          </tbody></table></div>}
+        </div>
+      </details>
       {cars.length === 0 ? (
         <Empty
           text="No vehicles yet. Add your first rental car."

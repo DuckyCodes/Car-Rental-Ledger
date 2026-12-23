@@ -888,6 +888,37 @@ app.get('/api/backup', (_req,res) => {
   if(Buffer.byteLength(serialized)>MAX_BACKUP_BYTES) return res.status(413).json({error:'This backup exceeds the 128 MB supported export size. Export receipts separately or reduce attachment size before retrying.'});
   res.setHeader('Content-Disposition','attachment; filename="rental-ledger-backup.json"'); res.type('application/json').send(serialized);
 });
+app.get('/api/cars/recently-deleted', (req,res) => {
+  try { requireRole('manager'); }
+  catch(error:any) { return res.status(403).json({error:error.message}); }
+  const rows=db.prepare('SELECT identification,name,make_model,year,deleted_at FROM cars WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC,identification DESC').all();
+  return res.json(rows);
+});
+app.post('/api/cars/:identification/restore', (req,res) => {
+  const id=Number(req.params.identification);
+  if(!Number.isSafeInteger(id)||id<=0) return res.status(400).json({error:'Vehicle ID is invalid.'});
+  try {
+    requireRole('manager');
+    const restored=db.transaction(()=>{
+      const before:any=db.prepare('SELECT * FROM cars WHERE identification=? AND deleted_at IS NOT NULL').get(id);
+      if(!before) { const error:any=new Error('Archived vehicle not found.'); error.statusCode=404; throw error; }
+      const deletion:any=db.prepare("SELECT previous_payload FROM source_record_audit WHERE source_type='cars' AND source_identification=? AND action='deleted' ORDER BY recorded_at DESC,identification DESC LIMIT 1").get(id);
+      let accountingStatus='unassigned';
+      if(deletion?.previous_payload) {
+        try {
+          const prior=JSON.parse(String(deletion.previous_payload));
+          if(typeof prior?.accounting_review_status==='string'&&prior.accounting_review_status!=='archived') accountingStatus=prior.accounting_review_status;
+        } catch { /* A malformed legacy audit row does not block restoring the vehicle itself. */ }
+      }
+      db.prepare('UPDATE cars SET deleted_at=NULL,accounting_review_status=? WHERE identification=? AND deleted_at IS NOT NULL').run(accountingStatus,id);
+      const after:any=db.prepare('SELECT * FROM cars WHERE identification=?').get(id);
+      db.prepare("INSERT INTO source_record_audit(source_type,source_identification,action,previous_payload,new_payload,reason) VALUES ('cars',?, 'updated',?,?,?)")
+        .run(id,JSON.stringify(before),JSON.stringify(after),'Archived vehicle restored; related rental, expense, and accounting records were not changed');
+      return after;
+    })();
+    return res.json(restored);
+  } catch(error:any) { return res.status(Number(error?.statusCode)||400).json({error:error.message}); }
+});
 app.get('/api/:table', (req,res) => { const t=req.params.table; if(!allowed.has(t)) return res.status(404).json({error:'Not found'}); const where=['cars','rentals','expenses'].includes(t)?'WHERE deleted_at IS NULL':''; const rows=db.prepare(`SELECT * FROM ${t} ${where} ORDER BY identification DESC`).all(); res.json(rows); });
 app.get('/api/rentals/:identification/monthly-ledger', (req,res) => {
   const id=Number(req.params.identification);
