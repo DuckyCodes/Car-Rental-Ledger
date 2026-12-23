@@ -1,3 +1,4 @@
+import { useMemo, useState } from "react";
 import { Metric, Empty } from "../Ui";
 import {
   Activity,
@@ -43,6 +44,9 @@ type PageContext = {
 };
 
 export function CarsPage({ context }: { context: PageContext }) {
+  const [vehicleQuery, setVehicleQuery] = useState("");
+  const [ownershipFilter, setOwnershipFilter] = useState<"all" | "financed" | "no-financing">("all");
+  const [vehicleSort, setVehicleSort] = useState<"name" | "odometer" | "purchase-price" | "current-value">("name");
   const {
     month,
     monthRentals,
@@ -116,6 +120,23 @@ export function CarsPage({ context }: { context: PageContext }) {
     vehicleCostSummary,
     publicEstimates,
   } = context;
+  const visibleCars = useMemo(() => cars
+    .filter((car) => {
+      const query = vehicleQuery.trim().toLocaleLowerCase();
+      const matchesQuery = !query || [car.name, car.make_model, car.trim, car.year, car.province]
+        .some((value) => String(value ?? "").toLocaleLowerCase().includes(query));
+      const hasFinancing = num(car.loan_original_amount) > 0;
+      const matchesOwnership = ownershipFilter === "all"
+        || (ownershipFilter === "financed" ? hasFinancing : !hasFinancing);
+      return matchesQuery && matchesOwnership;
+    })
+    .slice()
+    .sort((a, b) => {
+      if (vehicleSort === "odometer") return num(b.odometer_km) - num(a.odometer_km) || a.name.localeCompare(b.name);
+      if (vehicleSort === "purchase-price") return num(b.purchase_price) - num(a.purchase_price) || a.name.localeCompare(b.name);
+      if (vehicleSort === "current-value") return num(b.current_value) - num(a.current_value) || a.name.localeCompare(b.name);
+      return a.name.localeCompare(b.name) || a.identification - b.identification;
+    }), [cars, vehicleQuery, ownershipFilter, vehicleSort, num]);
   return (
     <>
       <div className="toolbar">
@@ -130,6 +151,16 @@ export function CarsPage({ context }: { context: PageContext }) {
           <Plus size={16} /> Add vehicle
         </button>
       </div>
+      {cars.length > 0 && <section className="toolbar" aria-label="Vehicle list controls">
+        <label>Search vehicles<input type="search" value={vehicleQuery} onChange={(event) => setVehicleQuery(event.target.value)} placeholder="Name, model, year, province" /></label>
+        <label>Financing<select value={ownershipFilter} onChange={(event) => setOwnershipFilter(event.target.value as typeof ownershipFilter)}>
+          <option value="all">All vehicles</option><option value="financed">Financing configured</option><option value="no-financing">No financing details</option>
+        </select></label>
+        <label>Sort by<select value={vehicleSort} onChange={(event) => setVehicleSort(event.target.value as typeof vehicleSort)}>
+          <option value="name">Name A–Z</option><option value="odometer">Highest odometer</option><option value="purchase-price">Highest purchase price</option><option value="current-value">Highest entered current value</option>
+        </select></label>
+        {(vehicleQuery || ownershipFilter !== "all") && <button type="button" className="secondary" onClick={() => { setVehicleQuery(""); setOwnershipFilter("all"); }}>Clear filters</button>}
+      </section>}
       {cars.length === 0 ? (
         <Empty
           text="No vehicles yet. Add your first rental car."
@@ -137,8 +168,8 @@ export function CarsPage({ context }: { context: PageContext }) {
           onClick={() => openNew("car")}
         />
       ) : (
-        <div className="data-grid">
-          {cars.map((c) => (
+        visibleCars.length === 0 ? <p className="empty-inline" role="status">No vehicles match these filters. <button type="button" className="text-button" onClick={() => { setVehicleQuery(""); setOwnershipFilter("all"); }}>Clear filters</button></p> : <div className="data-grid">
+          {visibleCars.map((c) => (
             <article className="vehicle-card" key={c.identification}>
               {(() => {
                 const estimate = estimateCanadaVehicleCosts(c);

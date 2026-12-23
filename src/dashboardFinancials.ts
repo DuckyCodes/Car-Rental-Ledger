@@ -244,6 +244,23 @@ export function calculateDashboardFinancials(input: {
     const remainingValue = Math.max(0, totalFor(r) - earnedToDate(r));
     return sum + (remainingServiceDays ? Math.round(remainingValue * Math.min(1, days / remainingServiceDays)) : 0);
   }, 0);
+  const futureWindowStart = input.period === "all"
+    ? forecastStart
+    : bounds.start > forecastStart ? bounds.start : forecastStart;
+  const confirmedFutureRevenueCents = rentals
+    .filter((r) => r.accounting_review_status === "confirmed")
+    .reduce((sum, r) => {
+      const days = r.start_date === r.end_date
+        ? (r.start_date >= futureWindowStart && (input.period === "all" || r.start_date < bounds.end) ? 1 : 0)
+        : dayCount(
+          r.start_date > futureWindowStart ? r.start_date : futureWindowStart,
+          input.period === "all" || r.end_date < bounds.end ? r.end_date : bounds.end,
+        );
+      if (days <= 0) return sum;
+      const serviceDays = rentalDays(r);
+      const amount = days >= serviceDays ? totalFor(r) : Math.round(totalFor(r) * days / serviceDays);
+      return sum + amount;
+    }, 0);
   const forecastRecurringCents = expenses.filter((e) => e.recurring_monthly && (!e.recurring_start_date || e.recurring_start_date < forecastEnd) && (!e.recurring_end_date || e.recurring_end_date >= forecastStart))
     .reduce((sum, e) => sum + expenseAmount(e), 0);
   const scheduledLoanCents = selectedCars.reduce((sum, car) => sum + (Number(car.loan_current_balance || 0) > 0 ? Math.max(0, Math.round(Number(car.loan_monthly_payment || 0) * 100)) : 0), 0);
@@ -277,6 +294,7 @@ export function calculateDashboardFinancials(input: {
     otherCashFlowCents,
     netCashFlowCents: rentalCollected + insuranceReceipts + deposits + otherCashFlowCents - operatingPaid - interestPaid - principalPaid - otherFinancingPaid - capitalPaid,
     forecastRevenueCents, forecastExpenseCents: forecastRecurringCents,
+    confirmedFutureRevenueCents,
     forecastLoanPaymentCents: scheduledLoanCents, forecastInterestCents,
     forecastOperatingProfitCents: forecastRevenueCents - forecastRecurringCents - forecastInterestCents,
     forecastCashFlowCents: forecastRevenueCents - forecastRecurringCents - scheduledLoanCents,

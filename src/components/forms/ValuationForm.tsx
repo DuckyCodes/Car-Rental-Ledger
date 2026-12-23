@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useBeforeUnloadGuard } from "../../hooks/useBeforeUnloadGuard";
 import { NumericInput } from "../NumericInput";
 import { Upload } from "lucide-react";
 import { Field, FormActions } from "../Ui";
@@ -42,13 +43,15 @@ export function ValuationForm({
     return Math.max(num(car?.odometer_km), ...valuationKm, ...rentalKm, 0);
   };
   const initialVehicle = num(initial.vehicle_identification) || cars[0]?.identification || 0;
-  const [d, setD] = useState({
+  const initialFormState = {
     ...initial,
     vehicle_identification: initialVehicle,
     odometer_km: initial.identification
       ? num(initial.odometer_km)
       : highestKnownOdometer(initialVehicle),
-  });
+  };
+  const [d, setD] = useState(initialFormState);
+  useBeforeUnloadGuard(JSON.stringify(d) !== JSON.stringify(initialFormState));
   const set = (k: string, v: any) => setD((p: any) => ({ ...p, [k]: v }));
   const publicEstimate = publicEstimates[num(d.vehicle_identification)];
   const marketValue = publicEstimate?.marketValue || num(d.market_value);

@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useBeforeUnloadGuard } from "../../hooks/useBeforeUnloadGuard";
 import { NumericInput } from "../NumericInput";
 import { Upload } from "lucide-react";
 import { Field, FormActions } from "../Ui";
@@ -31,17 +32,20 @@ export function ExpenseForm({
   onSave: (d: any) => void;
   onCancel: () => void;
 }) {
-  const [d, setD] = useState({
+  const initialFormState = {
     ...blankExpense,
     ...initial,
     treatment: initial.identification ? initial.treatment : suggestTreatmentForExpenseCategory(initial.category || blankExpense.category),
     amount: Math.abs(num(initial.amount)),
     vehicle_identification: initial.vehicle_identification ?? "",
     rental_identification: initial.rental_identification ?? "",
-  });
+  };
+  const [d, setD] = useState(initialFormState);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
-  const [accountingConfirmed, setAccountingConfirmed] = useState(initial.accounting_review_status === "confirmed");
+  const initialAccountingConfirmed = initial.accounting_review_status === "confirmed";
+  const [accountingConfirmed, setAccountingConfirmed] = useState(initialAccountingConfirmed);
+  useBeforeUnloadGuard(JSON.stringify(d) !== JSON.stringify(initialFormState) || accountingConfirmed !== initialAccountingConfirmed);
   const [classificationConfirmed, setClassificationConfirmed] = useState(false);
   const isInsuranceReimbursement =
     d.category === "Reimbursement — insurance received";

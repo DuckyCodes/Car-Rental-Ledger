@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useBeforeUnloadGuard } from "../../hooks/useBeforeUnloadGuard";
 import { NumericInput } from "../NumericInput";
 import { Upload } from "lucide-react";
 import { Field, FormActions } from "../Ui";
@@ -24,7 +25,9 @@ export function CarForm({
   onCancel: () => void;
   entities: AccountingEntity[];
 }) {
-  const [d, setD] = useState({ ...blankCar, ...initial });
+  const initialFormState = { ...blankCar, ...initial };
+  const [d, setD] = useState(initialFormState);
+  useBeforeUnloadGuard(JSON.stringify(d) !== JSON.stringify(initialFormState));
   const set = (k: string, v: any) => setD((p: any) => ({ ...p, [k]: v }));
   return (
     <form

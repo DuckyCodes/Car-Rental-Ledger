@@ -241,6 +241,32 @@ test("utilization excludes active availability-block days without double-countin
   assert.equal(result.utilization, 10 / 28);
 });
 
+test("confirmed future revenue follows selected periods and assignment service days", () => {
+  const switched = rental({ identification: 40, start_date: "2026-12-15", end_date: "2027-01-14", direct_total_income: 1800,
+    accounting_review_status: "confirmed", vehicle_assignments_json: JSON.stringify([
+      { vehicle_identification: 1, start_date: "2026-12-15", end_date: "2026-12-25" },
+      { vehicle_identification: 2, start_date: "2026-12-25", end_date: "2027-01-14" },
+    ]) });
+  const sameDay = rental({ identification: 41, start_date: "2026-12-21", end_date: "2026-12-21", direct_total_income: 100, accounting_review_status: "confirmed" });
+  const rentals = [switched, sameDay];
+  const december = calc({ rentals, cars: [car(1), car(2)], period: "2026-12", today: "2026-12-20" });
+  const january = calc({ rentals: [switched], cars: [car(1), car(2)], period: "2027-01", today: "2026-12-20" });
+  const allFuture = calc({ rentals: [switched], cars: [car(1), car(2)], period: "all", today: "2026-12-20" });
+  assert.equal(december.confirmedFutureRevenueCents, 76_000);
+  assert.equal(january.confirmedFutureRevenueCents, 78_000);
+  assert.equal(allFuture.confirmedFutureRevenueCents, 144_000);
+  assert.equal(december.forecastRevenueCents, 144_000);
+});
+
+test("confirmed future revenue excludes canceled and unconfirmed bookings", () => {
+  const confirmedShort = rental({ identification: 50, start_date: "2027-01-01", end_date: "2027-01-11", direct_total_income: 1000, accounting_review_status: "confirmed" });
+  const unconfirmedShort = rental({ identification: 51, start_date: "2027-01-01", end_date: "2027-01-11", direct_total_income: 2000, accounting_review_status: "unassigned" });
+  const canceled = rental({ identification: 52, start_date: "2027-01-01", end_date: "2027-01-11", direct_total_income: 3000, accounting_review_status: "confirmed" });
+  const unconfirmedMonthly = rental({ identification: 53, rental_type: "monthly", start_date: "2027-01-01", end_date: "2027-02-01", direct_total_income: 4000, accounting_review_status: "unassigned" });
+  const result = calc({ rentals: [confirmedShort, unconfirmedShort, canceled, unconfirmedMonthly], cancelled: [52], period: "2027-01", today: "2026-12-20" });
+  assert.equal(result.confirmedFutureRevenueCents, 100_000);
+});
+
 test("principal reduces cash flow but not operating profit; incurred and payment dates differ", () => {
   const expenses = [
     expense({ amount: 100, incurred_date: "2026-12-15", treatment: "operating" }),

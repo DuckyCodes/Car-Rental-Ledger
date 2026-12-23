@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useBeforeUnloadGuard } from "../../hooks/useBeforeUnloadGuard";
 import { NumericInput } from "../NumericInput";
 import { Upload } from "lucide-react";
 import { Field, FormActions } from "../Ui";
@@ -43,16 +44,22 @@ export function RentalForm({
   onSave: (d: any) => void;
   onCancel: () => void;
 }) {
-  const [d, setD] = useState({ ...blankRental, ...initial });
-  const [contractAmount, setContractAmount] = useState(
+  const initialFormState = { ...blankRental, ...initial };
+  const initialContractAmount =
     initial.contract_amount_cents == null
       ? ""
-      : (Number(initial.contract_amount_cents) / 100).toFixed(2),
-  );
+      : (Number(initial.contract_amount_cents) / 100).toFixed(2);
+  const assignmentBaseline = initialAssignments(initial);
+  const [d, setD] = useState(initialFormState);
+  const [contractAmount, setContractAmount] = useState(initialContractAmount);
   const [contractConfirmed, setContractConfirmed] = useState(initial.contract_amount_cents != null);
-  const [assignments, setAssignments] = useState<VehicleAssignment[]>(() => initialAssignments(initial));
+  const [assignments, setAssignments] = useState<VehicleAssignment[]>(assignmentBaseline);
   const [assignmentError, setAssignmentError] = useState(() => initialAssignmentError(initial));
   const [assignmentEdited, setAssignmentEdited] = useState(false);
+  useBeforeUnloadGuard(JSON.stringify(d) !== JSON.stringify(initialFormState)
+    || contractAmount !== initialContractAmount
+    || contractConfirmed !== (initial.contract_amount_cents != null)
+    || JSON.stringify(assignments) !== JSON.stringify(assignmentBaseline));
   const set = (k: string, v: any) => setD((p: any) => ({ ...p, [k]: v }));
   const rentalDays = Math.max(
     1,

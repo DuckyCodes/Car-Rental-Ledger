@@ -30,6 +30,7 @@ export function OverviewMetrics({ context }: { context: PageContext }) {
       <div className="metrics">
         <Metric label="Earned rental revenue" amount={dollars(report.earnedCents)} note="Service days elapsed in this period" />
         <Metric label="Booked revenue" amount={dollars(report.bookedCents)} note="Confirmed booking value overlapping this period; includes future service days" />
+        <Metric label="Confirmed future rental revenue" amount={dollars(report.confirmedFutureRevenueCents)} note="Contracted service after today; excludes hypothetical scenarios" />
         <Metric label="Rental cash collected" amount={dollars(report.rentalCollected)} note="Posted rental receipts, less refunds" />
         <Metric label="Outstanding rental revenue" amount={dollars(report.outstandingCents)} note={`Earned and unpaid ${dollars(report.earnedUnpaidCents)} · future service ${dollars(report.futureCents)}`} />
       </div>
