@@ -1,10 +1,10 @@
 import { useMemo } from "react";
 import { useDepreciationChartData } from "./useDepreciationChartData";
+import { allocateAmountToMonthByServiceDays } from "../reportPeriodAllocation";
 import { today, money, num, dateDiff, monthKey } from "../model";
 import type { Car, Rental, Expense, Valuation } from "../model";
 import { calculateMonthlyContractTotal, calculateShortTermPrice } from "../rentalModels";
 import {
-  allocateAmountByDays,
   insuranceCostForPeriod as calculateInsuranceCostForPeriod,
   monthlyInsuranceCompanyCost,
   insuranceReimbursementsForPeriod,
@@ -283,18 +283,14 @@ export function useLedgerCalculations({
   const rentalDaysInMonth = (r: Rental, monthKeyValue: string) => {
     return rentalDaysWithinMonth(r.start_date, r.end_date, monthKeyValue);
   };
-  const rentalAmountForSelectedPeriod = (r: Rental, amount: number) =>
+  const rentalAmountForSelectedPeriod = (r: Rental, amount: number, unitsPerValue = 100) =>
     month === "all"
       ? amount
-      : allocateAmountByDays(
-          amount,
-          rentalDaysInMonth(r, month),
-          dateDiff(r.start_date, r.end_date),
-        );
+      : allocateAmountToMonthByServiceDays(amount, r.start_date, r.end_date, month, unitsPerValue);
   const rentalRevenueForSelectedPeriod = (r: Rental) =>
     Math.round(rentalAmountForSelectedPeriod(r, rentalRevenue(r)) * 100) / 100;
   const rentalDistanceForSelectedPeriod = (r: Rental) =>
-    rentalAmountForSelectedPeriod(r, rentalDistance(r));
+    rentalAmountForSelectedPeriod(r, rentalDistance(r), 1000);
   const rentalDaysForSelectedPeriod = (r: Rental) =>
     month === "all" ? dateDiff(r.start_date, r.end_date) : rentalDaysInMonth(r, month);
   const rentalDepreciationForSelectedPeriod = (r: Rental) =>
