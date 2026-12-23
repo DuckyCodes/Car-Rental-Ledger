@@ -275,7 +275,29 @@ test("vehicle switch reprices contract, releases old availability, validates con
   const beforeByPeriod = new Map((monthlyBefore.installments as Array<any>).map((row) => [`${row.service_start}/${row.service_end}`, Number(row.amount_cents)]));
   const changedPeriods = monthlyAfter.filter((row) => Number(row.amount_cents) !== beforeByPeriod.get(`${row.service_start}/${row.service_end}`));
   assert.deepEqual(changedPeriods.map((row) => [row.service_start, row.service_end]), [["2026-12-12", "2027-01-01"]], JSON.stringify({ before: monthlyBefore.installments, after: monthlyAfter }));
+
+  const monthlyCreditSwitch = {
+    switch_date: "2027-01-15", replacement_vehicle_identification: vehicleD,
+    pricing: { mode: "discount_credit", adjustment_cents: -10_000 }, reason: "Synthetic monthly switch credit",
+    expected_contract_version: Number(monthlyConfirmed.value.rental.contract_version),
+  };
+  const monthlyCreditPreview = await send(`/api/rentals/${monthlyRentalId}/switch/preview`, "POST", monthlyCreditSwitch);
+  assert.equal(monthlyCreditPreview.status, 200, JSON.stringify(monthlyCreditPreview.value));
+  assert.equal(monthlyCreditPreview.value.replacement_segment_end_date, "2027-03-12");
+  assert.equal(monthlyCreditPreview.value.monthly_installment_adjustments.length, 3, "credit is allocated only across installments intersecting Jan 15–Mar 12");
+  assert.equal(monthlyCreditPreview.value.monthly_installment_adjustments.reduce((sum: number, row: any) => sum + Number(row.amount_cents), 0), -10_000);
+  assert.equal(monthlyCreditPreview.value.unapplied_monthly_credit_cents, 0);
+  const monthlyCreditConfirmed = await send(`/api/rentals/${monthlyRentalId}/switch/confirm`, "POST", {
+    ...monthlyCreditSwitch, preview_hash: monthlyCreditPreview.value.preview_hash, confirm_contract_change: true,
+  });
+  assert.equal(monthlyCreditConfirmed.status, 200, JSON.stringify(monthlyCreditConfirmed.value));
+  const monthlyAfterCredit = monthlyCreditConfirmed.value.installments as Array<any>;
+  const afterFirstSwitchByPeriod = new Map(monthlyAfter.map((row) => [`${row.service_start}/${row.service_end}`, Number(row.amount_cents)]));
+  const creditChangedPeriods = monthlyAfterCredit.filter((row) => Number(row.amount_cents) !== afterFirstSwitchByPeriod.get(`${row.service_start}/${row.service_end}`));
+  assert.deepEqual(creditChangedPeriods.map((row) => [row.service_start, row.service_end]), [
+    ["2027-01-01", "2027-02-01"], ["2027-02-01", "2027-03-01"], ["2027-03-01", "2027-03-12"],
+  ]);
   const monthlyBackup = (await request("/api/backup")).value;
-  const monthlyAdjustment = monthlyBackup.tables.rental_contract_terms.find((term: any) => term.rental_identification === monthlyRentalId && term.adjustment_reason.includes("Vehicle switch"));
-  assert.equal(monthlyAdjustment.service_end_date, "2027-01-01", "posted revenue adjustment ends with the vehicle segment");
+  const monthlyAdjustments = monthlyBackup.tables.rental_contract_terms.filter((term: any) => term.rental_identification === monthlyRentalId && term.adjustment_reason.includes("Vehicle switch"));
+  assert.deepEqual(monthlyAdjustments.map((term: any) => term.service_end_date), ["2027-01-01", "2027-03-12"], "posted revenue adjustments end with each vehicle segment");
 });

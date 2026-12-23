@@ -692,14 +692,22 @@ const rentalSwitchPriceContext = (rental:any, switchDate:string, endDate:string,
 };
 const rentalSwitchInstallmentPlan = (rentalId:number,switchDate:string,serviceEnd:string,deltaCents:number) => {
   const eligible=installmentsForRental(rentalId).filter((row:any)=>row.status!=='cancelled'&&String(row.service_start)<serviceEnd&&String(row.service_end)>switchDate);
-  const outstanding=eligible.reduce((sum:number,row:any)=>sum+Number(row.outstanding_cents||0),0);
-  const applicableDelta=deltaCents<0?-Math.min(-deltaCents,outstanding):deltaCents;
+  const overlapAmounts=eligible.map((row:any)=>{
+    const start=String(row.service_start)>switchDate?String(row.service_start):switchDate;
+    const end=String(row.service_end)<serviceEnd?String(row.service_end):serviceEnd;
+    const periodDays=Math.max(1,Math.round((Date.parse(`${String(row.service_end)}T00:00:00Z`)-Date.parse(`${String(row.service_start)}T00:00:00Z`))/86400000));
+    const overlapDays=Math.max(0,Math.round((Date.parse(`${end}T00:00:00Z`)-Date.parse(`${start}T00:00:00Z`))/86400000));
+    return Math.max(0,Math.round(Number(row.amount_cents||0)*overlapDays/periodDays));
+  });
+  const creditCapacities=eligible.map((row:any,index:number)=>Math.min(Number(row.outstanding_cents||0),overlapAmounts[index]));
+  const availableCredit=creditCapacities.reduce((sum:number,amount:number)=>sum+amount,0);
+  const applicableDelta=deltaCents<0?-Math.min(-deltaCents,availableCredit):deltaCents;
   if(!eligible.length&&deltaCents<0) return {eligible:[],adjustments:[],createSupplement:false,service_end:serviceEnd,unapplied_credit_cents:-deltaCents};
   if(!eligible.length&&deltaCents>0) return {eligible:[],adjustments:[],createSupplement:true,service_end:serviceEnd};
-  const weights=eligible.map((row:any)=>deltaCents<0?Number(row.outstanding_cents||0):Math.max(0,Math.round((Date.parse(`${String(row.service_end)<serviceEnd?String(row.service_end):serviceEnd}T00:00:00Z`)-Date.parse(`${String(row.service_start)>switchDate?String(row.service_start):switchDate}T00:00:00Z`))/86400000)));
+  const weights=deltaCents<0?creditCapacities:overlapAmounts;
   const amounts=allocateCentsByWeights(weights,Math.abs(applicableDelta));
   return {eligible,adjustments:amounts.map((amount,index)=>({installment_identification:Number(eligible[index].identification),amount_cents:Math.sign(deltaCents)*amount})).filter((row)=>row.amount_cents!==0),createSupplement:false,service_end:serviceEnd,
-    unapplied_credit_cents:Math.max(0,-deltaCents-outstanding)};
+    unapplied_credit_cents:Math.max(0,-deltaCents-availableCredit)};
 };
 const applyRentalSwitchInstallmentPlan = (rental:any,switchDate:string,plan:any,deltaCents:number,reason:string) => {
   if(rental.rental_type!=='monthly'||!deltaCents) return;
