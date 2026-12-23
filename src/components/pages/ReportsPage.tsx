@@ -34,6 +34,7 @@ import { cashFlowMetricDetails } from "../financialMetricDefinitions";
 import { vehicleProfitabilityAlerts } from "../../reportAlerts";
 import { completedRentalDaysInPeriod, monthRangeBounds, monthKeysInclusive } from "../../reportPeriodRange";
 import { VehicleEquityTable } from "../reports/VehicleEquityTable";
+import { FleetMonthlyTargetSummary } from "./dashboard/BusinessPlanningPanel";
 
 type PageContext = {
   cars: Car[];
@@ -244,6 +245,7 @@ export function ReportsPage({ context }: { context: PageContext }) {
           )}
         </div>
       </div>
+      <FleetMonthlyTargetSummary context={context} />
       <div className="metrics">
         <div className="metric-section-heading">
           <strong>Revenue and profitability</strong>
