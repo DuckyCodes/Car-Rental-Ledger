@@ -1,5 +1,6 @@
 import type Database from "better-sqlite3";
 import { validateJournalLines, reverseJournalLines, recognizeRentalRevenueByMonth, type JournalLine } from "../src/accountingCore";
+import { validateVehicleAssignments } from "../src/rentalAssignments";
 
 const columnExists = (db: Database.Database, table: string, column: string) =>
   (db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).some(
@@ -452,7 +453,14 @@ export function postRentalRecognitionThrough(
     service_end_date: rental.end_date,
     amount_cents: Number(rental.contract_amount_cents),
   }];
-  const accruedByMonth = new Map<string, number>();
+  const vehicleIds = new Set((db.prepare("SELECT identification FROM cars").all() as { identification: number }[]).map((row) => Number(row.identification)));
+  const assignmentResult = validateVehicleAssignments(rental, rental.vehicle_assignments_json || "[]", vehicleIds);
+  if (!assignmentResult.valid) {
+    db.prepare("INSERT OR IGNORE INTO accounting_review_flags(source_type,source_identification,reason) VALUES ('rental',?,'Invalid vehicle assignment timeline; revenue recognition held for review')").run(rental.identification);
+    return;
+  }
+  const assignments = assignmentResult.assignments;
+  const accruedByMonthVehicle = new Map<string, number>();
   for (const term of usableTerms) {
     const amount = Number(term.amount_cents);
     if (!Number.isSafeInteger(amount) || amount === 0) continue;
@@ -460,36 +468,85 @@ export function postRentalRecognitionThrough(
     try {
       parts = recognizeRentalRevenueByMonth(Math.abs(amount), String(term.service_start_date), String(term.service_end_date), throughDate);
     } catch { continue; }
-    for (const [month, value] of parts)
-      accruedByMonth.set(month, (accruedByMonth.get(month) || 0) + Math.sign(amount) * value);
+    const serviceStart = String(term.service_start_date);
+    const serviceEnd = String(term.service_end_date);
+    const overlaps = assignments.map((assignment) => {
+      const start = assignment.start_date > serviceStart ? assignment.start_date : serviceStart;
+      const end = assignment.end_date < serviceEnd ? assignment.end_date : serviceEnd;
+      const days = start === end && serviceStart === serviceEnd && assignment.start_date === serviceStart && assignment.end_date === serviceEnd
+        ? 1
+        : Math.max(0, (Date.parse(`${end}T00:00:00Z`) - Date.parse(`${start}T00:00:00Z`)) / 86_400_000);
+      return { assignment, start, end, days };
+    }).filter((row) => row.days > 0);
+    if (!overlaps.length) continue;
+    for (const [month, value] of parts) {
+      const monthStart = `${month}-01`;
+      const [year, monthNumber] = month.split("-").map(Number);
+      const nextMonth = new Date(Date.UTC(year, monthNumber, 1)).toISOString().slice(0, 10);
+      const monthOverlaps = overlaps.map((row) => {
+        const start = row.start > monthStart ? row.start : monthStart;
+        const end = row.end < nextMonth ? row.end : nextMonth;
+        if (serviceStart === serviceEnd && row.assignment.start_date === serviceStart && row.assignment.end_date === serviceEnd && monthStart <= serviceStart && serviceStart < nextMonth) return 1;
+        return Math.max(0, (Date.parse(`${end}T00:00:00Z`) - Date.parse(`${start}T00:00:00Z`)) / 86_400_000);
+      });
+      const monthServiceDays = monthOverlaps.reduce((sum, days) => sum + days, 0);
+      if (!monthServiceDays) continue;
+      const shares = monthOverlaps.map((days) => Math.floor(value * days / monthServiceDays));
+      let residual = value - shares.reduce((sum, share) => sum + share, 0);
+      for (let index = 0; residual > 0; index = (index + 1) % shares.length, residual--) shares[index]++;
+      overlaps.forEach((row, index) => {
+        const key = `${month}|${row.assignment.vehicle_identification}`;
+        accruedByMonthVehicle.set(key, (accruedByMonthVehicle.get(key) || 0) + Math.sign(amount) * shares[index]);
+      });
+    }
   }
-  for (const [month, desiredCents] of accruedByMonth) {
-    if (desiredCents < 0) continue;
-    const currentMonthRevenue = (db.prepare(`SELECT COALESCE(SUM(jl.credit_cents-jl.debit_cents),0) AS cents
+  const months = new Set([...accruedByMonthVehicle.keys()].map((key) => key.slice(0, 7)));
+  for (const month of months) {
+    const desiredByVehicle = new Map<number, number>();
+    for (const [key, value] of accruedByMonthVehicle) if (key.startsWith(`${month}|`)) desiredByVehicle.set(Number(key.slice(8)), value);
+    const currentByVehicle = new Map<number, number>();
+    const currentRows = db.prepare(`SELECT jl.vehicle_identification AS vehicleId,
+        COALESCE(SUM(jl.credit_cents-jl.debit_cents),0) AS cents
       FROM journal_lines jl JOIN journal_entries je ON je.identification=jl.journal_entry_identification
       JOIN accounts a ON a.identification=jl.account_identification
-      WHERE a.code='4000' AND je.entity_identification=? AND jl.rental_identification=? AND substr(je.entry_date,1,7)=?`)
-      .get(entityId, rental.identification, month) as { cents: number }).cents;
-    const amountForMonth = Math.max(0, currentMonthRevenue);
-    const deltaCents = desiredCents - amountForMonth;
-    if (!deltaCents) continue;
+      WHERE a.code='4000' AND je.entity_identification=? AND jl.rental_identification=?
+        AND substr(je.entry_date,1,7)=?
+      GROUP BY jl.vehicle_identification`).all(entityId,rental.identification,month) as {vehicleId:number|null;cents:number}[];
+    for (const row of currentRows) if (row.vehicleId != null) currentByVehicle.set(Number(row.vehicleId),Number(row.cents));
+    const reconciliationVehicleIds = new Set([...desiredByVehicle.keys(),...currentByVehicle.keys()]);
+    const desiredCents = [...desiredByVehicle.values()].reduce((sum, value) => sum + value, 0);
+    if (desiredCents < 0) continue;
     const monthEnd = new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0)).toISOString().slice(0, 10);
     const entryDate = monthEnd < throughDate ? monthEnd : throughDate;
-    const deferredCredit = Math.max(0, -getLedgerAccountBalanceCents(db, "2100", entityId, Number(rental.identification)));
+    const desiredSignature = [...reconciliationVehicleIds].sort((a,b)=>a-b).map((id)=>`${id}:${desiredByVehicle.get(id)||0}`).join(",");
     const lines: StoredJournalLine[] = [];
-    if (deltaCents > 0) {
-      const deferredRelease = Math.min(deltaCents, deferredCredit);
-      if (deferredRelease) lines.push({ accountCode: "2100", debitCents: deferredRelease, creditCents: 0, vehicleId: rental.vehicle_identification, rentalId: rental.identification });
-      if (deltaCents > deferredRelease) lines.push({ accountCode: "1100", debitCents: deltaCents - deferredRelease, creditCents: 0, vehicleId: rental.vehicle_identification, rentalId: rental.identification });
-      lines.push({ accountCode: "4000", debitCents: 0, creditCents: deltaCents, vehicleId: rental.vehicle_identification, rentalId: rental.identification });
-    } else {
-      const adjustment = Math.abs(deltaCents);
-      const receivable = Math.max(0, getLedgerAccountBalanceCents(db, "1100", entityId, Number(rental.identification)));
-      const receivableRelease = Math.min(adjustment, receivable);
-      if (receivableRelease) lines.push({ accountCode: "1100", debitCents: 0, creditCents: receivableRelease, vehicleId: rental.vehicle_identification, rentalId: rental.identification });
-      if (adjustment > receivableRelease) lines.push({ accountCode: "2100", debitCents: 0, creditCents: adjustment - receivableRelease, vehicleId: rental.vehicle_identification, rentalId: rental.identification });
-      lines.push({ accountCode: "4000", debitCents: adjustment, creditCents: 0, vehicleId: rental.vehicle_identification, rentalId: rental.identification });
+    let deltaTotal = 0;
+    for (const vehicleId of reconciliationVehicleIds) {
+      const desiredVehicleCents=desiredByVehicle.get(vehicleId)||0;
+      const currentVehicleRevenue=currentByVehicle.get(vehicleId)||0;
+      const deltaCents = desiredVehicleCents - currentVehicleRevenue;
+      if (!deltaCents) continue;
+      deltaTotal += deltaCents;
+      const vehicleAccountBalance = (accountCode: string) => (db.prepare(`SELECT COALESCE(SUM(jl.debit_cents-jl.credit_cents),0) AS balance
+        FROM journal_lines jl JOIN journal_entries je ON je.identification=jl.journal_entry_identification
+        JOIN accounts a ON a.identification=jl.account_identification
+        WHERE a.code=? AND je.entity_identification=? AND jl.rental_identification=? AND jl.vehicle_identification=?`)
+        .get(accountCode,entityId,rental.identification,vehicleId) as {balance:number}).balance;
+      if (deltaCents > 0) {
+        const deferredRelease=Math.min(deltaCents,Math.max(0,-vehicleAccountBalance("2100")));
+        if(deferredRelease) lines.push({ accountCode:"2100",debitCents:deferredRelease,creditCents:0,vehicleId,rentalId:rental.identification });
+        if(deltaCents>deferredRelease) lines.push({ accountCode: "1100", debitCents: deltaCents-deferredRelease, creditCents: 0, vehicleId, rentalId: rental.identification });
+        lines.push({ accountCode: "4000", debitCents: 0, creditCents: deltaCents, vehicleId, rentalId: rental.identification });
+      } else {
+        const adjustment = Math.abs(deltaCents);
+        const receivableRelease=Math.min(adjustment,Math.max(0,vehicleAccountBalance("1100")));
+        if(receivableRelease) lines.push({ accountCode:"1100",debitCents:0,creditCents:receivableRelease,vehicleId,rentalId:rental.identification });
+        if(adjustment>receivableRelease) lines.push({ accountCode:"2100",debitCents:0,creditCents:adjustment-receivableRelease,vehicleId,rentalId:rental.identification });
+        lines.push({ accountCode: "4000", debitCents: adjustment, creditCents: 0, vehicleId, rentalId: rental.identification });
+      }
     }
+    if (!lines.length) continue;
+    const validLines = lines.filter((line) => line.debitCents > 0 || line.creditCents > 0);
     postJournal(db, {
       entityId,
       date: entryDate,
@@ -497,8 +554,8 @@ export function postRentalRecognitionThrough(
       sourceType: "rental_recognition",
       sourceId: rental.identification,
       sourceVersion: Number(rental.contract_version || 1),
-      idempotencyKey: `rental-recognition:${rental.identification}:${rental.contract_version || 1}:${month}:${desiredCents}`,
-      lines,
+      idempotencyKey: `rental-recognition:${rental.identification}:${rental.contract_version || 1}:${month}:${desiredSignature}:${deltaTotal}`,
+      lines: validLines,
     });
   }
 }

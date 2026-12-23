@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { calculateDashboardFinancials, dashboardRentalValue, type DashboardTransaction } from "../src/dashboardFinancials";
+import { validateVehicleAssignments } from "../src/rentalAssignments";
 import type { Car, Expense, Rental } from "../src/model";
 
 const car = (identification = 1): Car => ({
@@ -106,6 +107,38 @@ test("a mid-rental vehicle switch allocates revenue to each vehicle by assigned 
   assert.equal(result.earnedCents, 102_000);
   assert.equal(result.vehicleEconomics.find((row) => row.car.identification === 1)?.revenueCents, 60_000);
   assert.equal(result.vehicleEconomics.find((row) => row.car.identification === 2)?.revenueCents, 42_000);
+});
+
+test("switched rental kilometres reconcile once across assignment segments", () => {
+  const switched = rental({ start_date: "2026-12-01", end_date: "2026-12-11", start_km: 1000, end_km: 2000,
+    vehicle_assignments_json: JSON.stringify([
+      { vehicle_identification: 1, start_date: "2026-12-01", end_date: "2026-12-05" },
+      { vehicle_identification: 2, start_date: "2026-12-05", end_date: "2026-12-11" },
+    ]) });
+  const result = calc({ rentals: [switched], cars: [car(1), car(2)], period: "all", today: "2026-12-31" });
+  assert.equal(result.rentalKm, 1000);
+  assert.equal(result.vehicleEconomics.reduce((sum, row: any) => sum + row.revenueCents, 0), result.earnedCents);
+});
+
+test("invalid assignment timelines are surfaced and excluded instead of falling back to the base vehicle", () => {
+  const switched = rental({ vehicle_assignments_json: JSON.stringify([
+    { vehicle_identification: 1, start_date: "2026-12-15", end_date: "2026-12-20" },
+    { vehicle_identification: 2, start_date: "2026-12-21", end_date: "2027-01-14" },
+  ]) });
+  const result = calc({ rentals: [switched], cars: [car(1), car(2)] });
+  assert.equal(result.assignmentReviewRows.length, 1);
+  assert.equal(result.earnedCents, 0);
+  assert.equal(result.unallocatedAssignmentRevenueCents, 180_000);
+});
+
+test("vehicle assignments reject overlap, gaps, invalid vehicles, and impossible dates", () => {
+  const base = rental({ start_date: "2026-12-01", end_date: "2026-12-11" });
+  const vehicles = new Set([1, 2]);
+  assert.equal(validateVehicleAssignments(base, [{ vehicle_identification: 1, start_date: "2026-12-01", end_date: "2026-12-06" }, { vehicle_identification: 2, start_date: "2026-12-05", end_date: "2026-12-11" }], vehicles).valid, false);
+  assert.equal(validateVehicleAssignments(base, [{ vehicle_identification: 1, start_date: "2026-12-01", end_date: "2026-12-05" }, { vehicle_identification: 2, start_date: "2026-12-06", end_date: "2026-12-11" }], vehicles).valid, false);
+  assert.equal(validateVehicleAssignments(base, [{ vehicle_identification: 99, start_date: "2026-12-01", end_date: "2026-12-11" }], vehicles).valid, false);
+  assert.equal(validateVehicleAssignments(base, "not-json", vehicles).valid, false);
+  assert.equal(validateVehicleAssignments(base, [{ vehicle_identification: 1, start_date: "2026-02-31", end_date: "2026-03-11" }], vehicles).valid, false);
 });
 
 test("recognizes only service days in each month, including active rentals", () => {

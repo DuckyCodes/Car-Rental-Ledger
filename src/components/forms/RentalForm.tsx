@@ -14,6 +14,21 @@ import type { Car, Rental, Expense, Valuation } from "../../model";
 import type { AccountingEntity } from "../../model";
 import { calculateRentalContractCents } from "../../accountingCore";
 import { calculateShortTermPrice } from "../../rentalModels";
+import { validateVehicleAssignments, type VehicleAssignment } from "../../rentalAssignments";
+
+const initialAssignments = (initial: any): VehicleAssignment[] => {
+  try {
+    const parsed = JSON.parse(initial.vehicle_assignments_json || "[]");
+    if (Array.isArray(parsed) && parsed.length) return parsed;
+  } catch { /* invalid historical data is surfaced below and must be repaired before save */ }
+  return [{ vehicle_identification: Number(initial.vehicle_identification || 0), start_date: initial.start_date || today(), end_date: initial.end_date || today() }];
+};
+const initialAssignmentError = (initial: any) => {
+  const raw = initial.vehicle_assignments_json;
+  if (raw == null || raw === "" || raw === "[]") return "";
+  try { return Array.isArray(JSON.parse(raw)) ? "" : "Saved vehicle assignments are invalid. Rebuild the vehicle timeline before saving."; }
+  catch { return "Saved vehicle assignments are malformed. Rebuild the vehicle timeline before saving."; }
+};
 
 export function RentalForm({
   initial,
@@ -35,10 +50,9 @@ export function RentalForm({
       : (Number(initial.contract_amount_cents) / 100).toFixed(2),
   );
   const [contractConfirmed, setContractConfirmed] = useState(initial.contract_amount_cents != null);
-  const parsedAssignments = (() => { try { return JSON.parse(initial.vehicle_assignments_json || "[]"); } catch { return []; } })();
-  const existingSwitch = parsedAssignments.length > 1 ? parsedAssignments[1] : null;
-  const [vehicleSwitchDate, setVehicleSwitchDate] = useState(existingSwitch?.start_date || "");
-  const [vehicleSwitchId, setVehicleSwitchId] = useState(existingSwitch?.vehicle_identification ? String(existingSwitch.vehicle_identification) : "");
+  const [assignments, setAssignments] = useState<VehicleAssignment[]>(() => initialAssignments(initial));
+  const [assignmentError, setAssignmentError] = useState(() => initialAssignmentError(initial));
+  const [assignmentEdited, setAssignmentEdited] = useState(false);
   const set = (k: string, v: any) => setD((p: any) => ({ ...p, [k]: v }));
   const rentalDays = Math.max(
     1,
@@ -77,13 +91,20 @@ export function RentalForm({
       className="form-grid"
       onSubmit={(e) => {
         e.preventDefault();
+        if (assignmentError && !assignmentEdited) return;
+        const sortedSwitches = assignments.slice(1).map((item) => ({ ...item })).sort((a, b) => a.start_date.localeCompare(b.start_date));
+        const timeline: VehicleAssignment[] = [
+          { ...(assignments[0] || {}), vehicle_identification: num(d.vehicle_identification), start_date: d.start_date, end_date: sortedSwitches[0]?.start_date || d.end_date },
+          ...sortedSwitches.map((item, index) => ({ ...item, end_date: sortedSwitches[index + 1]?.start_date || d.end_date })),
+        ];
+        const checked = validateVehicleAssignments(d, timeline, new Set(cars.map((car) => car.identification)));
+        if (!checked.valid) { setAssignmentError(checked.error); return; }
+        setAssignmentError("");
         onSave({
           ...d,
           rental_type: d.rental_type || "short_term",
           vehicle_identification: num(d.vehicle_identification),
-          vehicle_assignments_json: vehicleSwitchDate && vehicleSwitchId
-            ? JSON.stringify([{ vehicle_identification: num(d.vehicle_identification), start_date: d.start_date, end_date: vehicleSwitchDate }, { vehicle_identification: Number(vehicleSwitchId), start_date: vehicleSwitchDate, end_date: d.end_date }])
-            : "[]",
+          vehicle_assignments_json: checked.assignments.length > 1 ? JSON.stringify(checked.assignments) : "[]",
           start_km: num(d.start_km),
           end_km: num(d.end_km),
           manually_entered_total_kilometres: num(
@@ -138,7 +159,7 @@ export function RentalForm({
         <select
           required
           value={d.vehicle_identification}
-          onChange={(e) => set("vehicle_identification", e.target.value)}
+          onChange={(e) => { setAssignmentEdited(true); setAssignmentError(""); set("vehicle_identification", e.target.value); setAssignments((current) => [{ ...(current[0] || {}), vehicle_identification: Number(e.target.value) }, ...current.slice(1)]); }}
         >
           {cars.map((c) => (
             <option key={c.identification} value={c.identification}>
@@ -147,8 +168,18 @@ export function RentalForm({
           ))}
         </select>
       </Field>
-      <Field label="Vehicle switch date (new car from this date)"><input type="date" min={new Date(new Date(`${d.start_date}T00:00:00`).getTime()+86400000).toISOString().slice(0,10)} max={new Date(new Date(`${d.end_date}T00:00:00`).getTime()-86400000).toISOString().slice(0,10)} value={vehicleSwitchDate} onChange={e => setVehicleSwitchDate(e.target.value)} /></Field>
-      {vehicleSwitchDate && <Field label="Replacement vehicle"><select required value={vehicleSwitchId} onChange={e => setVehicleSwitchId(e.target.value)}><option value="">Choose vehicle</option>{cars.filter(c => c.identification !== Number(d.vehicle_identification)).map(c => <option key={c.identification} value={c.identification}>{c.name}</option>)}</select></Field>}
+      <div className="field wide"><div className="section-divider">Vehicle assignment timeline</div><p className="cell-sub">Dates use [start, end): the next vehicle starts on the switch date. Enter actual segment distance or odometer readings when known; blank values remain unknown.</p>
+        {assignments.map((assignment, index) => <div className="form-grid" key={`assignment-${index}`}>
+          <Field label={index === 0 ? "First vehicle" : `Vehicle ${index + 1}`}><select required value={index === 0 ? d.vehicle_identification : assignment.vehicle_identification} disabled={index === 0} onChange={e => setAssignments(current => current.map((row, rowIndex) => rowIndex === index ? { ...row, vehicle_identification: Number(e.target.value) } : row))}>{cars.map(car => <option key={car.identification} value={car.identification}>{car.name}</option>)}</select></Field>
+          {index > 0 && <Field label="Vehicle starts on"><input type="date" min={d.start_date} max={d.end_date} required value={assignment.start_date} onChange={e => { setAssignmentEdited(true); setAssignmentError(""); setAssignments(current => current.map((row, rowIndex) => rowIndex === index ? { ...row, start_date: e.target.value } : row)); }}/></Field>}
+          <Field label="Actual distance for this segment (km; optional)"><NumericInput min="0" step="0.1" value={assignment.kilometres ?? ""} onChange={e => setAssignments(current => current.map((row, rowIndex) => rowIndex === index ? { ...row, kilometres: e.target.value === "" ? null : Number(e.target.value) } : row))}/></Field>
+          <Field label="Starting odometer (km; optional)"><NumericInput min="0" step="0.1" value={assignment.start_km ?? ""} onChange={e => setAssignments(current => current.map((row, rowIndex) => rowIndex === index ? { ...row, start_km: e.target.value === "" ? null : Number(e.target.value) } : row))}/></Field>
+          <Field label="Ending odometer (km; optional)"><NumericInput min="0" step="0.1" value={assignment.end_km ?? ""} onChange={e => setAssignments(current => current.map((row, rowIndex) => rowIndex === index ? { ...row, end_km: e.target.value === "" ? null : Number(e.target.value) } : row))}/></Field>
+          {index > 0 && <button type="button" className="secondary" onClick={() => setAssignments(current => current.filter((_, rowIndex) => rowIndex !== index))}>Remove this vehicle segment</button>}
+        </div>)}
+        {cars.length > 1 && <button type="button" className="secondary" onClick={() => { setAssignmentEdited(true); setAssignmentError(""); setAssignments(current => [...current, { vehicle_identification: cars.find(car => car.identification !== Number(current[current.length - 1]?.vehicle_identification))?.identification || cars[0].identification, start_date: "", end_date: d.end_date, start_km: null, end_km: null, kilometres: null }]); }}>Add vehicle switch</button>}
+        {assignmentError && <p className="error-banner" role="alert">{assignmentError}</p>}
+      </div>
       {d.rental_type !== "monthly" && <Field label="Booking source">
         <select
           value={d.booking_source}

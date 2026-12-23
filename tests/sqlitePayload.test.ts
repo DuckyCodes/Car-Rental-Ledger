@@ -2,6 +2,14 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import Database from "better-sqlite3";
 import { normalizeSqlitePayload, prepareSqliteUpdate } from "../server/sqlitePayload";
+import { isValidIsoDate } from "../server/dateValidation";
+
+test("ISO date validation rejects normalized impossible dates and accepts leap days", () => {
+  assert.equal(isValidIsoDate("2026-02-31"), false);
+  assert.equal(isValidIsoDate("2026-04-31"), false);
+  assert.equal(isValidIsoDate("2024-02-29"), true);
+  assert.equal(isValidIsoDate("2025-02-29"), false);
+});
 import { ensureRecurringExpenseColumns, insertExpenseBackupRow } from "../server/expenseDatabase";
 import { numericInputText } from "../src/components/NumericInput";
 

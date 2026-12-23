@@ -1,5 +1,29 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { validateVehicleAssignments } from "../src/rentalAssignments";
+import { validateRentalAssignmentAvailability } from "../server/vehicleAssignmentValidation";
+
+test("vehicle assignments reject malformed, gapped, overlapping, out-of-range and invalid-vehicle timelines", () => {
+  const rental={identification:9,vehicle_identification:1,start_date:"2026-12-01",end_date:"2026-12-11"};
+  const vehicles=new Set([1,2]);
+  assert.equal(validateVehicleAssignments(rental,"not-json",vehicles).valid,false);
+  assert.equal(validateVehicleAssignments(rental,[{vehicle_identification:1,start_date:"2026-12-01",end_date:"2026-12-05"},{vehicle_identification:2,start_date:"2026-12-06",end_date:"2026-12-11"}],vehicles).valid,false);
+  assert.equal(validateVehicleAssignments(rental,[{vehicle_identification:1,start_date:"2026-12-01",end_date:"2026-12-07"},{vehicle_identification:2,start_date:"2026-12-06",end_date:"2026-12-11"}],vehicles).valid,false);
+  assert.equal(validateVehicleAssignments(rental,[{vehicle_identification:3,start_date:"2026-12-01",end_date:"2026-12-11"}],vehicles).valid,false);
+  assert.equal(validateVehicleAssignments(rental,[{vehicle_identification:1,start_date:"2026-11-30",end_date:"2026-12-11"}],vehicles).valid,false);
+});
+
+test("vehicle assignment availability catches replacement conflicts and permits adjacent bookings", () => {
+  const vehicles=new Set([1,2,3]);
+  const proposed={identification:9,vehicle_identification:1,start_date:"2026-12-01",end_date:"2026-12-11"};
+  const proposedSegments=[{vehicle_identification:1,start_date:"2026-12-01",end_date:"2026-12-05"},{vehicle_identification:2,start_date:"2026-12-05",end_date:"2026-12-11"}];
+  const existing={identification:10,vehicle_identification:2,start_date:"2026-12-08",end_date:"2026-12-12",vehicle_assignments_json:"[]"};
+  const conflict=validateRentalAssignmentAvailability(proposed,proposedSegments,vehicles,[existing]);
+  assert.equal(conflict.valid,false);
+  const adjacent={...existing,start_date:"2026-12-11",end_date:"2026-12-15"};
+  assert.equal(validateRentalAssignmentAvailability(proposed,proposedSegments,vehicles,[adjacent]).valid,true);
+  assert.equal(validateRentalAssignmentAvailability(proposed,proposedSegments,vehicles,[existing],new Set([10])).valid,true);
+});
 import { calculateInsurancePassThroughCents, calculateMileageLedger, calculateMonthlyContractTotal, calculateMonthlyMileage, calculateShortTermPrice, monthlyBillingDates } from "../src/rentalModels";
 import { installmentStatus, planInstallmentAllocations } from "../src/rentalReceivables";
 

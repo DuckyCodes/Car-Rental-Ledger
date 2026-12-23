@@ -3,6 +3,7 @@ import cors from 'cors';
 import Database from 'better-sqlite3';
 import fs from 'node:fs';
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { adjustRentalContract, ensureRentalBaseContractTerm, getLedgerAccountBalanceCents, installAccountingSchema, postExpenseAccrual, postJournal, postRentalRecognitionThrough, recordExpensePayment, recordRentalPayment, recordInsuranceReimbursement, voidInsuranceReimbursement, reverseActiveSourceJournals } from './accounting';
 import { installInsuranceSchema, insuranceBackupTables } from './insuranceSchema';
@@ -11,6 +12,9 @@ import { calculateInsurancePassThroughCents, calculateMileageLedger } from '../s
 import { normalizeSqlitePayload, prepareSqliteUpdate } from './sqlitePayload';
 import { ensureRecurringExpenseColumns, insertExpenseBackupRow } from './expenseDatabase';
 import { suggestTreatmentForExpenseCategory, validateRecurringExpenseDates } from '../src/financialCalculations';
+import { isValidIsoDate } from './dateValidation';
+import { validateRentalAssignmentAvailability } from './vehicleAssignmentValidation';
+import { validateVehicleAssignments } from '../src/rentalAssignments';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(__dirname, '..');
@@ -240,6 +244,18 @@ app.get('/api/market-estimate', async (req,res) => {
   }
 });
 const allowed = new Set(['cars','rentals','expenses','valuations']);
+const validateRentalAssignmentsForSave = (rental:any, rawAssignments:unknown, excludedRentalId:number|null, skipConflicts:boolean) => {
+  const vehicleIds=new Set((db.prepare('SELECT identification FROM cars').all() as any[]).map((row)=>Number(row.identification)));
+  const existing=(db.prepare('SELECT identification,vehicle_identification,start_date,end_date,vehicle_assignments_json FROM rentals WHERE deleted_at IS NULL AND identification!=COALESCE(?,0)').all(excludedRentalId) as any[]);
+  const cancelled=new Set((db.prepare(`SELECT e.rental_identification FROM rental_contract_events e
+    WHERE e.identification=(SELECT MAX(x.identification) FROM rental_contract_events x WHERE x.rental_identification=e.rental_identification)
+      AND e.event_type='cancelled'`).all() as any[]).map((row)=>Number(row.rental_identification)));
+  const result=validateRentalAssignmentAvailability(rental,rawAssignments,vehicleIds,skipConflicts?[]:existing,cancelled);
+  if(!result.valid) throw new Error(result.error);
+  if(result.assignments[0]?.vehicle_identification!==Number(rental.vehicle_identification))
+    throw new Error('The primary vehicle must match the first dated vehicle assignment.');
+  return JSON.stringify(result.assignments);
+};
 const normalizeExpensePayload = (input:any, existing:any = {}) => {
   const body = { ...existing, ...input };
   const category = String(body.category || '');
@@ -252,12 +268,17 @@ const normalizeExpensePayload = (input:any, existing:any = {}) => {
   if (body.rental_identification !== null && body.rental_identification !== undefined && body.rental_identification !== '') {
     const rentalId = Number(body.rental_identification);
     if (!Number.isInteger(rentalId) || rentalId <= 0) throw new Error('Choose a valid rental');
-    const rental:any = db.prepare('SELECT vehicle_identification FROM rentals WHERE identification=?').get(rentalId);
+    const rental:any = db.prepare('SELECT * FROM rentals WHERE identification=? AND deleted_at IS NULL').get(rentalId);
     if (!rental) throw new Error('Linked rental was not found');
-    if (body.vehicle_identification && Number(body.vehicle_identification) !== Number(rental.vehicle_identification))
-      throw new Error('The expense vehicle must match the linked rental');
+    const vehicleIds=new Set((db.prepare('SELECT identification FROM cars').all() as {identification:number}[]).map((row)=>Number(row.identification)));
+    const timeline=validateVehicleAssignments(rental,rental.vehicle_assignments_json||'[]',vehicleIds);
+    if(!timeline.valid) throw new Error('The linked rental has an invalid vehicle assignment timeline and needs review first.');
+    const assigned=timeline.assignments.find((a)=>expenseDate>=a.start_date&&(expenseDate<a.end_date||a.start_date===a.end_date&&expenseDate===a.start_date));
+    if(!assigned) throw new Error('The expense date is outside this rental’s assigned service period. Enter the date the cost was incurred or unlink the rental.');
+    if(body.vehicle_identification&&Number(body.vehicle_identification)!==assigned.vehicle_identification)
+      throw new Error(`On ${expenseDate}, this rental was assigned to vehicle #${assigned.vehicle_identification}.`);
     body.rental_identification = rentalId;
-    body.vehicle_identification = Number(rental.vehicle_identification);
+    body.vehicle_identification = assigned.vehicle_identification;
   }
   const requiresVehicle = isReimbursement || category.toLowerCase().includes('finance payment');
   if (requiresVehicle && !(Number.isInteger(Number(body.vehicle_identification)) && Number(body.vehicle_identification) > 0))
@@ -450,13 +471,13 @@ app.get('/api/dashboard/cash-transactions', (_req,res) => {
   const cancelled=db.prepare(`SELECT e.rental_identification FROM rental_contract_events e
     WHERE e.identification=(SELECT MAX(x.identification) FROM rental_contract_events x WHERE x.rental_identification=e.rental_identification)
       AND e.event_type='cancelled'`).all().map((row:any)=>Number(row.rental_identification));
-  const recognizedRentalRevenue=db.prepare(`SELECT jl.rental_identification,r.vehicle_identification,substr(je.entry_date,1,7) AS month,
+  const recognizedRentalRevenue=db.prepare(`SELECT jl.rental_identification,jl.vehicle_identification,substr(je.entry_date,1,7) AS month,
       SUM(jl.credit_cents-jl.debit_cents) AS revenue_cents
     FROM journal_lines jl JOIN journal_entries je ON je.identification=jl.journal_entry_identification
     JOIN accounts a ON a.identification=jl.account_identification
     JOIN rentals r ON r.identification=jl.rental_identification
     WHERE a.code='4000' AND jl.rental_identification IS NOT NULL
-    GROUP BY jl.rental_identification,r.vehicle_identification,substr(je.entry_date,1,7)`).all();
+    GROUP BY jl.rental_identification,jl.vehicle_identification,substr(je.entry_date,1,7)`).all();
   const otherCashFlows=db.prepare(`SELECT je.entry_date AS transaction_date,jl.vehicle_identification,
       SUM(jl.debit_cents-jl.credit_cents) AS amount_cents
     FROM journal_lines jl JOIN journal_entries je ON je.identification=jl.journal_entry_identification
@@ -705,7 +726,7 @@ function saveInsuranceRecord(req:any,res:any,id?:number) {
     if(rentalId) { const rental:any=db.prepare('SELECT vehicle_identification FROM rentals WHERE identification=?').get(rentalId); if(!rental||Number(rental.vehicle_identification)!==vehicle) throw new Error('Rental must belong to the selected vehicle'); }
     const responsibility=String(b.responsibility||''); if(!['company','renter','shareholder'].includes(responsibility)) throw new Error('Choose who is responsible for the insurance');
     const start=String(b.period_start||''), end=String(b.period_end||''), covStart=String(b.coverage_start||start), covEnd=String(b.coverage_end||end);
-    const isDate=(value:string)=>/^\d{4}-\d{2}-\d{2}$/.test(value)&&!Number.isNaN(Date.parse(`${value}T12:00:00`));
+    const isDate=(value:string)=>isValidIsoDate(value);
     if(!isDate(start)||!isDate(end)||!isDate(covStart)||!isDate(covEnd)||end<start||covEnd<covStart) throw new Error('Enter valid coverage and rental period dates');
     const amount=Math.round(Number(b.amount_cents ?? Number(b.amount||0)*100));
     const reimbursement=Math.round(Number(b.reimbursement_expected_cents||0));
@@ -784,10 +805,8 @@ app.post('/api/:table', (req,res) => {
         const type=body.rental_type||'short_term';
         if(!['monthly','short_term'].includes(type)) throw new Error('Choose a valid rental type');
         body.rental_type=type;
-        if(!body.availability_override_reason) {
-          const overlap=db.prepare("SELECT identification FROM rentals WHERE vehicle_identification=? AND deleted_at IS NULL AND start_date<=? AND end_date>=?").get(Number(body.vehicle_identification),String(body.end_date),String(body.start_date));
-          if(overlap) throw new Error(`Vehicle is already reserved by rental #${(overlap as any).identification} during these dates`);
-        } else { if(!String(body.availability_override_reason).trim()) throw new Error('Availability override requires a reason'); requireRole('administrator'); }
+        if(body.availability_override_reason) { if(!String(body.availability_override_reason).trim()) throw new Error('Availability override requires a reason'); requireRole('administrator'); }
+        body.vehicle_assignments_json=validateRentalAssignmentsForSave({identification:0,vehicle_identification:Number(body.vehicle_identification),start_date:String(body.start_date),end_date:String(body.end_date)},body.vehicle_assignments_json,null,Boolean(body.availability_override_reason));
       }
       const inserted=stmt.run(body);
       const row:any=db.prepare(`SELECT * FROM ${t} WHERE identification=?`).get(inserted.lastInsertRowid);
@@ -853,13 +872,20 @@ app.put('/api/:table/:identification', (req,res) => {
       const existing:any=db.prepare('SELECT * FROM rentals WHERE identification=? AND deleted_at IS NULL').get(identification);
       if(!existing) return res.status(404).json({error:'Rental not found'});
       const proposedStart=String(body.start_date??existing.start_date), proposedEnd=String(body.end_date??existing.end_date), proposedVehicle=Number(body.vehicle_identification??existing.vehicle_identification);
-      if(!body.availability_override_reason) { const overlap=db.prepare("SELECT identification FROM rentals WHERE vehicle_identification=? AND identification!=? AND deleted_at IS NULL AND start_date<=? AND end_date>=?").get(proposedVehicle,identification,proposedEnd,proposedStart); if(overlap) throw new Error(`Vehicle is already reserved by rental #${(overlap as any).identification} during these dates`); }
-      else { requireRole('administrator'); if(!String(body.availability_override_reason).trim()) throw new Error('Availability override requires a reason'); }
+      if(body.availability_override_reason) { requireRole('administrator'); if(!String(body.availability_override_reason).trim()) throw new Error('Availability override requires a reason'); }
+      const proposedRental={...existing,identification,vehicle_identification:proposedVehicle,start_date:proposedStart,end_date:proposedEnd};
+      body.vehicle_assignments_json=validateRentalAssignmentsForSave(proposedRental,body.vehicle_assignments_json??existing.vehicle_assignments_json,identification,Boolean(body.availability_override_reason));
+      if(!requestColumns.includes('vehicle_assignments_json')) requestColumns.push('vehicle_assignments_json');
+      const currentTimeline=validateVehicleAssignments(existing,existing.vehicle_assignments_json||'[]',new Set((db.prepare('SELECT identification FROM cars').all() as {identification:number}[]).map((row)=>Number(row.identification))));
+      const nextTimeline=JSON.parse(String(body.vehicle_assignments_json));
+      const assignmentChanged=!currentTimeline.valid||JSON.stringify(currentTimeline.assignments)!==JSON.stringify(nextTimeline);
       const termsChanged=['start_date','end_date','contract_amount_cents','entity_identification'].some((key)=>Object.prototype.hasOwnProperty.call(body,key)&&String(body[key]??'')!==String(existing[key]??''));
       const posted=db.prepare("SELECT 1 FROM journal_entries WHERE source_type='rental_recognition' AND source_identification=? LIMIT 1").get(identification);
       const hasPayments=db.prepare("SELECT 1 FROM rental_payments WHERE rental_identification=? AND status='posted' LIMIT 1").get(identification);
+      const hasLinkedExpenses=db.prepare("SELECT 1 FROM expenses WHERE rental_identification=? AND deleted_at IS NULL LIMIT 1").get(identification);
       const entityChanged=Object.prototype.hasOwnProperty.call(body,'entity_identification')&&String(body.entity_identification??'')!==String(existing.entity_identification??'');
       if(entityChanged&&(posted||hasPayments)) throw new Error('The operating entity cannot change after rental accounting entries or payments exist.');
+      if(assignmentChanged&&(posted||hasPayments||hasLinkedExpenses)) throw new Error('This rental has posted revenue, payments, or linked expenses. Vehicle assignment changes are blocked until an auditable reconciliation preview and approval workflow is completed.');
       if(termsChanged&&posted) throw new Error('This rental already has posted revenue. Use a dated contract adjustment to preserve the accounting audit trail.');
       if(termsChanged&&hasPayments) throw new Error('This rental already has payments. Use a dated contract adjustment to preserve the payment and accounting history.');
     }
@@ -922,7 +948,7 @@ app.delete('/api/:table/:identification', (req,res) => {
     res.json({ok:true});
   } catch(e:any) { res.status(400).json({error:e.message}); }
 });
-app.post('/api/receipt', (req,res) => { const {name,data}=req.body ?? {}; if(typeof data!=='string'||!data.startsWith('data:')) return res.status(400).json({error:'Invalid receipt'}); const match=data.match(/^data:([^;]+);base64,(.+)$/); if(!match) return res.status(400).json({error:'Invalid file data'}); const ext=({ 'application/pdf':'pdf','image/jpeg':'jpg','image/png':'png','image/webp':'webp' } as Record<string,string>)[match[1]]; if(!ext) return res.status(400).json({error:'Use PDF, JPG, PNG, or WEBP receipts'}); const safe=String(name||'receipt').replace(/[^a-zA-Z0-9._-]/g,'_').slice(0,80); const filename=`${Date.now()}-${safe}.${ext}`; fs.writeFileSync(path.join(receiptDir,filename),Buffer.from(match[2],'base64')); res.json({path:`data/receipts/${filename}`}); });
+app.post('/api/receipt', (req,res) => { const {name,data}=req.body ?? {}; if(typeof data!=='string'||!data.startsWith('data:')) return res.status(400).json({error:'Invalid receipt'}); const match=data.match(/^data:([^;]+);base64,(.+)$/); if(!match) return res.status(400).json({error:'Invalid file data'}); const ext=({ 'application/pdf':'pdf','image/jpeg':'jpg','image/png':'png','image/webp':'webp' } as Record<string,string>)[match[1]]; if(!ext) return res.status(400).json({error:'Use PDF, JPG, PNG, or WEBP receipts'}); const safe=String(name||'receipt').replace(/[^a-zA-Z0-9._-]/g,'_').slice(0,80); const filename=`${randomUUID()}-${safe}.${ext}`; fs.writeFileSync(path.join(receiptDir,filename),Buffer.from(match[2],'base64'),{flag:'wx'}); res.json({path:`data/receipts/${filename}`}); });
 app.get('/api/receipt/:filename', (req,res) => { const f=path.basename(req.params.filename); const full=path.join(receiptDir,f); if(!fs.existsSync(full)) return res.sendStatus(404); res.sendFile(full); });
 const backupTables=['accounting_entities','accounts','financial_accounts','cars','valuations','rentals','expenses',...insuranceBackupTables,'rental_contract_terms','contract_adjustments','monthly_contract_terms','rental_billing_schedule','rental_mileage_ledger','rental_adjustments','rental_payments','rental_installments','rental_installment_adjustments','rental_payment_allocations','rental_insurance_charges','rental_contract_events','rental_authorization_audit','expense_payments','journal_entries','journal_lines','accounting_review_flags','source_record_audit'];
 app.get('/api/backup', (_req,res) => {

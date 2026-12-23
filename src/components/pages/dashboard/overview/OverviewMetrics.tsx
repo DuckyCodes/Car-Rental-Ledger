@@ -21,6 +21,7 @@ export function OverviewMetrics({ context }: { context: PageContext }) {
   });
   const selectedLabel = context.month === "all" ? "All time" : context.month;
   return <div className="financial-dashboard">
+    {report.assignmentReviewRows.length > 0 && <section className="panel financial-section" role="alert"><div className="panel-heading"><div><h3>Vehicle assignment records need review</h3><p>{report.assignmentReviewRows.length} rental(s) have invalid timelines. {dollars(report.unallocatedAssignmentRevenueCents)} rental value is currently unallocated, not included in vehicle totals.</p></div></div><ul>{report.assignmentReviewRows.slice(0, 8).map((row: any) => <li key={row.rental_identification}>Rental #{row.rental_identification} · {dollars(row.unallocated_revenue_cents)} unallocated: {row.reason}</li>)}</ul></section>}
     <section className="panel financial-section">
       <div className="panel-heading"><div><h3>Business overview</h3><p>{selectedLabel} · contract value is not the same as earned revenue or cash collected</p></div></div>
       <div className="metrics">
@@ -71,7 +72,7 @@ export function OverviewMetrics({ context }: { context: PageContext }) {
 
     <section className="panel financial-section">
       <div className="panel-heading"><div><h3>Booking performance</h3><p>Service-period measures include active rentals; future days are booked, not occupied</p></div></div>
-      <div className="metrics"><Metric label="Booked rental days" amount={value(report.bookedRentalDays)} /><Metric label="Active rental days" amount={value(report.activeRentalDays)} /><Metric label="Completed rental days" amount={value(report.completedRentalDays)} /><Metric label="Vehicle utilization" amount={`${(report.utilization * 100).toFixed(1)}%`} /><Metric label="Average rental revenue / booking" amount={dollars(report.averageRevenuePerBookingCents)} /><Metric label="Average revenue / rental day" amount={dollars(report.averageRevenuePerRentalDayCents)} /><Metric label="Average km / booking" amount={`${value(report.averageKmPerBooking)} km`} /><Metric label="Average km / rental day" amount={`${value(report.averageKmPerRentalDay)} km`} /><Metric label="Total rental km" amount={`${value(report.rentalKm)} km`} /></div>
+      <div className="metrics"><Metric label="Booked rental days" amount={value(report.bookedRentalDays)} /><Metric label="Active rental days" amount={value(report.activeRentalDays)} /><Metric label="Completed rental days" amount={value(report.completedRentalDays)} /><Metric label="Vehicle utilization" amount={`${(report.utilization * 100).toFixed(1)}%`} /><Metric label="Average rental revenue / booking" amount={dollars(report.averageRevenuePerBookingCents)} /><Metric label="Average revenue / rental day" amount={dollars(report.averageRevenuePerRentalDayCents)} /><Metric label="Average km / booking" amount={`${value(report.averageKmPerBooking)} km`} /><Metric label="Average km / rental day" amount={`${value(report.averageKmPerRentalDay)} km`} /><Metric label="Total rental km" amount={`${value(report.rentalKm)} km`} note={`${value(report.estimatedRentalKm)} km estimated by service-day allocation`} /></div>
     </section>
 
     <section className="panel financial-section forecast-section">

@@ -43,6 +43,103 @@ test("advance receipts defer cash, dated service releases revenue, and partial p
   db.close();
 });
 
+test("recognition allocates switched rental revenue by service days and vehicle", () => {
+  const {db}=setup();
+  db.prepare("INSERT INTO cars(identification,name) VALUES (2,'Replacement car')").run();
+  db.exec("ALTER TABLE rentals ADD COLUMN vehicle_assignments_json TEXT NOT NULL DEFAULT '[]'");
+  db.prepare("UPDATE rentals SET start_date='2027-01-01',end_date='2027-01-11',contract_amount_cents=100000,vehicle_assignments_json=? WHERE identification=1")
+    .run(JSON.stringify([
+      {vehicle_identification:1,start_date:"2027-01-01",end_date:"2027-01-05"},
+      {vehicle_identification:2,start_date:"2027-01-05",end_date:"2027-01-11"},
+    ]));
+  db.prepare("DELETE FROM rental_contract_terms WHERE rental_identification=1").run();
+  db.prepare("INSERT INTO rental_contract_terms(rental_identification,effective_date,service_start_date,service_end_date,amount_cents,adjustment_reason) VALUES (1,'2027-01-01','2027-01-01','2027-01-11',100000,'test')").run();
+  const rental=db.prepare("SELECT * FROM rentals WHERE identification=1").get() as any;
+  postRentalRecognitionThrough(db,rental,"2027-01-11");
+  const rows=db.prepare(`SELECT jl.vehicle_identification,SUM(jl.credit_cents-jl.debit_cents) AS cents FROM journal_lines jl JOIN journal_entries je ON je.identification=jl.journal_entry_identification JOIN accounts a ON a.identification=jl.account_identification WHERE a.code='4000' AND jl.rental_identification=1 GROUP BY jl.vehicle_identification ORDER BY jl.vehicle_identification`).all() as any[];
+  assert.deepEqual(rows.map((row)=>[row.vehicle_identification,row.cents]),[[1,40000],[2,60000]]);
+  assert.equal(rows.reduce((sum,row)=>sum+row.cents,0),100000);
+  db.close();
+});
+
+test("switched recognition allocates rounding residual deterministically and holds invalid history", () => {
+  const {db}=setup();
+  db.prepare("INSERT INTO cars(identification,name) VALUES (2,'Replacement car')").run();
+  db.exec("ALTER TABLE rentals ADD COLUMN vehicle_assignments_json TEXT NOT NULL DEFAULT '[]'");
+  db.prepare("UPDATE rentals SET start_date='2027-01-01',end_date='2027-01-04',contract_amount_cents=10001,vehicle_assignments_json=? WHERE identification=1")
+    .run(JSON.stringify([
+      {vehicle_identification:1,start_date:"2027-01-01",end_date:"2027-01-02"},
+      {vehicle_identification:2,start_date:"2027-01-02",end_date:"2027-01-04"},
+    ]));
+  db.prepare("DELETE FROM rental_contract_terms WHERE rental_identification=1").run();
+  db.prepare("INSERT INTO rental_contract_terms(rental_identification,effective_date,service_start_date,service_end_date,amount_cents,adjustment_reason) VALUES (1,'2027-01-01','2027-01-01','2027-01-04',10001,'test')").run();
+  let rental=db.prepare("SELECT * FROM rentals WHERE identification=1").get() as any;
+  postRentalRecognitionThrough(db,rental,"2027-01-04");
+  let rows=db.prepare(`SELECT jl.vehicle_identification,SUM(jl.credit_cents-jl.debit_cents) AS cents FROM journal_lines jl JOIN journal_entries je ON je.identification=jl.journal_entry_identification JOIN accounts a ON a.identification=jl.account_identification WHERE a.code='4000' AND jl.rental_identification=1 GROUP BY jl.vehicle_identification ORDER BY jl.vehicle_identification`).all() as any[];
+  assert.deepEqual(rows.map((row)=>[row.vehicle_identification,row.cents]),[[1,3334],[2,6667]]);
+  assert.equal(rows.reduce((sum,row)=>sum+row.cents,0),10001);
+
+  db.prepare("UPDATE rentals SET vehicle_assignments_json='not-json' WHERE identification=1").run();
+  rental=db.prepare("SELECT * FROM rentals WHERE identification=1").get() as any;
+  postRentalRecognitionThrough(db,rental,"2027-02-01");
+  assert.equal((db.prepare("SELECT COUNT(*) AS n FROM accounting_review_flags WHERE source_type='rental' AND source_identification=1 AND status='open' AND reason LIKE 'Invalid vehicle assignment%' ").get() as any).n,1);
+  db.close();
+});
+
+test("changing an already-recognized vehicle assignment reclassifies revenue without rewriting history", () => {
+  const {db}=setup();
+  db.prepare("INSERT INTO cars(identification,name) VALUES (2,'Replacement car')").run();
+  db.exec("ALTER TABLE rentals ADD COLUMN vehicle_assignments_json TEXT NOT NULL DEFAULT '[]'");
+  db.prepare("UPDATE rentals SET start_date='2027-01-01',end_date='2027-01-11',contract_amount_cents=100000 WHERE identification=1").run();
+  db.prepare("DELETE FROM rental_contract_terms WHERE rental_identification=1").run();
+  db.prepare("INSERT INTO rental_contract_terms(rental_identification,effective_date,service_start_date,service_end_date,amount_cents,adjustment_reason) VALUES (1,'2027-01-01','2027-01-01','2027-01-11',100000,'test')").run();
+  let rental=db.prepare("SELECT * FROM rentals WHERE identification=1").get() as any;
+  postRentalRecognitionThrough(db,rental,"2027-01-11");
+  const original=db.prepare("SELECT identification FROM journal_entries WHERE source_type='rental_recognition' AND source_identification=1").get() as any;
+  const originalLines=db.prepare("SELECT COUNT(*) AS n FROM journal_lines WHERE journal_entry_identification=?").get(original.identification) as any;
+
+  db.prepare("UPDATE rentals SET vehicle_assignments_json=? WHERE identification=1").run(JSON.stringify([
+    {vehicle_identification:1,start_date:"2027-01-01",end_date:"2027-01-05"},
+    {vehicle_identification:2,start_date:"2027-01-05",end_date:"2027-01-11"},
+  ]));
+  rental=db.prepare("SELECT * FROM rentals WHERE identification=1").get() as any;
+  postRentalRecognitionThrough(db,rental,"2027-01-11");
+
+  assert.equal((db.prepare("SELECT status FROM journal_entries WHERE identification=?").get(original.identification) as any).status,"posted");
+  assert.equal((db.prepare("SELECT COUNT(*) AS n FROM journal_lines WHERE journal_entry_identification=?").get(original.identification) as any).n,originalLines.n);
+  const rows=db.prepare(`SELECT jl.vehicle_identification,SUM(jl.credit_cents-jl.debit_cents) AS cents FROM journal_lines jl JOIN journal_entries je ON je.identification=jl.journal_entry_identification JOIN accounts a ON a.identification=jl.account_identification WHERE a.code='4000' AND jl.rental_identification=1 AND substr(je.entry_date,1,7)='2027-01' GROUP BY jl.vehicle_identification ORDER BY jl.vehicle_identification`).all() as any[];
+  assert.deepEqual(rows.map((row)=>[row.vehicle_identification,row.cents]),[[1,40000],[2,60000]]);
+  assert.equal(rows.reduce((sum,row)=>sum+row.cents,0),100000);
+  assert.equal((db.prepare("SELECT COUNT(*) AS n FROM journal_entries WHERE source_type='rental_recognition' AND source_identification=1").get() as any).n,2);
+  db.close();
+});
+
+test("negative assignment contract adjustment reduces a vehicle without skipping the month", () => {
+  const {db}=setup();
+  db.prepare("INSERT INTO cars(identification,name) VALUES (2,'Replacement car')").run();
+  db.exec("ALTER TABLE rentals ADD COLUMN vehicle_assignments_json TEXT NOT NULL DEFAULT '[]'");
+  db.prepare("UPDATE rentals SET start_date='2027-01-01',end_date='2027-01-11',contract_amount_cents=20000,vehicle_assignments_json=? WHERE identification=1")
+    .run(JSON.stringify([
+      {vehicle_identification:1,start_date:"2027-01-01",end_date:"2027-01-05"},
+      {vehicle_identification:2,start_date:"2027-01-05",end_date:"2027-01-11"},
+    ]));
+  db.prepare("DELETE FROM rental_contract_terms WHERE rental_identification=1").run();
+  db.prepare("INSERT INTO rental_contract_terms(rental_identification,effective_date,service_start_date,service_end_date,amount_cents,adjustment_reason) VALUES (1,'2027-01-01','2027-01-01','2027-01-11',100000,'base')").run();
+  let rental=db.prepare("SELECT * FROM rentals WHERE identification=1").get() as any;
+  postRentalRecognitionThrough(db,rental,"2027-01-11");
+  const originalCount=(db.prepare("SELECT COUNT(*) AS n FROM journal_entries WHERE source_type='rental_recognition' AND source_identification=1").get() as any).n;
+  db.prepare("INSERT INTO rental_contract_terms(rental_identification,effective_date,service_start_date,service_end_date,amount_cents,adjustment_reason) VALUES (1,'2027-01-11','2027-01-05','2027-01-11',-80000,'Refund adjustment')").run();
+  rental=db.prepare("SELECT * FROM rentals WHERE identification=1").get() as any;
+  postRentalRecognitionThrough(db,rental,"2027-01-11");
+
+  const rows=db.prepare(`SELECT jl.vehicle_identification,SUM(jl.credit_cents-jl.debit_cents) AS cents FROM journal_lines jl JOIN journal_entries je ON je.identification=jl.journal_entry_identification JOIN accounts a ON a.identification=jl.account_identification WHERE a.code='4000' AND jl.rental_identification=1 AND substr(je.entry_date,1,7)='2027-01' GROUP BY jl.vehicle_identification ORDER BY jl.vehicle_identification`).all() as any[];
+  assert.deepEqual(rows.map((row)=>[row.vehicle_identification,row.cents]),[[1,40000],[2,-20000]]);
+  assert.equal(rows.reduce((sum,row)=>sum+row.cents,0),20000);
+  assert.equal((db.prepare("SELECT COUNT(*) AS n FROM journal_entries WHERE source_type='rental_recognition' AND source_identification=1").get() as any).n,originalCount+1);
+  assert.equal(getLedgerAccountBalanceCents(db,"4000",1,1),-20000);
+  db.close();
+});
+
 test("expense accrual creates AP; multiple dated payments reduce AP and shareholder funding is a liability", () => {
   const {db}=setup();
   const expense=db.prepare("SELECT * FROM expenses WHERE identification=1").get() as any;

@@ -1,4 +1,5 @@
 import { CarFront, Info, Plus, X } from "lucide-react";
+import { useEffect, useRef } from "react";
 import type { ReactNode } from "react";
 
 export type CalculationDetail = { label: string; value: string };
@@ -110,6 +111,27 @@ export function Modal({
   onClose: () => void;
   children: ReactNode;
 }) {
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const previousFocus = useRef<HTMLElement | null>(null);
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+  useEffect(() => {
+    previousFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const dialog = dialogRef.current;
+    const first = dialog?.querySelector<HTMLElement>('button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])');
+    first?.focus();
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") { event.preventDefault(); closeRef.current(); return; }
+      if (event.key !== "Tab" || !dialog) return;
+      const items = [...dialog.querySelectorAll<HTMLElement>('button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')];
+      if (!items.length) { event.preventDefault(); dialog.focus(); return; }
+      const firstItem = items[0]; const lastItem = items[items.length - 1];
+      if (event.shiftKey && document.activeElement === firstItem) { event.preventDefault(); lastItem.focus(); }
+      else if (!event.shiftKey && document.activeElement === lastItem) { event.preventDefault(); firstItem.focus(); }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => { document.removeEventListener("keydown", onKeyDown); previousFocus.current?.focus(); };
+  }, []);
   return (
     <div
       className="modal-backdrop"
@@ -117,10 +139,10 @@ export function Modal({
         if (event.target === event.currentTarget) onClose();
       }}
     >
-      <div className="modal">
+      <div className="modal" role="dialog" aria-modal="true" aria-labelledby="active-modal-title" ref={dialogRef} tabIndex={-1}>
         <div className="modal-header">
-          <h2>{title}</h2>
-          <button className="icon-button" onClick={onClose}>
+          <h2 id="active-modal-title">{title}</h2>
+          <button className="icon-button" aria-label={`Close ${title}`} onClick={onClose}>
             <X size={18} />
           </button>
         </div>

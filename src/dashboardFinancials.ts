@@ -1,4 +1,5 @@
 import type { Car, Expense, Rental } from "./model";
+import { assignmentDays, validateVehicleAssignments } from "./rentalAssignments";
 
 export type DashboardTransaction = {
   transaction_date: string;
@@ -78,20 +79,37 @@ export function calculateDashboardFinancials(input: {
     ? input.cars.filter((car) => String(car.identification) === input.vehicleId)
     : input.cars;
   const carIds = new Set(selectedCars.map((car) => car.identification));
+  const allVehicleIds = new Set(input.cars.map((car) => car.identification));
   const cancelled = new Set(input.cancelledRentalIds || []);
+  const assignmentReviewRows: { rental_identification: number; reason: string; unallocated_revenue_cents: number }[] = [];
   const expandedRentals = input.rentals.flatMap((r) => {
-    let assignments: any[] = [];
-    try { assignments = JSON.parse(r.vehicle_assignments_json || "[]"); } catch { assignments = []; }
-    assignments = assignments.filter((a) => Number.isInteger(Number(a.vehicle_identification)) && a.start_date >= r.start_date && a.end_date <= r.end_date && a.end_date >= a.start_date).sort((a,b) => a.start_date.localeCompare(b.start_date));
-    if (!assignments.length) assignments = [{ vehicle_identification: r.vehicle_identification, start_date: r.start_date, end_date: r.end_date }];
+    const result = validateVehicleAssignments(r, r.vehicle_assignments_json || "[]", allVehicleIds);
+    if (!result.valid) { assignmentReviewRows.push({ rental_identification: r.identification, reason: result.error, unallocated_revenue_cents: Math.max(0, dollarsToCents(input.rentalValue(r))) }); return []; }
+    const assignments = result.assignments;
     const totalDays = rentalDays(r);
     const totalCents = Math.max(0, dollarsToCents(input.rentalValue(r)));
     let assignedDays = 0;
+    let allocatedCents = 0;
+    const sourceDistance = distance(r);
+    const knownKm = assignments.reduce((sum, a) => sum + (a.kilometres != null ? Number(a.kilometres) : a.start_km != null && a.end_km != null ? Number(a.end_km) - Number(a.start_km) : 0), 0);
+    const unknownDays = assignments.reduce((sum, a) => sum + (a.kilometres == null && (a.start_km == null || a.end_km == null) ? assignmentDays(a) : 0), 0);
+    const estimatedKmPool = assignments.some((a) => a.kilometres != null || a.start_km != null && a.end_km != null) ? Math.max(0, sourceDistance - knownKm) : sourceDistance;
+    let allocatedUnknownDays = 0;
+    let allocatedEstimatedKm = 0;
     return assignments.map((a, index) => {
-      const segmentDays = rentalDays({ ...r, start_date: a.start_date, end_date: a.end_date });
+      const segmentDays = assignmentDays(a);
       assignedDays += segmentDays;
-      const segmentCents = index === assignments.length - 1 ? totalCents - Math.round(totalCents * (assignedDays - segmentDays) / totalDays) : Math.round(totalCents * segmentDays / totalDays);
-      return { ...r, vehicle_identification: Number(a.vehicle_identification), start_date: a.start_date, end_date: a.end_date, __split_vehicle_assignment: assignments.length > 1, __assigned_revenue_cents: segmentCents } as Rental & { __split_vehicle_assignment: boolean; __assigned_revenue_cents: number };
+      const cumulativeTarget = index === assignments.length - 1 ? totalCents : Math.round(totalCents * assignedDays / totalDays);
+      const segmentCents = cumulativeTarget - allocatedCents;
+      allocatedCents += segmentCents;
+      const hasOdometer = a.start_km != null && a.end_km != null;
+      const isEstimated = a.kilometres == null && !hasOdometer;
+      if (isEstimated) allocatedUnknownDays += segmentDays;
+      const estimatedCumulativeTarget = !isEstimated ? allocatedEstimatedKm : allocatedUnknownDays === unknownDays ? estimatedKmPool : Math.round(estimatedKmPool * allocatedUnknownDays / unknownDays * 100) / 100;
+      const estimatedSegmentKm = isEstimated ? estimatedCumulativeTarget - allocatedEstimatedKm : 0;
+      allocatedEstimatedKm += estimatedSegmentKm;
+      const segmentKm = a.kilometres != null ? Number(a.kilometres) : hasOdometer ? Number(a.end_km) - Number(a.start_km) : estimatedSegmentKm;
+      return { ...r, vehicle_identification: a.vehicle_identification, start_date: a.start_date, end_date: a.end_date, __split_vehicle_assignment: assignments.length > 1, __assigned_revenue_cents: segmentCents, __assigned_km: segmentKm, __mileage_estimated: isEstimated } as Rental & { __split_vehicle_assignment: boolean; __assigned_revenue_cents: number; __assigned_km: number; __mileage_estimated: boolean };
     });
   });
   const rentals = expandedRentals.filter((r) => carIds.has(r.vehicle_identification) && !isCancelled(r, cancelled) && !(r.rental_type === "monthly" && r.accounting_review_status !== "confirmed"));
@@ -105,6 +123,7 @@ export function calculateDashboardFinancials(input: {
   const overlapFor = (r: Rental) => input.period === "all" ? rentalDays(r) : intersectDays(r, bounds.end);
   const earnedDays = (r: Rental) => intersectDays(r, bounds.dayLimit);
   const totalFor = (r: Rental) => "__assigned_revenue_cents" in r ? (r as any).__assigned_revenue_cents : Math.max(0, dollarsToCents(input.rentalValue(r)));
+  const distanceFor = (r: Rental) => "__assigned_km" in r ? (r as any).__assigned_km : distance(r);
   const allocated = (r: Rental, days: number) => Math.round(totalFor(r) * Math.min(1, days / rentalDays(r)));
   const recognizedRows = input.recognizedRentalRevenue || [];
   const recognizedKeys = new Set(recognizedRows.map((row) => `${row.rental_identification}|${row.month}`));
@@ -119,6 +138,10 @@ export function calculateDashboardFinancials(input: {
     return posted.length ? posted.reduce((sum, row) => sum + cents(row.revenue_cents), 0) : allocated(r, earnedDays(r));
   };
   const earnedToDate = (r: Rental) => {
+    if ((r as any).__split_vehicle_assignment) {
+      const cap = dateAt(Math.min(utc(input.today) + dayMs, utc(r.end_date)));
+      return allocated(r, overlapDays(r.start_date, r.end_date, r.start_date, cap));
+    }
     const posted = recognizedRows.filter((row) => row.rental_identification === r.identification && row.month <= input.today.slice(0, 7));
     if (posted.length) return posted.reduce((sum, row) => sum + cents(row.revenue_cents), 0);
     const elapsed = overlapDays(r.start_date, r.end_date, r.start_date, dateAt(Math.min(utc(input.today) + dayMs, utc(r.end_date))));
@@ -126,6 +149,7 @@ export function calculateDashboardFinancials(input: {
   };
 
   const relevantRentals = rentals.filter((r) => overlapFor(r) > 0);
+  const relevantBookingCount = new Set(relevantRentals.map((r) => r.identification)).size;
   const bookedCents = relevantRentals.reduce((sum, r) => sum + allocated(r, overlapFor(r)), 0);
   const earnedCents = rentals.reduce((sum, r) => sum + earnedForPeriod(r), 0);
   const activeRentals = rentals.filter((r) => r.start_date <= input.today && (r.end_date > input.today || r.start_date === r.end_date && r.start_date === input.today));
@@ -188,7 +212,8 @@ export function calculateDashboardFinancials(input: {
     charging: operatingAccrued.filter((e) => /charg/i.test(e.category || "")).reduce((s, e) => s + expenseAmount(e), 0),
     licensing: operatingAccrued.filter((e) => /licen|registration/i.test(e.category || "")).reduce((s, e) => s + expenseAmount(e), 0),
   };
-  const rentalKm = relevantRentals.reduce((sum, r) => sum + distance(r) * Math.min(1, overlapFor(r) / rentalDays(r)), 0);
+  const rentalKm = relevantRentals.reduce((sum, r) => sum + distanceFor(r) * Math.min(1, overlapFor(r) / rentalDays(r)), 0);
+  const estimatedRentalKm = relevantRentals.filter((r) => Boolean((r as any).__mileage_estimated)).reduce((sum, r) => sum + distanceFor(r) * Math.min(1, overlapFor(r) / rentalDays(r)), 0);
   const periodDays = dayCount(bounds.start, bounds.dayLimit);
   const activeRentalDays = activeRentals.reduce((sum, r) => sum + overlapDays(r.start_date, r.end_date, bounds.start, bounds.dayLimit), 0);
   const occupiedRentalDays = rentals.reduce((sum, r) => sum + overlapDays(r.start_date, r.end_date, bounds.start, bounds.dayLimit), 0);
@@ -209,7 +234,7 @@ export function calculateDashboardFinancials(input: {
       return Math.round(base * Math.max(0, Number(car.annual_decline_rate || 0)) * days / 365 * 100);
     }
     const km = relevantRentals.filter((r) => r.vehicle_identification === car.identification)
-      .reduce((s, r) => s + distance(r) * Math.min(1, overlapFor(r) / rentalDays(r)), 0);
+      .reduce((s, r) => s + distanceFor(r) * Math.min(1, overlapFor(r) / rentalDays(r)), 0);
     return dollarsToCents(km * Number(car.depreciation_per_km || 0));
   };
   const depreciationCents = selectedCars.reduce((sum, car) => sum + depreciationForCar(car), 0);
@@ -235,14 +260,15 @@ export function calculateDashboardFinancials(input: {
   const activeRevenueEarnedCents = activeRentals.reduce((sum, r) => sum + earnedForPeriod(r), 0);
 
   return {
-    bounds, activeRows, activeCount: activeRows.length,
+    bounds, activeRows, activeCount: activeRows.length, assignmentReviewRows,
+    unallocatedAssignmentRevenueCents: assignmentReviewRows.reduce((sum, row) => sum + row.unallocated_revenue_cents, 0),
     bookedCents, earnedCents, rentalCollectedCents: rentalCollected,
     outstandingCents, earnedUnpaidCents, futureCents,
     activeRevenueEarnedCents, activeRemainingCents: activeRows.reduce((s, r) => s + r.remainingCents, 0),
     activeRentalDays, occupiedRentalDays, bookedRentalDays, completedRentalDays, periodDays, vehicleDays, utilization,
-    rentalKm, rentalCount: relevantRentals.length,
-    averageRevenuePerBookingCents: relevantRentals.length ? Math.round(relevantRentals.reduce((sum, r) => sum + totalFor(r), 0) / relevantRentals.length) : 0,
-    averageKmPerBooking: relevantRentals.length ? rentalKm / relevantRentals.length : 0,
+    rentalKm, estimatedRentalKm, rentalCount: relevantBookingCount,
+    averageRevenuePerBookingCents: relevantBookingCount ? Math.round(bookedCents / relevantBookingCount) : 0,
+    averageKmPerBooking: relevantBookingCount ? rentalKm / relevantBookingCount : 0,
     averageKmPerRentalDay: bookedRentalDays ? rentalKm / bookedRentalDays : 0,
     averageRevenuePerRentalDayCents: bookedRentalDays ? Math.round(bookedCents / bookedRentalDays) : 0,
     operatingExpenseCents, operatingExpensesGrossCents, insuranceReimbursementsCents, expenseGroupsCents, interestExpenseCents, unclassifiedFinanceCents, otherRentalIncomeCents,

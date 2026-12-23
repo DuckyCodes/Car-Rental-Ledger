@@ -65,6 +65,7 @@ function App() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [modal, setModal] = useState("");
+  const [addMenuOpen, setAddMenuOpen] = useState(false);
   const [editing, setEditing] = useState<any>(null);
   const [search, setSearch] = useState("");
   const [month, setMonth] = useState(today().slice(0, 7));
@@ -479,29 +480,13 @@ function App() {
                 year: "numeric",
               })}
             </span>
-            <button
-              className="primary"
-              onClick={() =>
-                openNew(
-                  tab === "Cars"
-                    ? "car"
-                    : tab === "Rentals"
-                      ? "rental"
-                      : tab === "Valuations"
-                        ? "valuation"
-                        : "expense",
-                )
-              }
-            >
-              <Plus size={17} /> Add{" "}
-              {tab === "Cars"
-                ? "vehicle"
-                : tab === "Rentals"
-                  ? "rental"
-                  : tab === "Valuations"
-                    ? "valuation"
-                    : "expense"}
-            </button>
+            <div className="add-menu-wrap">
+              <button className="primary" aria-haspopup="menu" aria-expanded={addMenuOpen} onClick={() => setAddMenuOpen((open) => !open)}><Plus size={17} /> Add</button>
+              {addMenuOpen && <div className="add-menu" role="menu" aria-label="Add or record">
+                {[{ label: "Add vehicle", modal: "car" }, { label: "Add booking", modal: "rental" }, { label: "Add expense", modal: "expense" }, { label: "Add valuation", modal: "valuation" }].map((action) => <button key={action.modal} role="menuitem" onClick={() => { setAddMenuOpen(false); openNew(action.modal); }}>{action.label}</button>)}
+                <button role="menuitem" onClick={() => { setAddMenuOpen(false); setTab("Rentals"); }}>Record payment · open bookings</button>
+              </div>}
+            </div>
           </div>
         </header>
         {error && (

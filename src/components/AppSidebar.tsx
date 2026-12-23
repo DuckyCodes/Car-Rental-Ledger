@@ -45,6 +45,7 @@ export function AppSidebar({ tab, setTab, expensesCount, openData }: Props) {
           <button
             key={key}
             className={`nav-item ${tab === key ? "active" : ""}`}
+            aria-current={tab === key ? "page" : undefined}
             onClick={() => setTab(key)}
           >
             <Icon size={18} />
