@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { adjustRentalContract, buildRentalAssignmentReconciliationPreview, ensureRentalBaseContractTerm, getLedgerAccountBalanceCents, installAccountingSchema, postExpenseAccrual, postJournal, postRentalAssignmentRevenueReclassification, postRentalRecognitionThrough, recordExpensePayment, recordRentalPayment, recordInsuranceReimbursement, voidInsuranceReimbursement, reverseActiveSourceJournals } from './accounting';
+import { adjustRentalContract, buildRentalAssignmentReconciliationPreview, ensureRentalBaseContractTerm, getLedgerAccountBalanceCents, installAccountingSchema, postExpenseAccrual, postJournal, postRentalAssignmentExpenseReclassification, postRentalAssignmentRevenueReclassification, postRentalRecognitionThrough, recordExpensePayment, recordRentalPayment, recordInsuranceReimbursement, voidInsuranceReimbursement, reverseActiveSourceJournals } from './accounting';
 import { installInsuranceSchema, insuranceBackupTables } from './insuranceSchema';
 import { allocateCentsByWeights, installmentStatus, planInstallmentAllocations } from '../src/rentalReceivables';
 import { calculateInsurancePassThroughCents, calculateMileageLedger } from '../src/rentalModels';
@@ -658,17 +658,30 @@ app.post('/api/rentals/:identification/assignment-reconciliation/decision', (req
       const rental:any=db.prepare('SELECT * FROM rentals WHERE identification=? AND deleted_at IS NULL').get(rentalId);
       if(!rental) { const error:any=new Error('Rental not found.'); error.statusCode=404; throw error; }
       let updated=rental;
+      const updatedLinkedExpenses:any[]=[];
       if(decision==='approve') {
         const normalizedJson=JSON.stringify(preview.proposed_assignments);
         db.prepare('UPDATE rentals SET vehicle_assignments_json=? WHERE identification=?').run(normalizedJson,rentalId);
         updated=db.prepare('SELECT * FROM rentals WHERE identification=?').get(rentalId) as any;
         postRentalAssignmentRevenueReclassification(db,{rental_identification:rentalId,entity_identification:Number(updated.entity_identification),
           contract_version:Number(updated.contract_version||1),by_month:preview.by_month,idempotency_key:idempotencyKey,reason});
+        for(const assignment of preview.linked_expense_assignments) {
+          if(assignment.target_vehicle_identification==null||assignment.target_vehicle_identification===assignment.current_vehicle_identification) continue;
+          const beforeExpense:any=db.prepare('SELECT * FROM expenses WHERE identification=?').get(assignment.expense_identification);
+          if(!beforeExpense) throw new Error(`Linked expense #${assignment.expense_identification} was not found during approval.`);
+          db.prepare('UPDATE expenses SET vehicle_identification=? WHERE identification=?').run(assignment.target_vehicle_identification,assignment.expense_identification);
+          const afterExpense:any=db.prepare('SELECT * FROM expenses WHERE identification=?').get(assignment.expense_identification);
+          db.prepare("INSERT INTO source_record_audit(source_type,source_identification,action,previous_payload,new_payload,reason) VALUES ('expenses',?,'updated',?,?,?)")
+            .run(assignment.expense_identification,JSON.stringify(beforeExpense),JSON.stringify(afterExpense),`Approved vehicle assignment reconciliation for rental #${rentalId}: ${reason}`);
+          updatedLinkedExpenses.push({previous:beforeExpense,updated:afterExpense});
+        }
+        postRentalAssignmentExpenseReclassification(db,{rental_identification:rentalId,entity_identification:Number(updated.entity_identification),
+          contract_version:Number(updated.contract_version||1),expense_by_month:preview.expense_by_month,idempotency_key:idempotencyKey,reason});
         updated=db.prepare('SELECT * FROM rentals WHERE identification=?').get(rentalId) as any;
       }
       const newJournalIds=decision==='approve'?(db.prepare("SELECT identification FROM journal_entries WHERE source_type='rental_assignment_reconciliation' AND source_identification=? AND idempotency_key LIKE ? ORDER BY identification").all(rentalId,`rental-assignment-reconciliation:${rentalId}:${idempotencyKey}:%`) as {identification:number}[]).map((row)=>Number(row.identification)):[];
       db.prepare('INSERT INTO rental_authorization_audit(actor_name,actor_role,action,rental_identification,previous_payload,new_payload,reason) VALUES (?,?,?,?,?,?,?)')
-        .run(actorName,actorRole,decision==='approve'?'assignment_reconciliation_approved':'assignment_reconciliation_rejected',rentalId,JSON.stringify(rental),JSON.stringify({decision,proposed_assignments:preview.proposed_assignments,preview_hash:preview.preview_hash,updated_rental:decision==='approve'?updated:null}),reason);
+        .run(actorName,actorRole,decision==='approve'?'assignment_reconciliation_approved':'assignment_reconciliation_rejected',rentalId,JSON.stringify(rental),JSON.stringify({decision,proposed_assignments:preview.proposed_assignments,preview_hash:preview.preview_hash,updated_rental:decision==='approve'?updated:null,updated_linked_expenses:updatedLinkedExpenses}),reason);
       if(decision==='approve') db.prepare("INSERT INTO source_record_audit(source_type,source_identification,action,previous_payload,new_payload,reason) VALUES ('rental',?,'updated',?,?,?)")
         .run(rentalId,JSON.stringify(rental),JSON.stringify(updated),`Approved assignment reconciliation: ${reason}`);
       const response={decision,rental:updated,preview,journal_entry_identifications:newJournalIds,replayed:false};
