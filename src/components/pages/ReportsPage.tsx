@@ -31,6 +31,7 @@ import {
 import { money, monthKey, monthsBetween } from "../../model";
 import type { Car, Rental, Expense, Valuation } from "../../model";
 import { cashFlowMetricDetails } from "../financialMetricDefinitions";
+import { vehicleProfitabilityAlerts } from "../../reportAlerts";
 
 type PageContext = {
   cars: Car[];
@@ -168,6 +169,7 @@ export function ReportsPage({ context }: { context: PageContext }) {
       ...rentals.flatMap((rental) => monthsBetween(rental.start_date, rental.end_date)),
     ]),
   ).sort().reverse();
+  const profitabilityAlerts = vehicleProfitabilityAlerts(performanceCars.map(vehiclePerformanceFor));
   return (
     <>
       <div className="hint-box accounting-warning">This report is an operational estimate based on bookings, configured recurring expenses, and vehicle schedules. It is not the posted accounting Profit and Loss or Cash Flow Statement; use the Accounting tab for those statements.</div>
@@ -635,6 +637,15 @@ export function ReportsPage({ context }: { context: PageContext }) {
           }
         />
       </div>
+      {profitabilityAlerts.length > 0 && <section className="panel financial-section" aria-label="Profitability review alerts">
+        <div className="panel-heading"><div><h3>Vehicle results to review</h3><p>Selected-period estimates only. These prompts help check pricing, expense attribution, and missing distance readings.</p></div></div>
+        <ul className="report-review-alerts">{profitabilityAlerts.map((alert) => <li key={`${alert.vehicleId}-${alert.kind}`}>
+          <strong>{alert.vehicleLabel}</strong>{" "}
+          {alert.kind === "negative-estimate"
+            ? `has an estimated loss of ${money(alert.amount || 0)}. Review assigned costs, platform fees, and rental rates.`
+            : "has no rental distance recorded in this period. Add readings after trips finish or review the assignment timeline; per-kilometre results remain unavailable."}
+        </li>)}</ul>
+      </section>}
       <div className="panel report-panel">
         <h3>Individual vehicle performance</h3>
         <p>Full profitability, cash flow, loan, booking, distance, and margin metrics for every vehicle in the selected period.</p>
