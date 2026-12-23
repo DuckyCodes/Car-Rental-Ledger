@@ -1,6 +1,7 @@
 import { CarFront } from "lucide-react";
 import { money } from "../../model";
 import type { Car, VehiclePerformance } from "../../model";
+import { vehicleUnitEconomics } from "../../vehicleUnitEconomics";
 
 type CalculationDetails = {
   title: string;
@@ -50,6 +51,7 @@ export function VehiclePerformanceTable({
             const vehicleLabel =
               performance.car.name ||
               `${performance.car.make_model} ${performance.car.year || ""}`.trim();
+            const unitEconomics = vehicleUnitEconomics(performance);
             return (
               <tr key={performance.car.identification}>
                 <td>
@@ -59,7 +61,7 @@ export function VehiclePerformanceTable({
                     </span>
                     <span>
                       <strong>{vehicleLabel}</strong>
-                      <small>{performance.rentalKm.toLocaleString()} km rented</small>
+                      <small>{performance.rentalKm.toLocaleString()} km rented · {performance.estimatedRentalKm.toLocaleString()} km estimated</small>
                     </span>
                   </div>
                 </td>
@@ -74,6 +76,7 @@ export function VehiclePerformanceTable({
                 </td>
                 <td className={performance.profitMargin >= 0 ? "positive" : "negative"}>
                   {performance.profitMargin.toFixed(1)}%
+                  <small className="cell-sub">{unitEconomics.estimatedProfitPerRentalDay == null ? "N/A" : `${money(unitEconomics.estimatedProfitPerRentalDay)}/rental day`}</small>
                 </td>
                 <td>
                   {showCalculation && (

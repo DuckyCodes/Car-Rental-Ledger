@@ -1,5 +1,6 @@
 import { useMemo } from "react";
 import { useDepreciationChartData } from "./useDepreciationChartData";
+import { assignedRentalMileageTotals } from "../vehicleUnitEconomics";
 import { allocateAmountToMonthByServiceDays } from "../reportPeriodAllocation";
 import { today, money, num, dateDiff, monthKey } from "../model";
 import type { Car, Rental, Expense, Valuation } from "../model";
@@ -856,10 +857,11 @@ export function useLedgerCalculations({
           : rentalDaysInMonth(rental, month)),
       0,
     );
-    const rentalKm = carRentals.reduce(
-      (sum, rental) => sum + rentalDistanceForSelectedPeriod(rental),
-      0,
-    );
+    const mileageTotals = assignedRentalMileageTotals(carRentals.map((rental) => ({
+      kilometres: rentalDistanceForSelectedPeriod(rental),
+      estimated: Boolean((rental as any).mileageEstimated),
+    })));
+    const { totalKm: rentalKm, estimatedKm: estimatedRentalKm } = mileageTotals;
     const completedRentalDays = completedRentals.reduce(
       (sum, rental) =>
         sum +
@@ -948,6 +950,7 @@ export function useLedgerCalculations({
       completedCashFlowMargin:
         completedRevenue > 0 ? (completedCashFlow / completedRevenue) * 100 : 0,
       rentalKm,
+      estimatedRentalKm,
       rentalDays,
       completedRentalDays,
       bookedDaysPercentage: (rentalDays / performancePeriodDays) * 100,

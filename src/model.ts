@@ -112,6 +112,7 @@ export type VehiclePerformance = {
   completedCashFlow: number;
   completedCashFlowMargin: number;
   rentalKm: number;
+  estimatedRentalKm: number;
   rentalDays: number;
   completedRentalDays: number;
   bookedDaysPercentage: number;
