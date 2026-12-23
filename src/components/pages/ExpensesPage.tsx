@@ -30,6 +30,7 @@ import { today, money, num, dateDiff, monthKey, API } from "../../model";
 import type { Car, Rental, Expense, Valuation } from "../../model";
 import type { AccountingEntity } from "../../model";
 import { ExpensePaymentPanel } from "./ExpensePaymentPanel";
+import { orderExpenses, type ExpenseSortMode } from "../../expenseOrdering";
 
 type PageContext = {
   cars: Car[];
@@ -44,6 +45,7 @@ type PageContext = {
 
 export function ExpensesPage({ context }: { context: PageContext }) {
   const [paymentExpenseId, setPaymentExpenseId] = useState<number | null>(null);
+  const [sortMode, setSortMode] = useState<ExpenseSortMode>("date-newest");
   const {
     month,
     monthRentals,
@@ -114,6 +116,7 @@ export function ExpensesPage({ context }: { context: PageContext }) {
     totalVehicleKilometres,
     depreciationDescription,
   } = context;
+  const orderedExpenses = orderExpenses(visibleExpenses, sortMode);
   return (
     <>
       <div className="toolbar">
@@ -129,12 +132,13 @@ export function ExpensesPage({ context }: { context: PageContext }) {
         <div className="searchbox">
           <span>⌕</span>
           <input
+            aria-label="Search expenses"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Search expenses, categories, vehicles…"
           />
         </div>
-        <select value={month} onChange={(e) => setMonth(e.target.value)}>
+        <select aria-label="Filter expenses by month" value={month} onChange={(e) => setMonth(e.target.value)}>
           <option value="all">All dates</option>
           <option value={today().slice(0, 7)}>This month</option>
           {Array.from(new Set(expenses.map((e) => monthKey(e.date))))
@@ -147,6 +151,7 @@ export function ExpensesPage({ context }: { context: PageContext }) {
             ))}
         </select>
         <select
+          aria-label="Filter expenses by vehicle"
           value={carFilter}
           onChange={(e) => setCarFilter(e.target.value)}
         >
@@ -156,6 +161,12 @@ export function ExpensesPage({ context }: { context: PageContext }) {
               {c.name}
             </option>
           ))}
+        </select>
+        <select aria-label="Sort expenses" value={sortMode} onChange={(event) => setSortMode(event.target.value as ExpenseSortMode)}>
+          <option value="date-newest">Newest first</option>
+          <option value="date-oldest">Oldest first</option>
+          <option value="amount-high">Highest amount</option>
+          <option value="amount-low">Lowest amount</option>
         </select>
         <button className="secondary" onClick={exportCsv}>
           <ArrowDownToLine size={15} /> Export CSV
@@ -197,7 +208,7 @@ export function ExpensesPage({ context }: { context: PageContext }) {
             </tr>
           </thead>
           <tbody>
-            {visibleExpenses.map((e) => (
+            {orderedExpenses.map((e) => (
               <tr key={e.identification}>
                 <td>{e.date}</td>
                 <td>
