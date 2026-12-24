@@ -1292,6 +1292,8 @@ app.post('/api/valuations/:identification/restore', (req,res) => {
     return res.json(restored);
   } catch(error:any) { return res.status(Number(error?.statusCode)||400).json({error:error.message}); }
 });
+// Development lifecycle probes must not read customer or accounting records.
+app.get('/api/health', (_req,res)=>res.json({ok:true,service:'rental-ledger-api'}));
 app.get('/api/:table', (req,res) => { const t=req.params.table; if(!allowed.has(t)) return res.status(404).json({error:'Not found'}); const where=['cars','rentals','expenses','valuations'].includes(t)?'WHERE deleted_at IS NULL':''; const rows=db.prepare(`SELECT * FROM ${t} ${where} ORDER BY identification DESC`).all(); res.json(rows); });
 app.get('/api/rentals/:identification/monthly-ledger', (req,res) => {
   const id=Number(req.params.identification);
@@ -1659,7 +1661,6 @@ app.post('/api/restore', (req,res) => {
     try { if(fs.existsSync(receiptStage)) fs.rmSync(receiptStage,{recursive:true,force:true}); } catch {}
   }
 });
-app.get('/api/health', (_req,res)=>res.json({ok:true}));
 const dist=path.join(root,'dist'); if(fs.existsSync(dist)){app.use(express.static(dist)); app.get('*',(_req,res)=>res.sendFile(path.join(dist,'index.html')));}
 const port=Number(process.env.PORT||8787);
 const httpServer=app.listen(port,'127.0.0.1');
