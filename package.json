@@ -4,7 +4,10 @@
   "version": "1.0.0",
   "type": "module",
   "scripts": {
-    "dev": "node scripts/dev.mjs",
+    "dev": "node scripts/dev.mjs start",
+    "dev:restart": "node scripts/dev.mjs restart",
+    "dev:stop": "node scripts/dev.mjs stop",
+    "dev:status": "node scripts/dev.mjs status",
     "server": "node --import tsx server/index.ts",
     "client": "vite --host 127.0.0.1",
     "build": "tsc -b && vite build",
