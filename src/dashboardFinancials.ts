@@ -78,6 +78,7 @@ export function calculateDashboardFinancials(input: {
   insuranceCostForMonth?: (car: Car, month: string) => number;
 }) {
   const bounds = periodFor(input.period, input.today, Boolean(input.allThroughToday));
+  const todayExclusive = dateAt(utc(input.today) + dayMs);
   const selectedCars = input.vehicleId && input.vehicleId !== "all"
     ? input.cars.filter((car) => String(car.identification) === input.vehicleId)
     : input.cars;
@@ -105,7 +106,8 @@ export function calculateDashboardFinancials(input: {
         __mileage_estimated: segment.mileageEstimated } as Rental & { __split_vehicle_assignment: boolean; __assigned_revenue_cents: number; __assigned_km: number; __mileage_estimated: boolean };
     });
   });
-  const rentals = expandedRentals.filter((r) => carIds.has(r.vehicle_identification) && !isCancelled(r, cancelled) && !(r.rental_type === "monthly" && r.accounting_review_status !== "confirmed"));
+  const eligibleExpandedRentals = expandedRentals.filter((r) => !isCancelled(r, cancelled) && !(r.rental_type === "monthly" && r.accounting_review_status !== "confirmed"));
+  const rentals = eligibleExpandedRentals.filter((r) => carIds.has(r.vehicle_identification));
   const expenses = input.expenses.filter((e) => input.vehicleId && input.vehicleId !== "all"
     ? e.vehicle_identification != null && carIds.has(e.vehicle_identification)
     : e.vehicle_identification == null || carIds.has(e.vehicle_identification));
@@ -119,62 +121,157 @@ export function calculateDashboardFinancials(input: {
   const distanceFor = (r: Rental) => "__assigned_km" in r ? (r as any).__assigned_km : distance(r);
   const allocated = (r: Rental, days: number) => Math.round(totalFor(r) * Math.min(1, days / rentalDays(r)));
   const recognizedRows = input.recognizedRentalRevenue || [];
-  const recognizedKeys = new Set(recognizedRows.map((row) => `${row.rental_identification}|${row.month}`));
-  const recognizedByKey = new Map(recognizedRows.map((row) => [`${row.rental_identification}|${row.month}`, cents(row.revenue_cents)]));
+  const recognizedByKey = new Map<string, number>();
+  const recognizedRentalMonthKeys = new Set<string>();
+  for (const row of recognizedRows) {
+    const rentalMonthKey = `${row.rental_identification}|${row.month}`;
+    const key = `${rentalMonthKey}|${row.vehicle_identification}`;
+    recognizedRentalMonthKeys.add(rentalMonthKey);
+    recognizedByKey.set(key, (recognizedByKey.get(key) || 0) + cents(row.revenue_cents));
+  }
+  const recognizedFor = (r: Rental, month: string) => recognizedByKey.get(`${r.identification}|${month}|${r.vehicle_identification}`);
   const earnedForPeriod = (r: Rental) => {
-    if ((r as any).__split_vehicle_assignment) return allocated(r, earnedDays(r));
     if (input.period !== "all") {
-      const key = `${r.identification}|${input.period}`;
-      return recognizedKeys.has(key) ? recognizedByKey.get(key)! : allocated(r, earnedDays(r));
+      const rentalMonthKey = `${r.identification}|${input.period}`;
+      const posted = recognizedFor(r, input.period);
+      if (posted != null) return posted;
+      // If the month has any posted vehicle recognition, do not fill an absent
+      // vehicle row with an estimate. That would silently mix posted and estimated values.
+      return recognizedRentalMonthKeys.has(rentalMonthKey) ? 0 : allocated(r, earnedDays(r));
     }
-    const posted = recognizedRows.filter((row) => row.rental_identification === r.identification && row.month <= bounds.dayLimit.slice(0, 7));
-    return posted.length ? posted.reduce((sum, row) => sum + cents(row.revenue_cents), 0) : allocated(r, earnedDays(r));
-  };
-  const earnedToDate = (r: Rental) => {
-    if ((r as any).__split_vehicle_assignment) {
-      const cap = dateAt(Math.min(utc(input.today) + dayMs, utc(r.end_date)));
-      return allocated(r, overlapDays(r.start_date, r.end_date, r.start_date, cap));
+    const serviceStartMonth = r.start_date.slice(0, 7);
+    const serviceEnd = dateAt(Math.min(utc(r.end_date), utc(bounds.dayLimit)));
+    let postedCents = 0;
+    let hasPosted = false;
+    for (let cursor = serviceStartMonth; cursor <= serviceEnd.slice(0, 7);) {
+      const posted = recognizedFor(r, cursor);
+      if (posted != null) { postedCents += posted; hasPosted = true; }
+      const [year, month] = cursor.split("-").map(Number);
+      cursor = dateAt(Date.UTC(year, month, 1)).slice(0, 7);
     }
-    const posted = recognizedRows.filter((row) => row.rental_identification === r.identification && row.month <= input.today.slice(0, 7));
-    if (posted.length) return posted.reduce((sum, row) => sum + cents(row.revenue_cents), 0);
-    const elapsed = overlapDays(r.start_date, r.end_date, r.start_date, dateAt(Math.min(utc(input.today) + dayMs, utc(r.end_date))));
-    return allocated(r, elapsed);
+    if (hasPosted) return postedCents;
+    return allocated(r, earnedDays(r));
   };
+  const earnedAsOf = (r: Rental, cutoffExclusive: string) => {
+    const serviceEnd = dateAt(Math.min(utc(r.end_date), utc(cutoffExclusive)));
+    const elapsed = overlapDays(r.start_date, r.end_date, r.start_date, serviceEnd);
+    let earnedCents = 0;
+    let foundApplicableMonth = false;
+    for (let cursor = r.start_date.slice(0, 7); cursor <= serviceEnd.slice(0, 7);) {
+      const [year, month] = cursor.split("-").map(Number);
+      const monthStart = `${cursor}-01`;
+      const monthEnd = dateAt(Date.UTC(year, month, 1));
+      const days = overlapDays(r.start_date, r.end_date, monthStart, monthEnd < serviceEnd ? monthEnd : serviceEnd);
+      if (days > 0) {
+        foundApplicableMonth = true;
+        const posted = recognizedFor(r, cursor);
+        if (posted != null) earnedCents += posted;
+        else if (!recognizedRentalMonthKeys.has(`${r.identification}|${cursor}`)) earnedCents += allocated(r, days);
+      }
+      cursor = monthEnd.slice(0, 7);
+    }
+    return foundApplicableMonth ? earnedCents : allocated(r, elapsed);
+  };
+  const earnedToDate = (r: Rental) => earnedAsOf(r, todayExclusive);
 
   const relevantRentals = rentals.filter((r) => overlapFor(r) > 0);
   const relevantBookingCount = new Set(relevantRentals.map((r) => r.identification)).size;
   const bookedCents = relevantRentals.reduce((sum, r) => sum + allocated(r, overlapFor(r)), 0);
   const earnedCents = rentals.reduce((sum, r) => sum + earnedForPeriod(r), 0);
   const activeRentals = rentals.filter((r) => r.start_date <= input.today && (r.end_date > input.today || r.start_date === r.end_date && r.start_date === input.today));
+  const segmentsByRentalId = new Map<number, Rental[]>();
+  for (const r of eligibleExpandedRentals) segmentsByRentalId.set(r.identification, [...(segmentsByRentalId.get(r.identification) || []), r]);
+  const segmentKey = (r: Rental) => `${r.identification}|${r.vehicle_identification}|${r.start_date}|${r.end_date}`;
+  const inPeriod = (date: string) => date >= bounds.start && date < bounds.end;
+  const reportingCutoffExclusive = bounds.dayLimit < todayExclusive ? bounds.dayLimit : todayExclusive;
+  const cashInPeriod = (date: string) => date >= bounds.start && date < (bounds.end < todayExclusive ? bounds.end : todayExclusive);
   const rentalCollections = new Map<number, number>();
-  for (const transaction of transactions) {
-    if (transaction.source_type !== "rental" || !["rental_receipt", "rental_refund"].includes(transaction.type)) continue;
-    const sign = transaction.type === "rental_refund" ? -1 : 1;
-    rentalCollections.set(transaction.source_id, (rentalCollections.get(transaction.source_id) || 0) + sign * cents(transaction.amount_cents));
-  }
-  const collectedForRental = (rentalId: number) => rentalCollections.get(rentalId) || 0;
-  const outstandingForBaseRental = (r: Rental) => {
-    const collected = collectedForRental(r.identification);
-    const totalCents = dollarsToCents(input.rentalValue(r));
-    return { collected, outstanding: Math.max(0, totalCents - collected) };
+  const collectionsBySegmentAsOf = new Map<string, number>();
+  const periodCollectionsBySegment = new Map<string, number>();
+  const outstandingBySegment = new Map<string, number>();
+  const earnedUnpaidBySegment = new Map<string, number>();
+  let rentalCashUnallocatedAsOfCents = 0;
+  let rentalCashUnallocatedPeriodCents = 0;
+  let analyticallyAllocatedRentalCashCents = 0;
+  const allocateRentalCash = (rentalId: number, amount: number) => {
+    const segments = segmentsByRentalId.get(rentalId) || [];
+    if (!segments.length) return null;
+    const weights = segments.map((segment) => Math.max(0, totalFor(segment)));
+    const weightTotal = weights.reduce((sum, weight) => sum + weight, 0);
+    const fallbackTotal = weightTotal || segments.reduce((sum, segment) => sum + rentalDays(segment), 0);
+    if (fallbackTotal <= 0) return null;
+    let allocatedSoFar = 0;
+    return segments.map((segment, index) => {
+      const weight = weightTotal ? weights[index] : rentalDays(segment);
+      const portion = index === segments.length - 1 ? amount - allocatedSoFar : Math.round(amount * weight / fallbackTotal);
+      allocatedSoFar += portion;
+      return { segment, amount: portion };
+    });
   };
+  for (const transaction of input.transactions) {
+    if (transaction.source_type !== "rental" || !["rental_receipt", "rental_refund"].includes(transaction.type)) continue;
+    if (transaction.status !== "posted") continue;
+    const sign = transaction.type === "rental_refund" ? -1 : 1;
+    const amount = sign * cents(transaction.amount_cents);
+    if (transaction.transaction_date < reportingCutoffExclusive) {
+      rentalCollections.set(transaction.source_id, (rentalCollections.get(transaction.source_id) || 0) + amount);
+    }
+    const allocations = allocateRentalCash(transaction.source_id, amount);
+    const isPeriodTransaction = cashInPeriod(transaction.transaction_date);
+    if (!allocations) {
+      if (transaction.transaction_date < reportingCutoffExclusive) rentalCashUnallocatedAsOfCents += amount;
+      if (isPeriodTransaction) rentalCashUnallocatedPeriodCents += amount;
+      continue;
+    }
+    const segments = segmentsByRentalId.get(transaction.source_id) || [];
+    if (segments.length > 1) analyticallyAllocatedRentalCashCents += isPeriodTransaction ? amount : 0;
+    for (const allocation of allocations) {
+      const key = segmentKey(allocation.segment);
+      if (transaction.transaction_date < reportingCutoffExclusive) collectionsBySegmentAsOf.set(key, (collectionsBySegmentAsOf.get(key) || 0) + allocation.amount);
+      if (isPeriodTransaction) periodCollectionsBySegment.set(key, (periodCollectionsBySegment.get(key) || 0) + allocation.amount);
+    }
+  }
+  for (const [rentalId, segments] of segmentsByRentalId) {
+    const totalCents = segments.reduce((sum, segment) => sum + totalFor(segment), 0);
+    const collectedCents = rentalCollections.get(rentalId) || 0;
+    const outstandingCents = Math.max(0, totalCents - collectedCents);
+    const earnedCents = segments.reduce((sum, segment) => sum + earnedAsOf(segment, reportingCutoffExclusive), 0);
+    const earnedUnpaidCents = Math.max(0, earnedCents - collectedCents);
+    const weights = segments.map((segment) => Math.max(0, totalFor(segment)));
+    const weightTotal = weights.reduce((sum, weight) => sum + weight, 0) || segments.reduce((sum, segment) => sum + rentalDays(segment), 0);
+    let outstandingAllocated = 0;
+    let unpaidAllocated = 0;
+    segments.forEach((segment, index) => {
+      const weight = weights.reduce((sum, value) => sum + value, 0) ? weights[index] : rentalDays(segment);
+      const outstandingShare = index === segments.length - 1 ? outstandingCents - outstandingAllocated : Math.round(outstandingCents * weight / weightTotal);
+      const unpaidShare = index === segments.length - 1 ? earnedUnpaidCents - unpaidAllocated : Math.round(earnedUnpaidCents * weight / weightTotal);
+      outstandingAllocated += outstandingShare;
+      unpaidAllocated += unpaidShare;
+      const key = segmentKey(segment);
+      outstandingBySegment.set(key, outstandingShare);
+      earnedUnpaidBySegment.set(key, unpaidShare);
+    });
+  }
+  const collectedForSegmentAsOf = (r: Rental) => collectionsBySegmentAsOf.get(segmentKey(r)) || 0;
+  const collectedForSegmentInPeriod = (r: Rental) => periodCollectionsBySegment.get(segmentKey(r)) || 0;
+  const outstandingForSegment = (r: Rental) => outstandingBySegment.get(segmentKey(r)) || 0;
+  const earnedUnpaidForSegment = (r: Rental) => earnedUnpaidBySegment.get(segmentKey(r)) || 0;
   const relevantRentalIds = new Set(relevantRentals.map((r) => r.identification));
   const activeRentalIds = new Set(activeRentals.map((r) => r.identification));
   const relevantBaseRentals = input.rentals.filter((r) => relevantRentalIds.has(r.identification));
   const activeBaseRentals = input.rentals.filter((r) => activeRentalIds.has(r.identification));
-  const segmentsByRentalId = new Map<number, Rental[]>();
-  for (const r of rentals) segmentsByRentalId.set(r.identification, [...(segmentsByRentalId.get(r.identification) || []), r]);
   const earnedToDateForRental = (r: Rental) => (segmentsByRentalId.get(r.identification) || [])
     .reduce((sum, segment) => sum + earnedToDate(segment), 0);
   const displayVehicleName = (vehicleId: number) => input.cars.find((car) => car.identification === vehicleId)?.name || input.cars.find((car) => car.identification === vehicleId)?.make_model || `Vehicle ${vehicleId}`;
   const activeRows = isSingleVehicleView
     ? activeRentals.map((r, index) => {
       const earned = earnedToDate(r);
+      const collected = collectedForSegmentAsOf(r);
       return {
         rental: r, rowKey: `${r.identification}-${r.vehicle_identification}-${index}`,
         vehicleLabel: displayVehicleName(r.vehicle_identification), totalCents: totalFor(r),
         earnedCents: earned, remainingCents: Math.max(0, totalFor(r) - earned),
-        collectedCents: null, outstandingCents: null,
+        collectedCents: collected, outstandingCents: outstandingForSegment(r),
         daysElapsed: overlapDays(r.start_date, r.end_date, r.start_date, dateAt(Math.min(utc(input.today) + dayMs, utc(r.end_date)))),
         daysRemaining: Math.max(0, dayCount(dateAt(utc(input.today) + dayMs), r.end_date)),
       };
@@ -185,7 +282,8 @@ export function calculateDashboardFinancials(input: {
       const vehicleNames = vehicleIds.map(displayVehicleName);
       const totalCents = dollarsToCents(input.rentalValue(baseRental));
       const earned = earnedToDateForRental(baseRental);
-      const { collected, outstanding } = outstandingForBaseRental(baseRental);
+      const collected = segments.reduce((sum, segment) => sum + collectedForSegmentAsOf(segment), 0);
+      const outstanding = segments.reduce((sum, segment) => sum + outstandingForSegment(segment), 0);
       const nextDay = dateAt(utc(input.today) + dayMs);
       return {
         rental: { ...baseRental, vehicle_identification: vehicleIds.length === 1 ? vehicleIds[0] : null },
@@ -197,20 +295,10 @@ export function calculateDashboardFinancials(input: {
         daysRemaining: Math.max(0, dayCount(nextDay > baseRental.start_date ? nextDay : baseRental.start_date, baseRental.end_date)),
       };
     });
-  const outstandingCents = isSingleVehicleView ? null : relevantBaseRentals.reduce((sum, r) => sum + outstandingForBaseRental(r).outstanding, 0);
-  const earnedUnpaidCents = isSingleVehicleView ? null : relevantBaseRentals.reduce((sum, r) => {
-    const collected = collectedForRental(r.identification);
-    const earned = relevantRentals.filter((segment) => segment.identification === r.identification).reduce((subtotal, segment) => subtotal + earnedForPeriod(segment), 0);
-    return sum + Math.max(0, earned - collected);
-  }, 0);
-  const futureCents = isSingleVehicleView ? null : relevantBaseRentals.reduce((sum, r) => {
-    const outstanding = outstandingForBaseRental(r).outstanding;
-    const collected = collectedForRental(r.identification);
-    const earned = relevantRentals.filter((segment) => segment.identification === r.identification).reduce((subtotal, segment) => subtotal + earnedForPeriod(segment), 0);
-    return sum + Math.max(0, outstanding - Math.max(0, earned - collected));
-  }, 0);
+  const outstandingCents = relevantRentals.reduce((sum, segment) => sum + outstandingForSegment(segment), 0);
+  const earnedUnpaidCents = relevantRentals.reduce((sum, segment) => sum + earnedUnpaidForSegment(segment), 0);
+  const futureCents = Math.max(0, outstandingCents - earnedUnpaidCents);
 
-  const inPeriod = (date: string) => date >= bounds.start && date < bounds.end;
   const expenseAmount = (e: Expense) => dollarsToCents(Math.abs(Number(e.amount || 0)));
   const txPeriod = transactions.filter((t) => inPeriod(t.transaction_date));
   const rentalCollectedCents = txPeriod.filter((t) => t.source_type === "rental" && ["rental_receipt", "rental_refund"].includes(t.type))
@@ -335,7 +423,9 @@ export function calculateDashboardFinancials(input: {
     return sum + (balance > 0 ? Math.min(Math.round(Number(car.loan_monthly_payment || 0) * 100), interest) : 0);
   }, 0);
   const activeRevenueEarnedCents = activeRentals.reduce((sum, r) => sum + earnedForPeriod(r), 0);
-  const rentalCollected = isSingleVehicleView ? null : rentalCollectedCents;
+  const rentalCollected = isSingleVehicleView
+    ? relevantRentals.reduce((sum, segment) => sum + collectedForSegmentInPeriod(segment), 0)
+    : rentalCollectedCents;
   const deposits = isSingleVehicleView ? null : depositsCents;
   const netCashFlowCents = isSingleVehicleView ? null : rentalCollectedCents + insuranceReceipts + depositsCents + otherCashFlowCents - operatingPaid - interestPaid - principalPaid - otherFinancingPaid - capitalPaid;
 
