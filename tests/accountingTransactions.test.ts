@@ -9,6 +9,9 @@ import {
   recordRentalPayment,
   postExpenseAccrual,
   recordExpensePayment,
+  recordConfirmedUnreconciledRentalPayment,
+  resolveConfirmedRentalPaymentReconciliation,
+  summarizeUnreconciledRentalConfirmations,
   reverseActiveSourceJournals,
 } from "../server/accounting";
 
@@ -56,6 +59,65 @@ test("rental payment retries with one idempotency key return the original paymen
   assert.throws(()=>save({...request,amount_cents:26000}),/already used for a different payment/);
   assert.equal((db.prepare("SELECT COUNT(*) AS count FROM rental_payments").get() as any).count,1);
   db.close();
+});
+
+test("confirmed rental payment amount can be preserved without date, method, cash, or journal", () => {
+  const {db}=setup();
+  const save=db.transaction((input:any)=>recordConfirmedUnreconciledRentalPayment(db,input));
+  const request={rental_identification:1,confirmation_type:"payment_amount",payment_type:"rental_receipt",amount_cents:290000,
+    confirmed_transaction_date:null,confirmed_payment_method:"",confirmed_reference:"",notes:"Confirmed amount; date and method not available",idempotency_key:"reconcile-receipt-1"};
+  const first=save(request), retried=save({...request});
+  assert.equal(first.identification,retried.identification);
+  assert.equal(first.status,"confirmed_unreconciled");
+  assert.equal(first.confirmed_transaction_date,null);
+  assert.equal((db.prepare("SELECT COUNT(*) n FROM rental_payments").get() as any).n,0);
+  assert.equal((db.prepare("SELECT COUNT(*) n FROM journal_entries").get() as any).n,0);
+  assert.throws(()=>save({...request,amount_cents:290001}),/different information/);
+  assert.equal((db.prepare("SELECT COUNT(*) n FROM rental_payment_reconciliations").get() as any).n,1);
+  db.close();
+});
+
+test("confirmed balance due stays separate from receivable until an exact dated receipt is posted and linked", () => {
+  const {db}=setup();
+  const record=db.transaction((input:any)=>recordConfirmedUnreconciledRentalPayment(db,input));
+  const due=record({rental_identification:1,confirmation_type:"balance_due",payment_type:"rental_receipt",amount_cents:79631,
+    notes:"Owner confirmed balance due; components are not yet reconciled",idempotency_key:"balance-due-1"});
+  assert.equal(due.status,"confirmed_unreconciled");
+  assert.equal(getLedgerAccountBalanceCents(db,"1100",1,1),0);
+  assert.equal(getLedgerAccountBalanceCents(db,"1000",1,1),0);
+  assert.throws(()=>record({rental_identification:1,confirmation_type:"balance_due",payment_type:"rental_receipt",amount_cents:5000,
+    confirmed_transaction_date:"2027-01-01",notes:"not a payment",idempotency_key:"balance-due-invalid"}),/cannot have payment details/);
+
+  const receipt=db.transaction((input:any)=>recordRentalPayment(db,input))({rental_identification:1,entity_identification:1,payment_type:"rental_receipt",amount_cents:79631,
+    transaction_date:"2027-01-15",payment_method:"e-transfer",transaction_reference:"actual-confirmed-ref",idempotency_key:"actual-receipt-79631"});
+  const journalCountBeforeResolve=Number((db.prepare("SELECT COUNT(*) n FROM journal_entries").get() as any).n);
+  const resolve=db.transaction((input:any)=>resolveConfirmedRentalPaymentReconciliation(db,input));
+  assert.throws(()=>resolve({rental_identification:1,reconciliation_identification:due.identification,payment_identification:receipt.identification+100,reason:"Match actual payment"}),/existing posted dated payment/);
+  const resolved=resolve({rental_identification:1,reconciliation_identification:due.identification,payment_identification:receipt.identification,reason:"Match actual payment details"});
+  assert.equal(resolved.status,"resolved");
+  assert.equal(Number(resolved.resolution_payment_identification),Number(receipt.identification));
+  assert.equal(Number((db.prepare("SELECT COUNT(*) n FROM journal_entries").get() as any).n),journalCountBeforeResolve,"linking does not add a journal beyond the dated payment workflow");
+  assert.equal(resolve({rental_identification:1,reconciliation_identification:due.identification,payment_identification:receipt.identification,reason:"Retry same match"}).status,"resolved");
+  db.close();
+});
+
+test("confirmed rental receipts reduce only the renter-facing due view while deposits, refunds, balance due, and posted AR stay separate", () => {
+  const rows=[
+    {status:"confirmed_unreconciled",confirmation_type:"payment_amount",payment_type:"rental_receipt",amount_cents:290000},
+    {status:"confirmed_unreconciled",confirmation_type:"payment_amount",payment_type:"deposit_receipt",amount_cents:70000},
+    {status:"confirmed_unreconciled",confirmation_type:"payment_amount",payment_type:"rental_refund",amount_cents:10000},
+    {status:"confirmed_unreconciled",confirmation_type:"payment_amount",payment_type:"deposit_refund",amount_cents:5000},
+    {status:"confirmed_unreconciled",confirmation_type:"balance_due",payment_type:"rental_receipt",amount_cents:79631},
+    {status:"resolved",confirmation_type:"payment_amount",payment_type:"rental_receipt",amount_cents:50000},
+  ];
+  const summary=summarizeUnreconciledRentalConfirmations(rows,290000);
+  assert.equal(summary.renterDueAfterConfirmedReceiptsCents,10000,"confirmed rental refunds increase the renter-facing due amount");
+  assert.equal(summary.rentalReceiptCents,290000);
+  assert.equal(summary.rentalRefundCents,10000);
+  assert.equal(summary.depositReceiptCents,70000);
+  assert.equal(summary.confirmedBalanceDueCents,79631);
+  assert.equal(summary.confirmedPaymentCents,375000,"all confirmed payment amounts are displayed while rent refunds increase only renter balance");
+  assert.equal(summarizeUnreconciledRentalConfirmations(rows,null).renterDueAfterConfirmedReceiptsCents,null);
 });
 
 test("recognition allocates switched rental revenue by service days and vehicle", () => {

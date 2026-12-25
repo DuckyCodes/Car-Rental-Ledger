@@ -16,6 +16,19 @@ type Payment = {
   status: string;
   notes: string;
 };
+type PaymentReconciliation = {
+  identification: number;
+  confirmation_type: "payment_amount" | "balance_due";
+  payment_type: string;
+  amount_cents: number;
+  confirmed_transaction_date: string | null;
+  confirmed_payment_method: string;
+  confirmed_reference: string;
+  notes: string;
+  status: "confirmed_unreconciled" | "resolved";
+  resolution_payment_identification: number | null;
+  created_at: string;
+};
 type Installment={identification:number;installment_number:number;service_start:string;service_end:string;issue_date:string;due_date:string;amount_cents:number;paid_cents:number;outstanding_cents:number;status:string};
 
 type Summary = {
@@ -42,12 +55,20 @@ export function RentalPaymentPanel({
   onChanged: () => void;
 }) {
   const [payments, setPayments] = useState<Payment[]>([]);
+  const [paymentReconciliations, setPaymentReconciliations] = useState<PaymentReconciliation[]>([]);
+  const [confirmedPaymentUnreconciledCents, setConfirmedPaymentUnreconciledCents] = useState(0);
+  const [confirmedBalanceDueUnreconciledCents, setConfirmedBalanceDueUnreconciledCents] = useState(0);
+  const [confirmedRentalReceiptUnreconciledCents, setConfirmedRentalReceiptUnreconciledCents] = useState(0);
+  const [confirmedDepositReceiptUnreconciledCents, setConfirmedDepositReceiptUnreconciledCents] = useState(0);
+  const [renterDueAfterConfirmedReceiptsCents, setRenterDueAfterConfirmedReceiptsCents] = useState<number|null>(null);
   const [summary, setSummary] = useState<Summary | null>(null);
   const [rental, setRental] = useState<RentalSummary | null>(null);
   const [installments,setInstallments]=useState<Installment[]>([]);
   const [mileage,setMileage]=useState<any[]>([]);
   const [contractHistory,setContractHistory]=useState<any[]>([]);
   const [allocationDraft,setAllocationDraft]=useState({payment_identification:"",installment_identification:"",amount:""});
+  const [reconciliationDraft,setReconciliationDraft]=useState({confirmation_type:"payment_amount",payment_type:"rental_receipt",amount:"",confirmed_transaction_date:"",confirmed_payment_method:"",confirmed_reference:"",notes:"",idempotency_key:crypto.randomUUID()});
+  const [resolvePaymentIds,setResolvePaymentIds]=useState<Record<number,string>>({});
   const [odometerDraft,setOdometerDraft]=useState({period_start:"",period_end:"",reading_date:today(),odometer_km:"",adjustment_reason:""});
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -66,8 +87,14 @@ export function RentalPaymentPanel({
   const [adjustment, setAdjustment] = useState({ effective_date: today(), new_end_date: "", delta: "", reason: "" });
   const load = async () => {
     try {
-      const result = await api<{ payments: Payment[]; summary: Summary; rental: RentalSummary; installments:Installment[] }>(`/rentals/${rentalId}/payments`);
+      const result = await api<{ payments: Payment[]; payment_reconciliations?:PaymentReconciliation[]; confirmed_payment_unreconciled_cents?:number; confirmed_balance_due_unreconciled_cents?:number; confirmed_rental_receipt_unreconciled_cents?:number; confirmed_deposit_receipt_unreconciled_cents?:number; renter_due_after_confirmed_receipts_cents?:number|null; summary: Summary; rental: RentalSummary; installments:Installment[] }>(`/rentals/${rentalId}/payments`);
       setPayments(result.payments);
+      setPaymentReconciliations(result.payment_reconciliations||[]);
+      setConfirmedPaymentUnreconciledCents(Number(result.confirmed_payment_unreconciled_cents||0));
+      setConfirmedBalanceDueUnreconciledCents(Number(result.confirmed_balance_due_unreconciled_cents||0));
+      setConfirmedRentalReceiptUnreconciledCents(Number(result.confirmed_rental_receipt_unreconciled_cents||0));
+      setConfirmedDepositReceiptUnreconciledCents(Number(result.confirmed_deposit_receipt_unreconciled_cents||0));
+      setRenterDueAfterConfirmedReceiptsCents(result.renter_due_after_confirmed_receipts_cents??null);
       setSummary(result.summary);
       setRental(result.rental);
       setInstallments(result.installments||[]);
@@ -116,6 +143,29 @@ export function RentalPaymentPanel({
       setBusy(false);
     }
   };
+  const submitReconciliation = async (event: FormEvent) => {
+    event.preventDefault(); setBusy(true); setError("");
+    try {
+      await api(`/rentals/${rentalId}/payment-reconciliations`, { method:"POST", body:JSON.stringify({
+        ...reconciliationDraft,
+        amount_cents:moneyToCents(Number(reconciliationDraft.amount)),
+        confirmed_transaction_date:reconciliationDraft.confirmed_transaction_date || null,
+      }) });
+      setReconciliationDraft(previous=>({...previous,amount:"",confirmed_reference:"",notes:"",idempotency_key:crypto.randomUUID()}));
+      await load(); onChanged();
+    } catch (e:any) { setError(e.message); }
+    finally { setBusy(false); }
+  };
+  const resolveReconciliation = async (reconciliation:PaymentReconciliation) => {
+    const paymentId=Number(resolvePaymentIds[reconciliation.identification]);
+    if(!paymentId) { setError("Record the payment with its actual date and method first, then select that posted payment here."); return; }
+    setBusy(true);setError("");
+    try {
+      await api(`/rentals/${rentalId}/payment-reconciliations/${reconciliation.identification}/resolve`,{method:"POST",body:JSON.stringify({payment_identification:paymentId,reason:"Matched to the existing posted dated payment workflow"})});
+      await load();onChanged();
+    } catch(e:any) { setError(e.message); }
+    finally { setBusy(false); }
+  };
   const voidPayment = async (payment: Payment) => {
     const reason = window.prompt("Reason for voiding this payment:");
     if (!reason?.trim()) return;
@@ -144,11 +194,38 @@ export function RentalPaymentPanel({
         <div><span>Contract amount</span><strong>{summary?.contract_amount_cents == null ? "Needs review" : money(summary.contract_amount_cents / 100)}</strong></div>
         <div><span>Cash received</span><strong>{money((summary?.total_received_cents || 0) / 100)}</strong></div>
         <div><span>Refunded</span><strong>{money((summary?.total_refunded_cents || 0) / 100)}</strong></div>
-        <div><span>Customer balance</span><strong>{summary?.remaining_balance_cents == null ? "Needs review" : money(summary.remaining_balance_cents / 100)}</strong></div>
+        <div><span>Posted customer balance</span><strong>{summary?.remaining_balance_cents == null ? "Needs review" : money(summary.remaining_balance_cents / 100)}</strong></div>
+        <div><span>Renter balance after confirmed receipts</span><strong>{renterDueAfterConfirmedReceiptsCents == null ? "Needs review" : money(renterDueAfterConfirmedReceiptsCents / 100)}</strong><span className="cell-sub">Operational view only. Confirmed receipts are not posted cash or AR.</span></div>
+        <div><span>Confirmed receipt amounts, unreconciled</span><strong>{money(confirmedPaymentUnreconciledCents / 100)}</strong></div>
+        <div><span>Confirmed rental receipts, unreconciled</span><strong>{money(confirmedRentalReceiptUnreconciledCents / 100)}</strong></div>
+        <div><span>Confirmed deposit receipts, unreconciled</span><strong>{money(confirmedDepositReceiptUnreconciledCents / 100)}</strong><span className="cell-sub">Deposit receipts do not reduce rental balance.</span></div>
+        <div><span>Confirmed balance due, not in AR</span><strong>{money(confirmedBalanceDueUnreconciledCents / 100)}</strong></div>
         {rental?.rental_type==="monthly"&&<><div><span>Allocated to installments</span><strong>{money((summary?.installment_paid_cents||0)/100)}</strong></div><div><span>Installment balance</span><strong>{money((summary?.installment_outstanding_cents||0)/100)}</strong></div><div><span>Unallocated customer credit</span><strong>{money((summary?.unallocated_credit_cents||0)/100)}</strong></div></>}
         <div><span>Payment status</span><strong>{summary ? statusLabel(summary.payment_status) : "Loading…"}</strong></div>
         <div><span>Deposit held</span><strong>{money((summary?.deposit_held_cents || 0) / 100)}</strong></div>
       </div>
+      <details className="contract-adjustment">
+        <summary>Record a confirmed amount needing reconciliation</summary>
+        <p className="cell-sub">Choose a confirmed payment amount or a confirmed balance due. Both stay separate from posted cash and accounts receivable until matched to an existing dated receipt. No date or method is invented.</p>
+        <form className="form-grid payment-entry-form" onSubmit={submitReconciliation}>
+          <label className="field"><span>Record type</span><select value={reconciliationDraft.confirmation_type} onChange={e=>setReconciliationDraft(p=>({...p,confirmation_type:e.target.value, payment_type:e.target.value==="balance_due"?"rental_receipt":p.payment_type, confirmed_transaction_date:"", confirmed_payment_method:"", confirmed_reference:""}))}><option value="payment_amount">Confirmed payment amount</option><option value="balance_due">Confirmed balance due (not AR)</option></select></label>
+          {reconciliationDraft.confirmation_type==="payment_amount"?<label className="field"><span>Payment type</span><select value={reconciliationDraft.payment_type} onChange={e=>setReconciliationDraft(p=>({...p,payment_type:e.target.value}))}><option value="rental_receipt">Rental receipt</option><option value="rental_refund">Rental refund</option><option value="deposit_receipt">Refundable deposit received</option><option value="deposit_refund">Deposit refund</option></select></label>:<p className="cell-sub">When later paid, reconcile this balance to a dated rental receipt.</p>}
+          <label className="field"><span>Confirmed amount (CAD)</span><NumericInput required min="0.01" step="0.01" value={reconciliationDraft.amount} onChange={e=>setReconciliationDraft(p=>({...p,amount:e.target.value}))}/></label>
+          {reconciliationDraft.confirmation_type==="payment_amount"&&<><label className="field"><span>Confirmed transaction date, if known</span><input type="date" value={reconciliationDraft.confirmed_transaction_date} onChange={e=>setReconciliationDraft(p=>({...p,confirmed_transaction_date:e.target.value}))}/></label>
+          <label className="field"><span>Confirmed method, if known</span><input value={reconciliationDraft.confirmed_payment_method} onChange={e=>setReconciliationDraft(p=>({...p,confirmed_payment_method:e.target.value}))} maxLength={40}/></label>
+          <label className="field"><span>Confirmed reference, if known</span><input value={reconciliationDraft.confirmed_reference} onChange={e=>setReconciliationDraft(p=>({...p,confirmed_reference:e.target.value}))} maxLength={120}/></label></>}
+          <label className="field"><span>Confirmation notes</span><input value={reconciliationDraft.notes} onChange={e=>setReconciliationDraft(p=>({...p,notes:e.target.value}))} maxLength={1000}/></label>
+          <div className="wide"><button className="secondary" disabled={busy}>{busy?"Saving…":"Save confirmed amount for reconciliation"}</button></div>
+        </form>
+      </details>
+      <h4>Confirmed amounts needing reconciliation</h4>
+      {paymentReconciliations.length ? <div className="table-panel"><table><thead><tr><th>Record type</th><th>Payment type</th><th>Amount</th><th>Confirmed date</th><th>Method / reference</th><th>Status</th><th>Notes</th><th>Resolution</th></tr></thead><tbody>
+        {paymentReconciliations.map((item)=>{
+          const linkedIds=new Set(paymentReconciliations.filter(row=>row.status==="resolved"&&row.resolution_payment_identification).map(row=>Number(row.resolution_payment_identification)));
+          const candidates=payments.filter(payment=>payment.status==="posted"&&payment.payment_type===item.payment_type&&Number(payment.amount_cents)===Number(item.amount_cents)&&!linkedIds.has(payment.identification)&&(!item.confirmed_transaction_date||payment.transaction_date===item.confirmed_transaction_date)&&(!item.confirmed_payment_method||payment.payment_method===item.confirmed_payment_method)&&(!item.confirmed_reference||payment.transaction_reference===item.confirmed_reference));
+          return <tr key={item.identification}><td>{item.confirmation_type==="balance_due"?"Confirmed balance due":"Confirmed payment amount"}</td><td>{item.payment_type.replace(/_/g," ")}</td><td>{money(item.amount_cents/100)}</td><td>{item.confirmed_transaction_date||"Not recorded"}</td><td>{item.confirmed_payment_method||"Unknown"}{item.confirmed_reference?<span className="cell-sub">{item.confirmed_reference}</span>:null}</td><td>{item.status.replace(/_/g," ")}</td><td>{item.notes||"—"}</td><td>{item.status==="confirmed_unreconciled"?(candidates.length?<><select aria-label={`Dated payment for reconciliation #${item.identification}`} value={resolvePaymentIds[item.identification]||""} onChange={e=>setResolvePaymentIds(p=>({...p,[item.identification]:e.target.value}))}><option value="">Select matching posted payment</option>{candidates.map(payment=><option key={payment.identification} value={payment.identification}>#{payment.identification} · {payment.transaction_date} · {payment.payment_method} · {money(payment.amount_cents/100)}</option>)}</select><button type="button" className="text-button" disabled={busy||!resolvePaymentIds[item.identification]} onClick={()=>void resolveReconciliation(item)}>Link payment</button></>:"Record dated payment first"):`Payment #${item.resolution_payment_identification}`}</td></tr>;
+        })}
+      </tbody></table><p className="cell-sub">Confirmed receipt amounts do not become cash, and balance-due amounts do not become accounts receivable. Linking requires an exact matching posted payment with its actual date and method.</p></div> : <p className="cell-sub">No confirmed unreconciled amounts.</p>}
       <button type="button" className="secondary" onClick={() => setOpen((value) => !value)}>
         {open ? "Close payment entry" : "Record payment or deposit"}
       </button>

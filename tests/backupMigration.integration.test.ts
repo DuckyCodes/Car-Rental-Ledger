@@ -52,7 +52,7 @@ test("v1 database missing switch terms upgrades, exports valid JSON, restores, a
 
   const child = spawn(process.execPath, ["--import", "tsx", "server/index.ts"], {
     cwd: root,
-    env: { ...process.env, PORT: String(port), RENTAL_LEDGER_DATA_DIR: dataDir, RENTAL_LEDGER_DB_PATH: databasePath, RENTAL_LEDGER_ROLE: "administrator" },
+    env: { ...process.env, PORT: String(port), RENTAL_LEDGER_DATA_DIR: dataDir, RENTAL_LEDGER_DB_PATH: databasePath, RENTAL_LEDGER_ROLE: "manager" },
     stdio: "pipe",
   });
   let childOutput = "";
@@ -84,12 +84,34 @@ test("v1 database missing switch terms upgrades, exports valid JSON, restores, a
   assert.equal((integrity.prepare("SELECT COUNT(*) AS count FROM schema_migrations WHERE version=103").get() as any).count, 1);
   integrity.close();
 
+  const legacyV2Backup={...backup,tables:{...backup.tables}};
+  delete legacyV2Backup.tables.rental_payment_reconciliations;
   const restoredResponse = await fetch(`${base}/api/restore`, {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: backupText,
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(legacyV2Backup),
   });
   const restored = await restoredResponse.json();
   assert.equal(restoredResponse.status, 200, JSON.stringify(restored));
   assert.equal(restored.ok, true);
+
+  const confirmedResponse=await fetch(`${base}/api/rentals/41/payment-reconciliations`,{
+    method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({confirmation_type:"payment_amount",payment_type:"rental_receipt",amount_cents:12345,idempotency_key:"manager-confirmed-12345",notes:"Synthetic manager authorization check"}),
+  });
+  const confirmed=await confirmedResponse.json();
+  assert.equal(confirmedResponse.status,201,JSON.stringify(confirmed));
+  const rentalEntity=new Database(databasePath);
+  rentalEntity.prepare("UPDATE rentals SET entity_identification=1 WHERE identification=41").run();
+  rentalEntity.close();
+  const entityId=1;
+  const paymentResponse=await fetch(`${base}/api/rentals/41/payments`,{
+    method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({entity_identification:entityId,payment_type:"rental_receipt",amount_cents:12345,transaction_date:"2026-12-02",payment_method:"e-transfer",transaction_reference:"synthetic-manager-check",idempotency_key:"manager-posted-12345"}),
+  });
+  const posted=await paymentResponse.json();
+  assert.equal(paymentResponse.status,200,JSON.stringify(posted));
+  const resolutionResponse=await fetch(`${base}/api/rentals/41/payment-reconciliations/${confirmed.identification}/resolve`,{
+    method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({payment_identification:posted.payment.identification,reason:"Synthetic manager authorization check"}),
+  });
+  const resolution=await resolutionResponse.json();
+  assert.equal(resolutionResponse.status,200,JSON.stringify(resolution));
 
   const brokenSchema = new Database(databasePath);
   brokenSchema.exec("DROP TABLE rental_switch_price_terms");

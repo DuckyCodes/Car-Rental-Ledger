@@ -337,6 +337,37 @@ export function installAccountingSchema(db: Database.Database) {
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
   );
   CREATE INDEX IF NOT EXISTS rental_assignment_reconciliation_lookup_idx ON rental_assignment_reconciliation_actions(rental_identification,created_at);`);
+  db.transaction(() => {
+    db.exec(`CREATE TABLE IF NOT EXISTS rental_payment_reconciliations (
+      identification INTEGER PRIMARY KEY,
+      rental_identification INTEGER NOT NULL REFERENCES rentals(identification) ON DELETE RESTRICT,
+      confirmation_type TEXT NOT NULL DEFAULT 'payment_amount' CHECK(confirmation_type IN ('payment_amount','balance_due')),
+      payment_type TEXT NOT NULL CHECK(payment_type IN ('rental_receipt','rental_refund','deposit_receipt','deposit_refund')),
+      amount_cents INTEGER NOT NULL CHECK(amount_cents > 0),
+      confirmed_transaction_date TEXT,
+      confirmed_payment_method TEXT NOT NULL DEFAULT '',
+      confirmed_reference TEXT NOT NULL DEFAULT '',
+      notes TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'confirmed_unreconciled' CHECK(status IN ('confirmed_unreconciled','resolved')),
+      resolution_payment_identification INTEGER REFERENCES rental_payments(identification) ON DELETE RESTRICT,
+      idempotency_key TEXT NOT NULL UNIQUE,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      resolved_at TEXT,
+      CHECK((status='resolved' AND resolution_payment_identification IS NOT NULL) OR
+        (status='confirmed_unreconciled' AND resolution_payment_identification IS NULL)),
+      CHECK(confirmation_type='payment_amount' OR payment_type='rental_receipt')
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS rental_payment_reconciliation_payment_idx
+      ON rental_payment_reconciliations(resolution_payment_identification)
+      WHERE resolution_payment_identification IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS rental_payment_reconciliation_rental_idx
+      ON rental_payment_reconciliations(rental_identification,status,identification);`);
+    db.prepare("INSERT OR IGNORE INTO schema_migrations(version,name) VALUES (104,?)")
+      .run("confirmed but unreconciled rental payment amounts");
+    addColumn(db,"rental_payment_reconciliations","confirmation_type","TEXT NOT NULL DEFAULT 'payment_amount' CHECK(confirmation_type IN ('payment_amount','balance_due'))");
+    db.prepare("INSERT OR IGNORE INTO schema_migrations(version,name) VALUES (105,?)")
+      .run("separate confirmed payment amounts from confirmed balance due");
+  })();
 }
 
 export type StoredJournalLine = JournalLine & {
@@ -985,6 +1016,105 @@ export function recordRentalPayment(db: Database.Database, input: any) {
   const currentRental = db.prepare("SELECT * FROM rentals WHERE identification=?").get(rentalId);
   if (type === "rental_receipt") postRentalRecognitionThrough(db, currentRental, new Date().toISOString().slice(0, 10));
   return db.prepare("SELECT * FROM rental_payments WHERE identification=?").get(paymentId);
+}
+
+/** Preserve a confirmed amount without recording a dated payment or cash journal. */
+export function recordConfirmedUnreconciledRentalPayment(db: Database.Database, input: any) {
+  const rentalId = Number(input.rental_identification);
+  const rental = db.prepare("SELECT identification FROM rentals WHERE identification=? AND deleted_at IS NULL").get(rentalId);
+  if (!rental) throw new Error("Rental was not found");
+  const confirmationType = String(input.confirmation_type || "payment_amount");
+  if (!["payment_amount","balance_due"].includes(confirmationType)) throw new Error("Choose a confirmed payment amount or confirmed balance due");
+  const paymentType = String(input.payment_type || "");
+  if (!["rental_receipt", "rental_refund", "deposit_receipt", "deposit_refund"].includes(paymentType))
+    throw new Error("Choose a supported payment or deposit type");
+  if (confirmationType === "balance_due" && paymentType !== "rental_receipt") throw new Error("A confirmed balance due must be reconciled to a rental receipt");
+  const amount = Number(input.amount_cents);
+  if (!Number.isSafeInteger(amount) || amount <= 0) throw new Error("Confirmed amount must be positive whole cents");
+  const confirmedDate = input.confirmed_transaction_date == null || input.confirmed_transaction_date === ""
+    ? null : String(input.confirmed_transaction_date);
+  if (confirmedDate && !validDate(confirmedDate)) throw new Error("Enter a valid confirmed transaction date or leave it blank");
+  const confirmedMethod = String(input.confirmed_payment_method || "").trim();
+  if (confirmedMethod.length > 40) throw new Error("Confirmed payment method must be 40 characters or fewer");
+  const confirmedReference = String(input.confirmed_reference || "").trim();
+  if (confirmedReference.length > 120) throw new Error("Confirmed reference must be 120 characters or fewer");
+  if (confirmationType === "balance_due" && (confirmedDate || confirmedMethod || confirmedReference))
+    throw new Error("A balance due cannot have payment details before a dated receipt exists");
+  const notes = String(input.notes || "").trim();
+  if (notes.length > 1000) throw new Error("Confirmation notes must be 1000 characters or fewer");
+  const idempotencyKey = String(input.idempotency_key || "").trim();
+  if (!idempotencyKey || idempotencyKey.length > 120) throw new Error("Reconciliation confirmation is missing an idempotency key");
+
+  const existing = db.prepare("SELECT * FROM rental_payment_reconciliations WHERE idempotency_key=?").get(idempotencyKey) as any;
+  if (existing) {
+    const sameRequest = Number(existing.rental_identification) === rentalId && existing.payment_type === paymentType
+      && existing.confirmation_type === confirmationType
+      && Number(existing.amount_cents) === amount
+      && (existing.confirmed_transaction_date || null) === confirmedDate
+      && existing.confirmed_payment_method === confirmedMethod
+      && existing.confirmed_reference === confirmedReference && existing.notes === notes;
+    if (!sameRequest) throw new Error("This reconciliation request key was already used for different information");
+    return existing;
+  }
+
+  const result = db.prepare(`INSERT INTO rental_payment_reconciliations
+    (rental_identification,confirmation_type,payment_type,amount_cents,confirmed_transaction_date,confirmed_payment_method,confirmed_reference,notes,idempotency_key)
+    VALUES (?,?,?,?,?,?,?,?,?)`).run(rentalId,confirmationType,paymentType,amount,confirmedDate,confirmedMethod,confirmedReference,notes,idempotencyKey);
+  const row = db.prepare("SELECT * FROM rental_payment_reconciliations WHERE identification=?").get(result.lastInsertRowid) as any;
+  db.prepare("INSERT INTO source_record_audit(source_type,source_identification,action,new_payload,reason) VALUES ('rental_payment_reconciliation',?,'created',?,'Confirmed amount recorded without a payment date, method, or cash journal')")
+    .run(Number(row.identification), JSON.stringify(row));
+  return row;
+}
+
+/** Resolve only by linking an already-posted, exactly matching dated payment. */
+export function resolveConfirmedRentalPaymentReconciliation(db: Database.Database, input: any) {
+  const rentalId = Number(input.rental_identification);
+  const reconciliationId = Number(input.reconciliation_identification);
+  const paymentId = Number(input.payment_identification);
+  const reason = String(input.reason || "").trim();
+  if (!reason || reason.length > 1000) throw new Error("Enter a reconciliation reason of 1 to 1000 characters");
+  const row = db.prepare("SELECT * FROM rental_payment_reconciliations WHERE identification=? AND rental_identification=?").get(reconciliationId,rentalId) as any;
+  if (!row) throw new Error("Confirmed amount was not found for this rental");
+  if (row.status === "resolved") {
+    if (Number(row.resolution_payment_identification) === paymentId) return row;
+    throw new Error("Confirmed amount is already linked to a different payment");
+  }
+  const payment = db.prepare("SELECT * FROM rental_payments WHERE identification=? AND rental_identification=? AND status='posted'").get(paymentId,rentalId) as any;
+  if (!payment) throw new Error("Choose an existing posted dated payment for this rental");
+  if (payment.payment_type !== row.payment_type || Number(payment.amount_cents) !== Number(row.amount_cents))
+    throw new Error("Posted payment type and amount must exactly match the confirmed amount");
+  if (row.confirmed_transaction_date && row.confirmed_transaction_date !== payment.transaction_date)
+    throw new Error("Posted payment date does not match the confirmed date");
+  if (row.confirmed_payment_method && row.confirmed_payment_method !== payment.payment_method)
+    throw new Error("Posted payment method does not match the confirmed method");
+  if (row.confirmed_reference && row.confirmed_reference !== payment.transaction_reference)
+    throw new Error("Posted payment reference does not match the confirmed reference");
+  const before = row;
+  db.prepare("UPDATE rental_payment_reconciliations SET status='resolved',resolution_payment_identification=?,resolved_at=CURRENT_TIMESTAMP WHERE identification=? AND status='confirmed_unreconciled'")
+    .run(paymentId,reconciliationId);
+  const updated = db.prepare("SELECT * FROM rental_payment_reconciliations WHERE identification=?").get(reconciliationId) as any;
+  db.prepare("INSERT INTO source_record_audit(source_type,source_identification,action,previous_payload,new_payload,reason) VALUES ('rental_payment_reconciliation',?,'updated',?,?,?)")
+    .run(reconciliationId,JSON.stringify(before),JSON.stringify(updated),`Linked to posted rental payment #${paymentId}: ${reason}`);
+  return updated;
+}
+
+/** Keep renter-facing confirmations separate from posted accounting balances. */
+export function summarizeUnreconciledRentalConfirmations(rows: any[], postedBalanceCents: number | null) {
+  const unresolved = rows.filter(row => row.status === "confirmed_unreconciled");
+  const sum = (predicate: (row: any) => boolean) => unresolved.filter(predicate).reduce((total, row) => total + Number(row.amount_cents || 0), 0);
+  const confirmedPaymentCents = sum(row => row.confirmation_type === "payment_amount");
+  const confirmedBalanceDueCents = sum(row => row.confirmation_type === "balance_due");
+  const rentalReceiptCents = sum(row => row.confirmation_type === "payment_amount" && row.payment_type === "rental_receipt");
+  const rentalRefundCents = sum(row => row.confirmation_type === "payment_amount" && row.payment_type === "rental_refund");
+  const depositReceiptCents = sum(row => row.confirmation_type === "payment_amount" && row.payment_type === "deposit_receipt");
+  return {
+    confirmedPaymentCents,
+    confirmedBalanceDueCents,
+    rentalReceiptCents,
+    rentalRefundCents,
+    depositReceiptCents,
+    renterDueAfterConfirmedReceiptsCents: postedBalanceCents == null ? null : Math.max(0, postedBalanceCents - rentalReceiptCents + rentalRefundCents),
+  };
 }
 
 export function postExpenseAccrual(db: Database.Database, expense: any, postingDateOverride?: string) {
