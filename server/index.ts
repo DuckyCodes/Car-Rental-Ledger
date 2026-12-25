@@ -1172,12 +1172,22 @@ app.put('/api/availability-blocks/:identification', (req,res) => {
 });
 const backupTables=['accounting_entities','accounts','financial_accounts','cars','fleet_availability_blocks','valuations','rentals','rental_assignment_reconciliation_actions','rental_switch_price_terms','expenses',...insuranceBackupTables,'rental_contract_terms','contract_adjustments','monthly_contract_terms','rental_billing_schedule','rental_mileage_ledger','rental_adjustments','rental_payments','rental_installments','rental_installment_adjustments','rental_payment_allocations','rental_insurance_charges','rental_contract_events','rental_authorization_audit','expense_payments','journal_entries','journal_lines','accounting_review_flags','source_record_audit'];
 app.get('/api/backup', (_req,res) => {
-  const out:any={exportedAt:new Date().toISOString(),version:2,tables:{}};
-  for(const table of backupTables) out.tables[table]=db.prepare(`SELECT * FROM ${table}`).all();
-  out.receipts=fs.readdirSync(receiptDir).filter((name)=>/^[a-zA-Z0-9._-]+$/.test(name)).map((name)=>({name,data:fs.readFileSync(path.join(receiptDir,name)).toString('base64')}));
-  const serialized=JSON.stringify(out);
-  if(Buffer.byteLength(serialized)>MAX_BACKUP_BYTES) return res.status(413).json({error:'This backup exceeds the 128 MB supported export size. Export receipts separately or reduce attachment size before retrying.'});
-  res.setHeader('Content-Disposition','attachment; filename="rental-ledger-backup.json"'); res.type('application/json').send(serialized);
+  try {
+    const out:any={exportedAt:new Date().toISOString(),version:2,tables:{}};
+    for(const table of backupTables) out.tables[table]=db.prepare(`SELECT * FROM ${table}`).all();
+    out.receipts=fs.readdirSync(receiptDir).filter((name)=>/^[a-zA-Z0-9._-]+$/.test(name)).map((name)=>({name,data:fs.readFileSync(path.join(receiptDir,name)).toString('base64')}));
+    const serialized=JSON.stringify(out);
+    if(Buffer.byteLength(serialized)>MAX_BACKUP_BYTES) return res.status(413).type('application/json').json({error:'This backup exceeds the 128 MB supported export size. Export receipts separately or reduce attachment size before retrying.'});
+    const validation=parseBackupJson(serialized);
+    if(!validation.valid||validation.input?.version!==2||!validation.input?.tables||backupTables.some((table)=>!Array.isArray(validation.input.tables[table])))
+      return res.status(500).type('application/json').json({error:'Backup export validation failed. No backup file was generated.'});
+    res.setHeader('Cache-Control','no-store');
+    res.setHeader('Content-Disposition','attachment; filename="rental-ledger-backup.json"');
+    return res.status(200).type('application/json').send(serialized);
+  } catch(error:any) {
+    console.error('[backup] Export failed:',String(error?.message||'unknown database or filesystem error'));
+    return res.status(500).type('application/json').json({error:'Backup export failed. No backup file was generated. Check the server log for details.'});
+  }
 });
 app.get('/api/cars/recently-deleted', (req,res) => {
   try { requireRole('manager'); }

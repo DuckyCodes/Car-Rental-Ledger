@@ -20,6 +20,7 @@ test("accounting migration is additive, versioned, repeat-safe and flags legacy 
   assert.equal((db.prepare("SELECT COUNT(*) AS count FROM journal_entries").get() as any).count, 0);
   assert.equal((db.prepare("SELECT COUNT(*) AS count FROM accounting_review_flags WHERE status='open'").get() as any).count, 3);
   assert.equal((db.prepare("SELECT COUNT(*) AS count FROM schema_migrations WHERE version=1").get() as any).count, 1);
+  assert.ok((db.prepare("PRAGMA table_info(rental_switch_price_terms)").all() as any[]).some((column)=>column.name==="result_payload"));
   const expenseColumns=(db.prepare("PRAGMA table_info(expenses)").all() as any[]).map((column)=>column.name);
   assert.ok(["recurring_start_date","recurring_end_date","input_tax_credit_status","gst_amount_cents","pst_amount_cents"].every((column)=>expenseColumns.includes(column)));
   assert.equal((db.prepare("SELECT input_tax_credit_status FROM expenses WHERE identification=9").get() as any).input_tax_credit_status,"pending_review");
@@ -57,5 +58,10 @@ test("expense field migration upgrades an existing v1 database and is repeat-saf
     recurring_start_date: null, recurring_end_date: null,
   });
   assert.equal((db.prepare("SELECT COUNT(*) AS count FROM schema_migrations WHERE version=102").get() as any).count, 1);
+  const switchTermColumns=(db.prepare("PRAGMA table_info(rental_switch_price_terms)").all() as any[]).map((column)=>column.name);
+  assert.ok(["rental_identification","switch_date","pricing_mode","contract_delta_cents","result_payload"].every((column)=>switchTermColumns.includes(column)));
+  assert.equal((db.prepare("SELECT COUNT(*) AS count FROM schema_migrations WHERE version=103").get() as any).count,1);
+  installAccountingSchema(db);
+  assert.equal((db.prepare("SELECT COUNT(*) AS count FROM schema_migrations WHERE version=103").get() as any).count,1,"switch price schema repair is idempotent");
   db.close();
 });

@@ -339,13 +339,29 @@ function App() {
   const backup = async () => {
     try {
       const r = await fetch(API + "/backup");
-      const blob = await r.blob();
+      const contentType = r.headers.get("content-type") || "";
+      const body = await r.text();
+      if (!r.ok) {
+        let message = `Backup export failed (HTTP ${r.status}).`;
+        if (contentType.toLowerCase().includes("application/json")) {
+          try { message = JSON.parse(body)?.error || message; } catch { /* Keep the clear HTTP fallback. */ }
+        }
+        throw new Error(message);
+      }
+      if (!contentType.toLowerCase().includes("application/json"))
+        throw new Error("Backup export returned an unexpected response. No file was downloaded.");
+      let data: any;
+      try { data = JSON.parse(body); }
+      catch { throw new Error("Backup export was not valid JSON. No file was downloaded."); }
+      if (data?.version !== 2 || !data.tables || !Array.isArray(data.tables.cars) || !Array.isArray(data.tables.rentals) || !Array.isArray(data.tables.expenses) || !Array.isArray(data.tables.valuations) || !Array.isArray(data.tables.rental_switch_price_terms))
+        throw new Error("Backup export is incomplete or incompatible. No file was downloaded.");
+      const blob = new Blob([body], { type: "application/json" });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
       a.download = "rental-ledger-backup.json";
       a.click();
-      URL.revokeObjectURL(url);
+      setTimeout(() => URL.revokeObjectURL(url), 0);
     } catch (e: any) {
       setError(e.message);
     }

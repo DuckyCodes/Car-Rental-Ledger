@@ -1,0 +1,102 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import Database from "better-sqlite3";
+import { spawn, type ChildProcess } from "node:child_process";
+import { once } from "node:events";
+import { createServer } from "node:net";
+import { mkdtemp, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { installAccountingSchema } from "../server/accounting";
+
+async function freePort() {
+  const probe = createServer();
+  probe.listen(0, "127.0.0.1");
+  await once(probe, "listening");
+  const port = (probe.address() as { port: number }).port;
+  await new Promise<void>((resolve, reject) => probe.close((error) => error ? reject(error) : resolve()));
+  return port;
+}
+
+async function waitForServer(base: string, child: ChildProcess) {
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    if (child.exitCode != null) throw new Error(`Synthetic server exited early with ${child.exitCode}`);
+    try {
+      const response = await fetch(`${base}/api/health`);
+      if (response.ok && (await response.json()).service === "rental-ledger-api") return;
+    } catch { /* The synthetic server is still starting. */ }
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  throw new Error("Synthetic server did not become ready.");
+}
+
+test("v1 database missing switch terms upgrades, exports valid JSON, restores, and returns JSON on export failure", async (t) => {
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), "rental-ledger-backup-migration-"));
+  const databasePath = path.join(dataDir, "rental-ledger.sqlite");
+  const port = await freePort();
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+
+  const legacy = new Database(databasePath);
+  legacy.exec(`
+    CREATE TABLE cars (identification INTEGER PRIMARY KEY, name TEXT NOT NULL);
+    CREATE TABLE rentals (identification INTEGER PRIMARY KEY, vehicle_identification INTEGER NOT NULL, renter TEXT NOT NULL, start_date TEXT NOT NULL, end_date TEXT NOT NULL);
+    CREATE TABLE expenses (identification INTEGER PRIMARY KEY, amount REAL NOT NULL);
+    CREATE TABLE valuations (identification INTEGER PRIMARY KEY, market_value REAL NOT NULL);
+    INSERT INTO cars VALUES (31,'Synthetic preserved vehicle');
+    INSERT INTO rentals VALUES (41,31,'Synthetic preserved renter','2026-12-01','2026-12-03');
+  `);
+  installAccountingSchema(legacy);
+  legacy.exec("DROP TABLE rental_switch_price_terms; DELETE FROM schema_migrations WHERE version=103");
+  legacy.close();
+
+  const child = spawn(process.execPath, ["--import", "tsx", "server/index.ts"], {
+    cwd: root,
+    env: { ...process.env, PORT: String(port), RENTAL_LEDGER_DATA_DIR: dataDir, RENTAL_LEDGER_DB_PATH: databasePath, RENTAL_LEDGER_ROLE: "administrator" },
+    stdio: "pipe",
+  });
+  let childOutput = "";
+  child.stdout?.on("data", (chunk) => { childOutput += String(chunk); });
+  child.stderr?.on("data", (chunk) => { childOutput += String(chunk); });
+  const base = `http://127.0.0.1:${port}`;
+  t.after(async () => {
+    if (child.exitCode == null && child.signalCode == null) child.kill("SIGTERM");
+    if (child.exitCode == null && child.signalCode == null) await Promise.race([once(child, "exit"), new Promise((resolve) => setTimeout(resolve, 5000))]);
+    await rm(dataDir, { recursive: true, force: true });
+  });
+
+  try { await waitForServer(base, child); }
+  catch (error) { throw new Error(`${String(error)}\n${childOutput}`); }
+
+  const response = await fetch(`${base}/api/backup`);
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get("content-type") || "", /^application\/json\b/i);
+  assert.match(response.headers.get("content-disposition") || "", /rental-ledger-backup\.json/);
+  const backupText = await response.text();
+  const backup = JSON.parse(backupText);
+  assert.equal(backup.version, 2);
+  assert.equal(backup.tables.rental_switch_price_terms.length, 0);
+  assert.equal(backup.tables.cars.find((car: any) => car.identification === 31)?.name, "Synthetic preserved vehicle");
+  assert.equal(backup.tables.rentals.find((rental: any) => rental.identification === 41)?.renter, "Synthetic preserved renter");
+
+  const integrity = new Database(databasePath, { readonly: true });
+  assert.equal((integrity.pragma("integrity_check") as Array<{ integrity_check: string }>)[0].integrity_check, "ok");
+  assert.equal((integrity.prepare("SELECT COUNT(*) AS count FROM schema_migrations WHERE version=103").get() as any).count, 1);
+  integrity.close();
+
+  const restoredResponse = await fetch(`${base}/api/restore`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: backupText,
+  });
+  const restored = await restoredResponse.json();
+  assert.equal(restoredResponse.status, 200, JSON.stringify(restored));
+  assert.equal(restored.ok, true);
+
+  const brokenSchema = new Database(databasePath);
+  brokenSchema.exec("DROP TABLE rental_switch_price_terms");
+  brokenSchema.close();
+  const failedExport = await fetch(`${base}/api/backup`);
+  assert.equal(failedExport.status, 500);
+  assert.match(failedExport.headers.get("content-type") || "", /^application\/json\b/i);
+  assert.equal(failedExport.headers.get("content-disposition"), null);
+  assert.match((await failedExport.json()).error, /No backup file was generated/);
+});
