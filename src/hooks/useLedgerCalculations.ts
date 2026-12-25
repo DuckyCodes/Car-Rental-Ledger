@@ -483,10 +483,13 @@ export function useLedgerCalculations({
     const principalPaid = automaticLoan.principal;
     const interestPaid = automaticLoan.interest;
     const originalLoan = Math.max(0, num(c.loan_original_amount));
-    const initialCash =
-      originalLoan > 0
-        ? Math.max(0, num(c.purchase_price) - originalLoan)
-        : Math.max(0, num(c.purchase_price));
+    // A purchase-price/loan-principal difference is a contractual funding gap,
+    // not evidence that the owner paid cash. Keep it visible for reconciliation
+    // and leave actual acquisition cash at zero until a verified payment exists.
+    const initialCash = 0;
+    const pendingAcquisitionFunding = originalLoan > 0
+      ? Math.max(0, num(c.purchase_price) - originalLoan)
+      : 0;
     const loanBalance = originalLoan > 0 ? loanStateThroughMonth(c, monthKey(today())).balance : 0;
     const otherExpenses = expenses
       .filter(
@@ -515,6 +518,7 @@ export function useLedgerCalculations({
     const equity = num(marketValueOverride ?? c.current_value) - loanBalance;
     return {
       initialCash,
+      pendingAcquisitionFunding,
       financePaid,
       principalPaid,
       interestPaid,
