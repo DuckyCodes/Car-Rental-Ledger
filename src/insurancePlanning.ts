@@ -68,7 +68,8 @@ const dayAfter = (date: string) => new Date(dateValue(date) + 86_400_000).toISOS
 const amountDollars = (expense: Expense) => Math.abs(Number(expense.amount) || 0);
 const roundMoney = (amount: number) => Math.sign(amount) * Math.round((Math.abs(amount) + 1e-9) * 100) / 100;
 const expenseText = (expense: Expense) => `${expense.category || ""} ${expense.description || ""} ${expense.notes || ""}`.toLowerCase();
-const isPdProtect = (expense: Expense) => /pd\s*protect/i.test(expenseText(expense));
+const isFinancingOrCapitalExpense = (expense: Expense) => expense.treatment === "loan_principal" || expense.treatment === "capital" || /finance|loan|principal|interest/i.test(expense.category || "");
+const isPdProtect = (expense: Expense) => /pd\s*protect/i.test(expenseText(expense)) && !isFinancingOrCapitalExpense(expense);
 const isFerryOrTravel = (expense: Expense) => /ferr(?:y|ies)|travel|transport/i.test(expenseText(expense));
 
 const expenseAppliesOnDate = (expense: Expense, date: string) => {
@@ -79,7 +80,42 @@ const expenseAppliesOnDate = (expense: Expense, date: string) => {
   return String(expense.date || "") === date;
 };
 
-const uniqueAmounts = (expenses: Expense[]) => [...new Map(expenses.map((expense) => [Math.round(amountDollars(expense) * 100), amountDollars(expense)])).values()];
+const normalizedText = (value: unknown) => String(value || "").trim().toLowerCase().replace(/\s+/g, " ");
+
+/** Equal expense fields cannot prove duplication, so retain every row and flag candidates. */
+export function hasPotentiallyDuplicateInsuranceExpenseRecords(expenses: Expense[]) {
+  const counts = new Map<string, number>();
+  for (const expense of expenses) {
+    const key = [
+      expense.vehicle_identification ?? "unassigned",
+      expense.rental_identification ?? "unlinked",
+      expense.entity_identification ?? "unassigned-entity",
+      expense.account_identification ?? "unassigned-account",
+      normalizedText(expense.category),
+      normalizedText(expense.description),
+      normalizedText(expense.vendor),
+      normalizedText(expense.treatment),
+      normalizedText(expense.receipt_path),
+      normalizedText(expense.notes),
+      Math.round(amountDollars(expense) * 100),
+      expense.date || "",
+      expense.incurred_date || "",
+      expense.recurring_monthly ? "recurring" : "one-time",
+      expense.recurring_start_date || "",
+      expense.recurring_end_date || "",
+      expense.tax_amount_cents ?? "",
+      normalizedText(expense.tax_treatment),
+      normalizedText(expense.input_tax_credit_status),
+      normalizedText(expense.accounting_review_status),
+      expense.gst_amount_cents ?? "",
+      expense.pst_amount_cents ?? "",
+    ].join("|");
+    const count = (counts.get(key) || 0) + 1;
+    if (count > 1) return true;
+    counts.set(key, count);
+  }
+  return false;
+}
 
 export function insuranceBreakdownForDateRange(input: {
   car: Car;
@@ -120,13 +156,18 @@ export function insuranceBreakdownForDateRange(input: {
       .sort((a, b) => b.effective_start.localeCompare(a.effective_start) || Number(b.identification || 0) - Number(a.identification || 0));
     const activeExpenses = vehicleExpenses.filter((expense) => expenseAppliesOnDate(expense, date));
     const pdExpenses = activeExpenses.filter(isPdProtect);
-    const regularExpenses = activeExpenses.filter((expense) => String(expense.category || "").toLowerCase().startsWith("insurance") && !isPdProtect(expense) && !isFerryOrTravel(expense));
+    const financeClassifiedInsuranceEntries = activeExpenses.filter((expense) => String(expense.category || "").toLowerCase().startsWith("insurance") && isFinancingOrCapitalExpense(expense));
+    const pdFinanceEntries = activeExpenses.filter((expense) => /pd\s*protect/i.test(expenseText(expense)) && isFinancingOrCapitalExpense(expense));
+    if (financeClassifiedInsuranceEntries.length || pdFinanceEntries.length) {
+      const entry = financeClassifiedInsuranceEntries[0] || pdFinanceEntries[0];
+      reviewNotes.add(`Finance-classified insurance entry #${entry.identification} is excluded from premium expense; scheduled cash and financing costs remain separate.`);
+    }
+    const regularExpenses = activeExpenses.filter((expense) => String(expense.category || "").toLowerCase().startsWith("insurance") && !isPdProtect(expense) && !isFinancingOrCapitalExpense(expense) && !isFerryOrTravel(expense));
     const possibleLoanDuplicates = regularExpenses.filter((expense) => expense.recurring_monthly && loanPaymentCents > 0 && Math.abs(Math.round(amountDollars(expense) * 100) - loanPaymentCents) <= 1);
-    const usableRegularExpenses = regularExpenses.filter((expense) => !possibleLoanDuplicates.includes(expense));
-    if (possibleLoanDuplicates.length) reviewNotes.add(`Insurance entry #${possibleLoanDuplicates[0].identification} matches the recorded loan installment and was excluded from the insurance estimate pending classification review.`);
-    const likelyDuplicateOneTime = usableRegularExpenses.filter((expense) => !expense.recurring_monthly && /monthly\s+insurance/i.test(expenseText(expense)) && usableRegularExpenses.some((recurring) => recurring.recurring_monthly && Math.round(amountDollars(recurring) * 100) === Math.round(amountDollars(expense) * 100)));
-    const usableRegularExpensesAfterDedupe = usableRegularExpenses.filter((expense) => !likelyDuplicateOneTime.includes(expense));
-    if (likelyDuplicateOneTime.length) reviewNotes.add(`One-time insurance entry #${likelyDuplicateOneTime[0].identification} duplicates a same-amount recurring monthly insurance entry and was excluded from forecast totals pending review.`);
+    if (possibleLoanDuplicates.length) reviewNotes.add(`Insurance entry #${possibleLoanDuplicates[0].identification} matches the recorded loan installment. It remains included until its classification is verified.`);
+    const likelyDuplicateOneTime = regularExpenses.filter((expense) => !expense.recurring_monthly && /monthly\s+insurance/i.test(expenseText(expense)) && regularExpenses.some((recurring) => recurring.recurring_monthly && Math.round(amountDollars(recurring) * 100) === Math.round(amountDollars(expense) * 100)));
+    if (likelyDuplicateOneTime.length) reviewNotes.add(`One-time insurance entry #${likelyDuplicateOneTime[0].identification} matches a recurring amount. Both records remain included pending source reconciliation.`);
+    if (hasPotentiallyDuplicateInsuranceExpenseRecords([...pdExpenses, ...regularExpenses])) reviewNotes.add("Insurance entries with identical source details remain included pending confirmation that they are duplicate records.");
 
     if (activePremiums.length) {
       const chosen = activePremiums[0];
@@ -137,12 +178,11 @@ export function insuranceBreakdownForDateRange(input: {
       provisional ||= /\bprovisional\b|\b(?:unverified|pending) (?:premium|insurance amount)\b/i.test(chosen.notes || "");
       if (activePremiums.length > 1) reviewNotes.add("Overlapping policy premium records exist. The latest effective record is used once.");
       if (provisional) reviewNotes.add("The selected vehicle-specific premium is provisional and has not been verified against the original policy.");
-    } else if (usableRegularExpenses.length) {
-      const recurringAmounts = uniqueAmounts(usableRegularExpensesAfterDedupe.filter((expense) => expense.recurring_monthly));
-      const oneTimeAmounts = uniqueAmounts(usableRegularExpensesAfterDedupe.filter((expense) => !expense.recurring_monthly));
+    } else if (regularExpenses.length) {
+      const recurringAmounts = regularExpenses.filter((expense) => expense.recurring_monthly).map(amountDollars);
+      const oneTimeAmounts = regularExpenses.filter((expense) => !expense.recurring_monthly).map(amountDollars);
       regularGross += recurringAmounts.reduce((sum, amount) => sum + amount / daysThisMonth, 0) + oneTimeAmounts.reduce((sum, amount) => sum + amount, 0);
       regularSource = "expense";
-      if (regularExpenses.length !== usableRegularExpensesAfterDedupe.length) reviewNotes.add("A possible duplicate or misclassified insurance entry was excluded from the estimate.");
     } else if (!car.purchase_date || date >= car.purchase_date) {
       const vehicleMonthly = Number(car.personal_insurance_monthly) > 0 ? Number(car.personal_insurance_monthly) : DEFAULT_REGULAR_INSURANCE_MONTHLY;
       regularGross += vehicleMonthly / daysThisMonth;
@@ -169,8 +209,8 @@ export function insuranceBreakdownForDateRange(input: {
       if (activePdPremiums.length > 1) reviewNotes.add("Overlapping PD Protect policy records exist. The latest effective record is used once.");
       if (provisional) reviewNotes.add("The selected PD Protect amount is provisional and has not been verified against the policy documents.");
     } else if (pdExpenses.length) {
-      const recurringAmounts = uniqueAmounts(pdExpenses.filter((expense) => expense.recurring_monthly));
-      const oneTimeAmounts = uniqueAmounts(pdExpenses.filter((expense) => !expense.recurring_monthly));
+      const recurringAmounts = pdExpenses.filter((expense) => expense.recurring_monthly).map(amountDollars);
+      const oneTimeAmounts = pdExpenses.filter((expense) => !expense.recurring_monthly).map(amountDollars);
       pdProtectGross += recurringAmounts.reduce((sum, amount) => sum + amount / daysThisMonth, 0) + oneTimeAmounts.reduce((sum, amount) => sum + amount, 0);
     } else if (!car.purchase_date || date >= car.purchase_date) {
       pdProtectGross += DEFAULT_PD_PROTECT_MONTHLY / daysThisMonth;

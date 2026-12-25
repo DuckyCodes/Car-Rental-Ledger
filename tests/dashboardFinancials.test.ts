@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { calculateDashboardFinancials, dashboardRentalValue, type DashboardTransaction, type RentalSwitchPriceTerm } from "../src/dashboardFinancials";
-import { insuranceBreakdownForDateRange } from "../src/insurancePlanning";
+import { insuranceBreakdownForDateRange, monthlyInsuranceBreakdown } from "../src/insurancePlanning";
 import { dateInTimeZone } from "../src/businessDate";
 import { validateVehicleAssignments } from "../src/rentalAssignments";
 import type { Car, Expense, FleetAvailabilityBlock, Rental } from "../src/model";
@@ -642,13 +642,48 @@ test("shareholder funding is not reported as business cash and insurance reimbur
   assert.equal(result.netCashFlowCents, 0);
 });
 
-test("finance payments without a principal and interest split stay out of profit and remain financing cash outflows", () => {
+test("finance expense records without a posted payment stay out of actual cash flow", () => {
   const result = calc({ rentals: [], expenses: [expense({ category: "Finance payment — full payment", amount: 500, treatment: "operating" })] });
   assert.equal(result.unclassifiedFinanceCents, 50_000);
   assert.equal(result.operatingExpenseCents, 0);
-  assert.equal(result.otherFinancingPaidCents, 50_000);
+  assert.equal(result.otherFinancingPaidCents, 0);
   assert.equal(result.netOperatingResultCents, 0);
-  assert.equal(result.netCashFlowCents, -50_000);
+  assert.equal(result.netCashFlowCents, 0);
+});
+
+test("identical recurring insurance rows stay in the dashboard and vehicle totals pending duplicate review", () => {
+  const duplicateRows = [
+    expense({ identification: 1, category: "Insurance — fixed", description: "Monthly policy", amount: 337.82, recurring_monthly: 1, recurring_start_date: "2026-12-01", recurring_end_date: null }),
+    expense({ identification: 2, category: "Insurance — fixed", description: "Monthly policy", amount: 337.82, recurring_monthly: 1, recurring_start_date: "2026-12-01", recurring_end_date: null }),
+  ];
+  const report = monthlyInsuranceBreakdown({ car: car(), month: "2026-12", expenses: duplicateRows });
+  const dashboard = calc({ rentals: [], expenses: duplicateRows });
+  assert.equal(report.regularGross, 675.64);
+  assert.equal(dashboard.expenseGroupsCents.insurance, 67_564);
+  assert.equal(dashboard.operatingExpenseCents, 67_564);
+  assert.ok(dashboard.insurancePolicyReviewNotes.some((note) => /remain in totals/i.test(note)));
+});
+
+test("two identical insurance expenses with separate posted payments remain in P&L and cash", () => {
+  const expenses = [
+    expense({ identification: 1, category: "Insurance — fixed", description: "Monthly policy", amount: 337.82, recurring_monthly: 1, recurring_start_date: "2026-12-01", recurring_end_date: null }),
+    expense({ identification: 2, category: "Insurance — fixed", description: "Monthly policy", amount: 337.82, recurring_monthly: 1, recurring_start_date: "2026-12-01", recurring_end_date: null }),
+  ];
+  const payments = [tx("expense_payment", 33_782, "expense", 1, { expense_category: "Insurance — fixed", expense_treatment: "operating" }), tx("expense_payment", 33_782, "expense", 2, { expense_category: "Insurance — fixed", expense_treatment: "operating" })];
+  const result = calc({ rentals: [], expenses, transactions: payments });
+  assert.equal(result.operatingExpenseCents, 67_564);
+  assert.equal(result.operatingPaidCents, 67_564);
+  assert.equal(result.netCashFlowCents, -67_564);
+});
+
+test("insurance duplicate warning only applies to records overlapping the selected period", () => {
+  const oldDuplicateRows = [
+    expense({ identification: 10, category: "Insurance — fixed", description: "Old policy", amount: 300, recurring_monthly: 1, recurring_start_date: "2026-01-01", recurring_end_date: "2026-10-31" }),
+    expense({ identification: 11, category: "Insurance — fixed", description: "Old policy", amount: 300, recurring_monthly: 1, recurring_start_date: "2026-01-01", recurring_end_date: "2026-10-31" }),
+  ];
+  const result = calc({ rentals: [], expenses: oldDuplicateRows, period: "2026-12" });
+  assert.equal(result.expenseGroupsCents.insurance, 0);
+  assert.equal(result.insurancePolicyReviewNotes.some((note) => /identical source details/i.test(note)), false);
 });
 
 test("other posted cash movements are included once as signed cash flow", () => {

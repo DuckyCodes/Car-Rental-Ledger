@@ -1,6 +1,7 @@
 import { dateDiff, money, num, today } from "../../model";
 import type { Car, Expense, Rental } from "../../model";
 import { isInsuranceExpense, isInsuranceReimbursement } from "../../financialCalculations";
+import { hasPotentiallyDuplicateInsuranceExpenseRecords } from "../../insurancePlanning";
 
 type CalculationDetails = {
   title: string;
@@ -86,10 +87,14 @@ export function VehicleReportTable({
   assignmentMileageReviewRows = [],
   showCalculation,
 }: Props) {
+  const duplicateInsuranceVehicleNames = cars.filter((car) => hasPotentiallyDuplicateInsuranceExpenseRecords(expenses.filter((expense) =>
+    expense.vehicle_identification === car.identification && isInsuranceExpense(expense) && expenseIncludedInPeriod(expense, month) && expenseAppliesToSelectedPeriod(expense),
+  ))).map((car) => car.name);
   return (
     <div className="panel report-panel">
       <h3>Vehicle cost detail</h3>
       <p>Insurance values are management estimates from effective policies, recorded expense assumptions, or planning defaults. Scheduled installments are not payment evidence.</p>
+      {duplicateInsuranceVehicleNames.length > 0 && <p className="report-note">Insurance records for {duplicateInsuranceVehicleNames.join(", ")} share identical source details. All are included until duplicate status is confirmed.</p>}
       <div className="table-wrap" role="region" aria-label="Vehicle cost detail table" tabIndex={0}>
         <table>
         <thead>

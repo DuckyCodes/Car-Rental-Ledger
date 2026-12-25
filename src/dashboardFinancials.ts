@@ -2,6 +2,7 @@ import type { Car, Expense, FleetAvailabilityBlock, Rental } from "./model";
 import { isInsuranceExpense, rentalAssignmentSegments } from "./financialCalculations";
 import { assignmentDays } from "./rentalAssignments";
 import { unavailableVehicleDays } from "./availabilityAccounting";
+import { hasPotentiallyDuplicateInsuranceExpenseRecords } from "./insurancePlanning";
 
 export type DashboardTransaction = {
   transaction_date: string;
@@ -387,14 +388,11 @@ export function calculateDashboardFinancials(input: {
   const insuranceReceipts = txPeriod.filter((t) => t.source_type === "insurance")
     .reduce((sum, t) => sum + cents(t.amount_cents), 0);
   const actualExpensePayments = txPeriod.filter((t) => t.source_type === "expense" && (t.funding_source || "business_account") === "business_account");
-  const expenseIdsWithPostedPayments = new Set(transactions.filter((t) => t.source_type === "expense").map((t) => t.source_id));
-  const directFinanceEntries = expenses.filter((e) => isFinance(e) && inPeriod(e.date) && !expenseIdsWithPostedPayments.has(e.identification));
   const principalPaid = actualExpensePayments.filter((t) => t.expense_treatment === "loan_principal" || /principal/i.test(t.expense_category || ""))
-    .reduce((sum, t) => sum + cents(t.amount_cents), 0) + directFinanceEntries.filter(isPrincipal).reduce((sum, e) => sum + expenseAmount(e), 0);
+    .reduce((sum, t) => sum + cents(t.amount_cents), 0);
   const interestPaid = actualExpensePayments.filter((t) => /interest/i.test(t.expense_category || "") && /finance|loan/i.test(t.expense_category || ""))
-    .reduce((sum, t) => sum + cents(t.amount_cents), 0) + directFinanceEntries.filter(isInterest).reduce((sum, e) => sum + expenseAmount(e), 0);
-  const otherFinancingPaid = directFinanceEntries.filter(isUnsplitFinance).reduce((sum, e) => sum + expenseAmount(e), 0)
-    + actualExpensePayments.filter(isUnsplitFinanceTransaction).reduce((sum, t) => sum + cents(t.amount_cents), 0);
+    .reduce((sum, t) => sum + cents(t.amount_cents), 0);
+  const otherFinancingPaid = actualExpensePayments.filter(isUnsplitFinanceTransaction).reduce((sum, t) => sum + cents(t.amount_cents), 0);
   const operatingPaid = actualExpensePayments.filter((t) => t.expense_treatment !== "loan_principal" && t.expense_treatment !== "insurance_reimbursement" && !/principal/i.test(t.expense_category || "") && t.expense_treatment !== "capital" && !(/finance|loan/i.test(t.expense_category || "")))
     .reduce((sum, t) => sum + cents(t.amount_cents), 0);
   const capitalPaid = actualExpensePayments.filter((t) => t.expense_treatment === "capital").reduce((sum, t) => sum + cents(t.amount_cents), 0);
@@ -405,6 +403,12 @@ export function calculateDashboardFinancials(input: {
   const accrued = expenses.filter((e) => inPeriod(e.incurred_date || e.date));
   const policyBackedInsurance = new Map<number, { grossCents: number; renterCoveredCents: number; financingCents: number }>();
   const insurancePolicyReviewNotes = new Set<string>();
+  const periodStart = bounds.start;
+  const periodEnd = dateAt(utc(bounds.dayLimit) - dayMs);
+  const insuranceExpenses = expenses.filter((expense) => isInsuranceExpense(expense) && (expense.recurring_monthly
+    ? (expense.recurring_start_date || expense.date) <= periodEnd && (!expense.recurring_end_date || expense.recurring_end_date >= periodStart)
+    : inPeriod(expense.incurred_date || expense.date)));
+  if (hasPotentiallyDuplicateInsuranceExpenseRecords(insuranceExpenses)) insurancePolicyReviewNotes.add("Insurance records in the selected period share identical source details. All rows remain in totals until duplicate status is confirmed.");
   if (input.insuranceBreakdownForDateRange) for (const car of selectedCars) {
     let grossCents = 0, renterCoveredCents = 0, financingCents = 0;
     const recordPolicyMonth = (startDate: string, endDate: string) => {
@@ -432,7 +436,7 @@ export function calculateDashboardFinancials(input: {
     policyBackedInsurance.set(car.identification, { grossCents, renterCoveredCents, financingCents });
   }
   const recurringInsuranceByVehicle = new Map<number | null, number>();
-  for (const expense of expenses.filter((row) => Boolean(row.recurring_monthly) && isInsuranceExpense(row))) {
+  for (const expense of insuranceExpenses.filter((row) => Boolean(row.recurring_monthly))) {
     const vehicleId = expense.vehicle_identification == null ? null : Number(expense.vehicle_identification);
     const pdProtect = /pd\s*protect/i.test(`${expense.category || ""} ${expense.description || ""} ${expense.notes || ""}`);
     const coverageType = pdProtect ? "pd_protect" : "regular";

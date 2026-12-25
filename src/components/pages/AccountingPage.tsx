@@ -4,6 +4,7 @@ import { api } from "../../api";
 import { download } from "../../utils/download";
 import { money, today } from "../../model";
 import type { AccountingEntity } from "../../model";
+import { calculateAccountingProfit } from "../../financialCalculations";
 
 type AccountRow = { code: string; name: string; account_type: string; normal_balance: string; debits_cents: number; credits_cents: number; balance_cents: number };
 type Summary = {
@@ -88,8 +89,14 @@ export function AccountingPage({ entities }: { entities: AccountingEntity[] }) {
     (category === "all" || line.account_code === category),
   ), [journal, from, to, vehicle, category]);
   const pnlRevenue = (summary?.rental_revenue_earned_cents || 0) + (summary?.other_revenue_cents || 0);
-  const operatingProfit = pnlRevenue - (summary?.operating_expenses_cents || 0) - (summary?.interest_expense_cents || 0);
-  const netProfit = operatingProfit - (summary?.depreciation_expense_cents || 0);
+  const profitMetrics = calculateAccountingProfit({
+    revenueCents: pnlRevenue,
+    operatingExpensesCents: summary?.operating_expenses_cents || 0,
+    interestExpenseCents: summary?.interest_expense_cents || 0,
+    depreciationExpenseCents: summary?.depreciation_expense_cents || 0,
+  });
+  const operatingProfit = profitMetrics.operatingProfitCents;
+  const netProfit = profitMetrics.netProfitCents;
   const cashMovement = useMemo(() => filteredJournal.reduce((sum, line) =>
     line.account_code === "1000" ? sum + line.debit_cents - line.credit_cents : sum,
   0), [filteredJournal]);
@@ -158,7 +165,7 @@ export function AccountingPage({ entities }: { entities: AccountingEntity[] }) {
       <MetricCard label="Accounts receivable" value={money((balanceSheet?.accounts_receivable_cents || 0) / 100)} hint="Earned revenue not collected" />
       <MetricCard label="Expenses incurred" value={money(((summary?.operating_expenses_cents || 0) + (summary?.interest_expense_cents || 0)) / 100)} hint="Operating and interest expense" />
       <MetricCard label="Accounts payable" value={money((balanceSheet?.accounts_payable_cents || 0) / 100)} hint="Incurred expense still unpaid" />
-      <MetricCard label="Net profit" value={money(netProfit / 100)} hint="After estimated / posted depreciation" />
+      <MetricCard label="Net profit" value={money(netProfit / 100)} hint="After financing interest and estimated / posted depreciation" />
       <MetricCard label="Cash movement" value={money(cashMovement / 100)} hint="Actual posted cash movement in period" />
       <MetricCard label="Cash balance" value={money((balanceSheet?.cash_balance_cents || 0) / 100)} hint="Unreconciled until bank opening balance is confirmed" />
       <MetricCard label="Deferred revenue" value={money((balanceSheet?.deferred_revenue_cents || 0) / 100)} hint="Advance rental receipts not yet earned" />
@@ -197,7 +204,7 @@ export function AccountingPage({ entities }: { entities: AccountingEntity[] }) {
     </div>
     <section className="panel accounting-ledger">
       <div className="panel-heading"><div><h3>Vehicle accounting activity</h3><span>{from} to {to} · posted journals only</span></div></div>
-      <div className="table-panel" tabIndex={0} role="region" aria-label="Vehicle accounting activity by vehicle"><table><thead><tr><th>Vehicle</th><th>Revenue earned</th><th>Operating costs including interest</th><th>Depreciation</th><th>Principal repaid</th><th>Net cash flow</th><th>Operating profit</th></tr></thead><tbody>{vehicleResults.map((row)=><tr key={row.id}><td>Vehicle #{row.id}</td><td>{money(row.revenue/100)}</td><td>{money(row.operatingCosts/100)}</td><td>{money(row.depreciation/100)}</td><td>{money(row.principalPaid/100)}</td><td>{money(row.cashFlow/100)}</td><td>{money((row.revenue-row.operatingCosts)/100)}</td></tr>)}{!vehicleResults.length&&<tr><td colSpan={7}>No vehicle-classified accounting entries in this period.</td></tr>}</tbody></table></div>
+      <div className="table-panel" tabIndex={0} role="region" aria-label="Vehicle accounting activity by vehicle"><table><thead><tr><th>Vehicle</th><th>Revenue earned</th><th>Operating costs including interest</th><th>Depreciation</th><th>Principal repaid</th><th>Net cash flow</th><th>Result after interest, before depreciation</th></tr></thead><tbody>{vehicleResults.map((row)=><tr key={row.id}><td>Vehicle #{row.id}</td><td>{money(row.revenue/100)}</td><td>{money(row.operatingCosts/100)}</td><td>{money(row.depreciation/100)}</td><td>{money(row.principalPaid/100)}</td><td>{money(row.cashFlow/100)}</td><td>{money((row.revenue-row.operatingCosts)/100)}</td></tr>)}{!vehicleResults.length&&<tr><td colSpan={7}>No vehicle-classified accounting entries in this period.</td></tr>}</tbody></table></div>
       <p className="cell-sub">Legacy records without confirmed vehicle/entity links are excluded. Vehicle equity requires a verified market valuation and current lender balance.</p>
     </section>
     <section className="panel accounting-ledger">

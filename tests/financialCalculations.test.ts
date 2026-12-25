@@ -3,6 +3,7 @@ import test from "node:test";
 import type { Car, Expense } from "../src/model";
 import { blankRental } from "../src/model";
 import {
+  calculateAccountingProfit,
   allocateAmountByDays,
   insuranceCostForPeriod,
   monthlyInsuranceCompanyCost,
@@ -23,6 +24,13 @@ import {
   validateRecurringExpenseDates,
   rentalAssignmentSegments,
 } from "../src/financialCalculations";
+
+test("accounting operating profit excludes interest while net profit includes interest and depreciation", () => {
+  const result = calculateAccountingProfit({ revenueCents: 200_000, operatingExpensesCents: 80_000, interestExpenseCents: 10_000, depreciationExpenseCents: 30_000 });
+  assert.equal(result.operatingProfitCents, 120_000);
+  assert.equal(result.profitAfterInterestCents, 110_000);
+  assert.equal(result.netProfitCents, 80_000);
+});
 
 const loanCar = (identification = 1, overrides: Partial<Car> = {}): Car => ({
   identification,

@@ -9,6 +9,7 @@ test("vehicle cost detail table stays inside a horizontally scrollable wrapper",
   assert.match(source, /<div className="table-wrap" role="region" aria-label="Vehicle cost detail table" tabIndex=\{0\}>\s*<table>/);
   assert.match(source, /km recorded · \{mileage\.estimatedKm\.toLocaleString\(\)\} km estimated/);
   assert.match(source, /Review rental mileage:/);
+  assert.match(source, /All are included until duplicate status is confirmed/);
 });
 
 test("vehicle cost detail mileage separates estimated segments and reports rental-total mismatches", () => {

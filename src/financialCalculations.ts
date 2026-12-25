@@ -22,6 +22,21 @@ export type RentalAssignmentExpansion = {
   hasEstimatedMileage: boolean;
 };
 
+export function calculateAccountingProfit(input: {
+  revenueCents: number;
+  operatingExpensesCents: number;
+  interestExpenseCents: number;
+  depreciationExpenseCents: number;
+}) {
+  const operatingProfitCents = input.revenueCents - input.operatingExpensesCents;
+  const profitAfterInterestCents = operatingProfitCents - input.interestExpenseCents;
+  return {
+    operatingProfitCents,
+    profitAfterInterestCents,
+    netProfitCents: profitAfterInterestCents - input.depreciationExpenseCents,
+  };
+}
+
 /** Expand a rental on its canonical vehicle timeline; invalid persisted data never falls back. */
 export function rentalAssignmentSegments(
   rental: Rental,

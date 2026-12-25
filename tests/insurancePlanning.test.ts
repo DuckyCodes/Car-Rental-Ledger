@@ -88,7 +88,7 @@ test("Grey provisional change preserves old rate and switches without adding bot
   assert.ok(adjusted.reviewNotes.some((note) => /provisional/i.test(note)));
 });
 
-test("duplicate insurance expenses are deduplicated and financing-like or travel entries are excluded", () => {
+test("all insurance expense rows remain included while finance-like and travel candidates are flagged or excluded", () => {
   const expenses: Expense[] = [
     { identification: 1, vehicle_identification: 2, date: "2026-11-19", category: "Insurance — fixed", description: "Monthly insurance", amount: 353.09, recurring_monthly: 1, recurring_start_date: "2026-11-19", recurring_end_date: null } as Expense,
     { identification: 2, vehicle_identification: 2, date: "2026-11-21", category: "Insurance — fixed", description: "Monthly insurance", amount: 353.09, recurring_monthly: 0 } as Expense,
@@ -97,17 +97,45 @@ test("duplicate insurance expenses are deduplicated and financing-like or travel
     { identification: 5, vehicle_identification: 2, date: "2026-12-18", category: "Finance payment — principal", description: "PD Protect first loan", amount: 78.05, recurring_monthly: 1, recurring_start_date: "2026-12-18", recurring_end_date: null } as Expense,
   ];
   const result = monthlyInsuranceBreakdown({ car: car({ identification: 2, loan_monthly_payment: 644.48 }), month: "2027-01", expenses });
-  assert.equal(result.regularGross, 353.09);
+  assert.equal(result.regularGross, 997.57);
   assert.equal(result.pdProtectGross, 78.05);
-  assert.ok(result.reviewNotes.some((note) => /loan installment/i.test(note)));
+  assert.ok(result.reviewNotes.some((note) => /matches the recorded loan installment/i.test(note)));
+  assert.ok(result.reviewNotes.some((note) => /Finance-classified insurance entry #5 is excluded from premium expense/i.test(note)));
 });
 
-test("one-time monthly insurance duplicate is excluded while recurring premium remains", () => {
+test("one-time insurance matching a recurring amount remains included pending source reconciliation", () => {
   const expenses: Expense[] = [
     { identification: 10, vehicle_identification: 2, date: "2026-11-21", category: "Insurance — fixed", description: "Monthly insurance", amount: 353.09, recurring_monthly: 0 } as Expense,
     { identification: 11, vehicle_identification: 2, date: "2026-11-19", category: "Insurance — fixed", description: "", amount: 353.09, recurring_monthly: 1, recurring_start_date: "2026-11-19", recurring_end_date: null } as Expense,
   ];
   const result = monthlyInsuranceBreakdown({ car: car({ identification: 2 }), month: "2026-11", expenses });
-  assert.equal(result.regularGross, 343.93);
-  assert.ok(result.reviewNotes.some((note) => /duplicates a same-amount recurring/i.test(note)));
+  assert.equal(result.regularGross, 697.02);
+  assert.ok(result.reviewNotes.some((note) => /both records remain included/i.test(note)));
+});
+
+test("same-priced insurance rows with different coverage dates remain separate", () => {
+  const expenses: Expense[] = [
+    { identification: 20, vehicle_identification: 2, date: "2026-11-01", category: "Insurance — fixed", description: "Policy A", amount: 337.82, recurring_monthly: 1, recurring_start_date: "2026-11-01", recurring_end_date: null } as Expense,
+    { identification: 21, vehicle_identification: 2, date: "2026-12-01", category: "Insurance — fixed", description: "Policy B", amount: 337.82, recurring_monthly: 1, recurring_start_date: "2026-12-01", recurring_end_date: null } as Expense,
+  ];
+  const result = monthlyInsuranceBreakdown({ car: car({ identification: 2 }), month: "2026-12", expenses });
+  assert.equal(result.regularGross, 675.64);
+});
+
+test("same-date same-amount insurance rows from different vendors remain separate", () => {
+  const expenses: Expense[] = [
+    { identification: 30, vehicle_identification: 2, date: "2026-12-01", category: "Insurance — fixed", description: "Monthly policy", vendor: "Carrier A", amount: 337.82, recurring_monthly: 1, recurring_start_date: "2026-12-01", recurring_end_date: null } as Expense,
+    { identification: 31, vehicle_identification: 2, date: "2026-12-01", category: "Insurance — fixed", description: "Monthly policy", vendor: "Carrier B", amount: 337.82, recurring_monthly: 1, recurring_start_date: "2026-12-01", recurring_end_date: null } as Expense,
+  ];
+  const result = monthlyInsuranceBreakdown({ car: car({ identification: 2 }), month: "2026-12", expenses });
+  assert.equal(result.regularGross, 675.64);
+});
+
+test("same-date same-amount insurance rows with distinct tax treatment remain separate", () => {
+  const expenses: Expense[] = [
+    { identification: 40, vehicle_identification: 2, date: "2026-12-01", category: "Insurance — fixed", description: "Monthly policy", vendor: "Carrier", amount: 337.82, tax_treatment: "taxable", recurring_monthly: 1, recurring_start_date: "2026-12-01", recurring_end_date: null } as Expense,
+    { identification: 41, vehicle_identification: 2, date: "2026-12-01", category: "Insurance — fixed", description: "Monthly policy", vendor: "Carrier", amount: 337.82, tax_treatment: "exempt", recurring_monthly: 1, recurring_start_date: "2026-12-01", recurring_end_date: null } as Expense,
+  ];
+  const result = monthlyInsuranceBreakdown({ car: car({ identification: 2 }), month: "2026-12", expenses });
+  assert.equal(result.regularGross, 675.64);
 });
