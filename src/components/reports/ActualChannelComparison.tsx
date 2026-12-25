@@ -25,7 +25,7 @@ function ChannelCard({ title, metrics, money }: { title: string; metrics: Actual
       <dt>Net revenue after recorded fees</dt><dd>{amount(metrics.netRevenueCents, money)}</dd>
       <dt>Operating costs incl. interest</dt><dd>{amount(metrics.operatingCostsCents, money)}</dd>
       <dt>Insurance cost allocation</dt><dd>{amount(metrics.insuranceCostsCents, money)}</dd>
-      <dt>Depreciation</dt><dd>{amount(metrics.depreciationCents, money)}</dd>
+      <dt>Rental-day depreciation allocation</dt><dd>{amount(metrics.depreciationCents, money)}</dd>
       <dt>Operating profit</dt><dd>{amount(metrics.operatingProfitCents, money)}</dd>
       <dt>Cash flow</dt><dd>{amount(metrics.cashFlowCents, money)}</dd>
       <dt>Rental days</dt><dd>{quantity(metrics.rentalDays)}</dd>

@@ -10,6 +10,8 @@ test("vehicle cost detail table stays inside a horizontally scrollable wrapper",
   assert.match(source, /km recorded · \{mileage\.estimatedKm\.toLocaleString\(\)\} km estimated/);
   assert.match(source, /Review rental mileage:/);
   assert.match(source, /All are included until duplicate status is confirmed/);
+  assert.match(source, /Time-based \/ mileage depreciation/);
+  assert.match(source, /Opening book value − closing book value using the annual declining-balance rate/);
 });
 
 test("vehicle cost detail mileage separates estimated segments and reports rental-total mismatches", () => {

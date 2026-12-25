@@ -4,6 +4,7 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { useLedgerCalculations } from "../src/hooks/useLedgerCalculations";
 import type { Car, Rental } from "../src/model";
+import { timeBasedVehicleDepreciationCents } from "../src/vehicleDepreciation";
 
 const car = {
   identification: 1,
@@ -71,6 +72,18 @@ function Probe() {
 }
 
 let probePerformance: ReturnType<typeof useLedgerCalculations>["vehiclePerformanceFor"] extends (car: Car) => infer Result ? Result : never;
+let probeTimeBasedDepreciation: ReturnType<typeof useLedgerCalculations>["vehicleDepreciationForSelectedPeriod"] extends (car: Car) => infer Result ? Result : never;
+function DepreciationProbe() {
+  const declining = { ...car, depreciation_model: "declining_balance", annual_decline_rate: 0.2, residual_value: 1000 } as Car;
+  const result = useLedgerCalculations({
+    cars: [declining], rentals: [rental], expenses: [], insuranceRecords: [], insuranceReimbursementTransactions: [],
+    insuranceCashPayments: [], valuations: [], month: "2026-12", allTimeBasis: "full-month", search: "", carFilter: "all",
+    vehicleFilter: "all", depreciationCarIdentification: 1,
+  });
+  probeTimeBasedDepreciation = result.vehicleDepreciationForSelectedPeriod(declining);
+  return React.createElement("span", null, "depreciation probe");
+}
+
 function FinanceProbe({ transactions }: { transactions: any[] }) {
   const result = useLedgerCalculations({
     cars: [car], rentals: [rental], expenses: [{ identification: 100, vehicle_identification: 1, rental_identification: null,
@@ -85,6 +98,12 @@ function FinanceProbe({ transactions }: { transactions: any[] }) {
 
 test("short-term rental assignment expansion can calculate revenue without Turo income", () => {
   assert.equal(renderToStaticMarkup(React.createElement(Probe)), "<span>rendered</span>");
+});
+
+test("vehicle report period helper agrees with canonical declining-balance depreciation", () => {
+  renderToStaticMarkup(React.createElement(DepreciationProbe));
+  const declining = { ...car, depreciation_model: "declining_balance" as const, annual_decline_rate: 0.2, residual_value: 1000 };
+  assert.equal(probeTimeBasedDepreciation, timeBasedVehicleDepreciationCents(declining, "2026-12-01", "2027-01-01")! / 100);
 });
 
 test("legacy principal expenses affect per-vehicle cash only after a posted payment exists", () => {

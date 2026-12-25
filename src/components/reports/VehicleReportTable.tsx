@@ -46,6 +46,7 @@ type Props = {
   rentalDistanceForPeriod: (rental: Rental) => number;
   rentalDaysForPeriod: (rental: Rental) => number;
   rentalDepreciationForPeriod: (rental: Rental) => number;
+  vehicleDepreciationForPeriod: (car: Car) => number | null;
   rentalPlatformCosts: (rental: Rental) => number;
   totalVehicleKilometres: (car: Car) => number;
   expenseAppliesToSelectedPeriod: (expense: Expense) => boolean;
@@ -72,6 +73,7 @@ export function VehicleReportTable({
   rentalDistanceForPeriod,
   rentalDaysForPeriod,
   rentalDepreciationForPeriod,
+  vehicleDepreciationForPeriod,
   rentalPlatformCosts,
   totalVehicleKilometres,
   expenseAppliesToSelectedPeriod,
@@ -106,7 +108,7 @@ export function VehicleReportTable({
             <th>Rental km (period)</th>
             <th>Rental days</th>
             <th>Current odometer</th>
-            <th>Estimated depreciation</th>
+            <th>Time-based / mileage depreciation</th>
             <th>Estimated profit</th>
             <th />
           </tr>
@@ -186,14 +188,13 @@ export function VehicleReportTable({
               (sum, rental) => sum + rentalDaysForPeriod(rental),
               0,
             );
-            const depreciation =
-              month === "all" && car.depreciation_model === "mileage"
+            const timeBasedDepreciation = vehicleDepreciationForPeriod(car);
+            const depreciation = car.depreciation_model === "declining_balance"
+              ? timeBasedDepreciation
+              : month === "all"
                 ? odometer * num(car.depreciation_per_km)
-                : carRentals.reduce(
-                    (sum, rental) => sum + rentalDepreciationForPeriod(rental),
-                    0,
-                  );
-            const estimatedProfit = revenue - operatingCosts - loan.interest - insuranceFinancingCost - depreciation;
+                : carRentals.reduce((sum, rental) => sum + rentalDepreciationForPeriod(rental), 0);
+            const estimatedProfit = depreciation == null ? null : revenue - operatingCosts - loan.interest - insuranceFinancingCost - depreciation;
 
             return (
               <tr key={car.identification}>
@@ -210,9 +211,9 @@ export function VehicleReportTable({
                 </td>
                 <td>{rentalDays.toLocaleString()}</td>
                 <td>{odometer.toLocaleString()}</td>
-                <td>{money(depreciation)}</td>
-                <td className={estimatedProfit >= 0 ? "positive" : "negative"}>
-                  {money(estimatedProfit)}
+                <td>{depreciation == null ? "Needs valid purchase date" : money(depreciation)}</td>
+                <td className={estimatedProfit == null ? "" : estimatedProfit >= 0 ? "positive" : "negative"}>
+                  {estimatedProfit == null ? "Unavailable" : money(estimatedProfit)}
                 </td>
                 <td>
                   <button
@@ -220,10 +221,12 @@ export function VehicleReportTable({
                     onClick={() =>
                       showCalculation({
                         title: `${car.name} — vehicle calculation`,
-                        definition:
-                          "This row separates rental earnings, operating costs, loan principal, and mileage depreciation. Loan principal affects cash flow but is excluded from estimated profit.",
-                        formula:
-                          "Rental revenue − operating costs − estimated depreciation = estimated profit",
+                        definition: car.depreciation_model === "declining_balance"
+                          ? "Declining-balance depreciation is time-based over the selected reporting period and starts on the recorded vehicle purchase date. Missing or invalid purchase dates leave estimated profit unavailable. Loan principal affects cash flow but is excluded from estimated profit."
+                          : "Mileage depreciation uses current odometer distance for all-time reports and rental distance for selected periods. Loan principal affects cash flow but is excluded from estimated profit.",
+                        formula: car.depreciation_model === "declining_balance"
+                          ? "Opening book value − closing book value using the annual declining-balance rate, floored at residual value"
+                          : "Rental revenue − operating costs − mileage depreciation = estimated profit",
                         items: [
                           { label: "Rental revenue", value: money(revenue) },
                           { label: "Gross insurance estimate", value: money(insuranceGross) },
@@ -235,16 +238,16 @@ export function VehicleReportTable({
                           { label: "PD Protect financing interest", value: money(insuranceFinancingCost) },
                           { label: "Operating costs total before interest", value: money(operatingCosts) },
                           { label: "Financing interest total", value: money(loan.interest + insuranceFinancingCost) },
-                          { label: "Estimated profit after interest and depreciation", value: money(estimatedProfit) },
+                          { label: "Estimated profit after interest and depreciation", value: estimatedProfit == null ? "Unavailable" : money(estimatedProfit) },
                           { label: "Loan principal (cash only)", value: money(principal) },
                           { label: "Rental km in period", value: `${rentalKm.toLocaleString()} km` },
                           { label: "Recorded rental km", value: `${mileage.recordedKm.toLocaleString()} km` },
                           { label: "Estimated rental km", value: `${mileage.estimatedKm.toLocaleString()} km` },
                           { label: "Mileage mismatches to review", value: `${mileage.mismatchRows.length}` },
                           { label: "Current odometer", value: `${odometer.toLocaleString()} km` },
-                          { label: "Depreciation rate", value: `${money(num(car.depreciation_per_km))}/km` },
-                          { label: "Estimated depreciation", value: money(depreciation) },
-                          { label: "Estimated profit", value: money(estimatedProfit) },
+                          { label: car.depreciation_model === "declining_balance" ? "Annual declining-balance rate" : "Depreciation rate", value: car.depreciation_model === "declining_balance" ? `${Math.round(num(car.annual_decline_rate) * 100)}%` : `${money(num(car.depreciation_per_km))}/km` },
+                          { label: "Time-based / mileage depreciation", value: depreciation == null ? "Needs valid purchase date" : money(depreciation) },
+                          { label: "Estimated profit", value: estimatedProfit == null ? "Unavailable" : money(estimatedProfit) },
                         ],
                       })
                     }

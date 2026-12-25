@@ -6,6 +6,7 @@ import { monthKeysInclusive, monthRangeBounds, sumMonthlyLoanFlows, sumMonthlyVa
 import { today, money, num, dateDiff, monthKey } from "../model";
 import type { Car, Rental, Expense, Valuation, VehicleFinancingLedger } from "../model";
 import { calculateMonthlyContractTotal, calculateShortTermPrice } from "../rentalModels";
+import { decliningBalanceBookValueCentsAtAgeDays, rentalIntervalDepreciationCents, timeBasedVehicleDepreciationCents } from "../vehicleDepreciation";
 import { insuranceBreakdownForDateRange as calculateInsuranceBreakdownForDateRange, type MonthlyInsuranceBreakdown, type VehicleInsurancePremium } from "../insurancePlanning";
 import {
   insuranceReimbursementsForPeriod,
@@ -252,35 +253,16 @@ export function useLedgerCalculations({
   const totalVehicleKilometres = (c: Car) => num(c.odometer_km);
   const totalDepreciation = (c: Car) =>
     Math.max(0, num(c.purchase_price) - num(c.current_value));
-  const decliningBalanceValue = (c: Car, days: number) => {
-    const purchase = num(c.purchase_price),
-      residual = Math.min(purchase, num(c.residual_value)),
-      rate = Math.min(1, Math.max(0, num(c.annual_decline_rate)));
-    return Math.max(
-      residual,
-      purchase * Math.pow(1 - rate, Math.max(0, days) / 365),
-    );
-  };
+  const decliningBalanceValue = (c: Car, days: number) =>
+    (decliningBalanceBookValueCentsAtAgeDays(c, days) ?? 0) / 100;
   const rentalDepreciation = (r: Rental) => {
     const c = cars.find((x) => x.identification === r.vehicle_identification);
     if (!c) return 0;
     if (c.depreciation_model !== "declining_balance")
       return rentalDistance(r) * num(c.depreciation_per_km);
-    const purchaseDate = c.purchase_date || r.start_date;
-    const ageDays = Math.max(
-      0,
-      Math.floor(
-        (new Date(r.start_date + "T12:00:00").getTime() -
-          new Date(purchaseDate + "T12:00:00").getTime()) /
-          86400000,
-      ),
-    );
     const rentalDays = dateDiff(r.start_date, r.end_date);
-    return Math.max(
-      0,
-      decliningBalanceValue(c, ageDays) -
-        decliningBalanceValue(c, ageDays + rentalDays),
-    );
+    const rentalEndExclusive = new Date(new Date(`${r.start_date}T00:00:00Z`).getTime() + rentalDays * 86400000).toISOString().slice(0, 10);
+    return (rentalIntervalDepreciationCents(c, r.start_date, rentalEndExclusive) ?? 0) / 100;
   };
   const daysInMonth = (monthKeyValue: string) => {
     const [year, monthNumber] = monthKeyValue.split("-").map(Number);
@@ -324,6 +306,22 @@ export function useLedgerCalculations({
       : month === "all" ? dateDiff(r.start_date, r.end_date) : rentalDaysInMonth(r, month);
   const rentalDepreciationForSelectedPeriod = (r: Rental) =>
     Math.round(rentalAmountForSelectedPeriod(r, rentalDepreciation(r)) * 100) / 100;
+  const vehicleDepreciationForSelectedPeriod = (c: Car): number | null => {
+    if (c.depreciation_model !== "declining_balance") return null;
+    const dayAfter = (date: string) => new Date(Date.parse(`${date}T00:00:00Z`) + 86400000).toISOString().slice(0, 10);
+    const nextMonth = (monthKeyValue: string) => {
+      const [year, monthNumber] = monthKeyValue.split("-").map(Number);
+      return new Date(Date.UTC(year, monthNumber, 1)).toISOString().slice(0, 10);
+    };
+    const startDate = customRangeBounds?.startDate || (month === "all" ? "0001-01-01" : `${month}-01`);
+    const endDateExclusive = customRangeBounds
+      ? dayAfter(customRangeBounds.endDate)
+      : month === "all"
+        ? allTimeBasis === "through-today" ? dayAfter(today()) : nextMonth(allTimeEndMonth)
+        : nextMonth(month);
+    const cents = timeBasedVehicleDepreciationCents(c, startDate, endDateExclusive);
+    return cents == null ? null : cents / 100;
+  };
   const insuranceConfigured = (
     vehicleIdentification: number | null | undefined,
   ) => {
@@ -1180,6 +1178,7 @@ export function useLedgerCalculations({
     decliningBalanceValue,
     rentalDepreciation,
     rentalDepreciationForSelectedPeriod,
+    vehicleDepreciationForSelectedPeriod,
     daysInMonth,
     rentalDaysInMonth,
     insuranceConfigured,

@@ -3,6 +3,7 @@ import { isInsuranceExpense, rentalAssignmentSegments } from "./financialCalcula
 import { assignmentDays } from "./rentalAssignments";
 import { unavailableVehicleDays } from "./availabilityAccounting";
 import { hasPotentiallyDuplicateInsuranceExpenseRecords } from "./insurancePlanning";
+import { timeBasedVehicleDepreciationCents } from "./vehicleDepreciation";
 
 export type DashboardTransaction = {
   transaction_date: string;
@@ -560,11 +561,8 @@ export function calculateDashboardFinancials(input: {
   const utilization = availableVehicleDays ? Math.min(1, occupiedRentalDays / availableVehicleDays) : 0;
 
   const depreciationForCar = (car: Car) => {
-    const carStart = car.purchase_date && car.purchase_date > bounds.start ? car.purchase_date : bounds.start;
-    const days = dayCount(carStart, bounds.dayLimit);
     if (car.depreciation_model === "declining_balance") {
-      const base = Math.max(0, Number(car.purchase_price || 0) - Number(car.residual_value || 0));
-      return Math.round(base * Math.max(0, Number(car.annual_decline_rate || 0)) * days / 365 * 100);
+      return timeBasedVehicleDepreciationCents(car, bounds.start, bounds.dayLimit) ?? 0;
     }
     const km = relevantRentals.filter((r) => r.vehicle_identification === car.identification)
       .reduce((s, r) => s + distanceFor(r) * Math.min(1, overlapFor(r) / rentalDays(r)), 0);
@@ -780,7 +778,7 @@ export function calculateDashboardFinancials(input: {
       return {
         car, loanBalanceCents: loan.balance, loanBalanceSource: loan.source,
         postedPrincipalPaidCents: loan.postedPrincipalPaid, inferredPrincipalReductionCents: loan.inferredPrincipalReduction, unreconciledLegacyFinanceCents,
-        vehicleValueCents: dollarsToCents(car.current_value), revenueCents, monthlyRevenueCents, shortTermRevenueCents,
+        vehicleValueCents: dollarsToCents(car.current_value), revenueCents, monthlyRevenueCents, shortTermRevenueCents, depreciationCents: depreciation,
         netOperatingResultCents: revenueCents - expensesCents + reimbursementsCents - interestCents - depreciation,
       };
     }),

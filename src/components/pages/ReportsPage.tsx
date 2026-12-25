@@ -82,6 +82,7 @@ export function ReportsPage({ context }: { context: PageContext }) {
     rentalGrossRevenue,
     rentalRevenue,
     rentalDepreciationForSelectedPeriod,
+    vehicleDepreciationForSelectedPeriod,
     rentalDistance,
     rentalDistanceForSelectedPeriod,
     rentalTuroAdjustments,
@@ -793,6 +794,7 @@ export function ReportsPage({ context }: { context: PageContext }) {
         rentalDistanceForPeriod={context.rentalDistanceForSelectedPeriod}
         rentalDaysForPeriod={context.rentalDaysForSelectedPeriod}
         rentalDepreciationForPeriod={rentalDepreciationForSelectedPeriod}
+        vehicleDepreciationForPeriod={vehicleDepreciationForSelectedPeriod}
         rentalPlatformCosts={rentalPlatformCosts}
         totalVehicleKilometres={totalVehicleKilometres}
         expenseAppliesToSelectedPeriod={expenseAppliesToSelectedPeriod}

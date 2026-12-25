@@ -4,11 +4,24 @@ import { calculateDashboardFinancials, dashboardRentalValue, type DashboardTrans
 import { insuranceBreakdownForDateRange, monthlyInsuranceBreakdown } from "../src/insurancePlanning";
 import { dateInTimeZone } from "../src/businessDate";
 import { validateVehicleAssignments } from "../src/rentalAssignments";
+import { timeBasedVehicleDepreciationCents } from "../src/vehicleDepreciation";
 import type { Car, Expense, FleetAvailabilityBlock, Rental } from "../src/model";
 
 test("business date follows Vancouver calendar day across the UTC boundary", () => {
   assert.equal(dateInTimeZone(new Date("2026-12-25T07:30:00.000Z")), "2026-12-24");
   assert.equal(dateInTimeZone(new Date("2026-12-25T08:30:00.000Z")), "2026-12-25");
+});
+
+test("dashboard fleet and vehicle reports use the same time-based declining-balance depreciation", () => {
+  const declining = { ...car(1), purchase_date: "2024-01-01", purchase_price: 30000, depreciation_model: "declining_balance" as const,
+    annual_decline_rate: 0.2, residual_value: 5000 };
+  const cars = [declining, car(2)];
+  const fleet = calc({ cars, rentals: [], period: "2026-01", today: "2026-01-31" });
+  const singleVehicle = calc({ cars, rentals: [], period: "2026-01", today: "2026-01-31", vehicleFilter: "1" });
+  const expected = timeBasedVehicleDepreciationCents(declining, "2026-01-01", "2026-02-01");
+  assert.equal(fleet.depreciationCents, expected);
+  assert.equal(singleVehicle.depreciationCents, expected);
+  assert.equal(fleet.vehicleEconomics.reduce((sum, row) => sum + (row.car.identification === 1 ? expected || 0 : row.depreciationCents), 0), fleet.depreciationCents);
 });
 
 const car = (identification = 1): Car => ({
