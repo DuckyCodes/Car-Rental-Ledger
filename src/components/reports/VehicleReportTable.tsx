@@ -89,7 +89,7 @@ export function VehicleReportTable({
   return (
     <div className="panel report-panel">
       <h3>Vehicle cost detail</h3>
-      <p>Detailed revenue, operating expenses, financing, depreciation, and profit by vehicle.</p>
+      <p>Insurance values are management estimates from effective policies, recorded expense assumptions, or planning defaults. Scheduled installments are not payment evidence.</p>
       <div className="table-wrap" role="region" aria-label="Vehicle cost detail table" tabIndex={0}>
         <table>
         <thead>
@@ -156,7 +156,7 @@ export function VehicleReportTable({
               .reduce(
                 (sum, expense) =>
                   sum + expenseAmountForPeriod(expense, calculationPeriod),
-                loan.interest + platformCosts + insuranceGross - renterCovered,
+                platformCosts + insuranceGross - renterCovered,
               ) - reimbursements;
             const principal = carExpenses
               .filter(
@@ -188,13 +188,13 @@ export function VehicleReportTable({
                     (sum, rental) => sum + rentalDepreciationForPeriod(rental),
                     0,
                   );
-            const estimatedProfit = revenue - operatingCosts - depreciation;
+            const estimatedProfit = revenue - operatingCosts - loan.interest - insuranceFinancingCost - depreciation;
 
             return (
               <tr key={car.identification}>
                 <td><strong>{car.name}</strong></td>
                 <td>{money(revenue)}</td>
-                <td>{money(operatingCosts)}<small className="cell-sub">Insurance gross {money(insuranceGross)} · renter-covered {money(renterCovered)} · net premium cost {money(insurance)} · policy finance interest {money(insuranceFinancingCost)} · scheduled PD Protect cash {money(insuranceScheduledCash)} (not paid)</small></td>
+                <td>{money(operatingCosts)}<small className="cell-sub">Gross insurance estimate {money(insuranceGross)} · renter-covered {money(renterCovered)} · net premium estimate {money(insurance)} · loan interest {money(loan.interest)} · PD Protect finance interest {money(insuranceFinancingCost)} · scheduled PD Protect cash {money(insuranceScheduledCash)} (not paid)</small></td>
                 <td>{money(principal)}</td>
                 <td>
                   <strong>{rentalKm.toLocaleString()} km</strong>
@@ -227,7 +227,10 @@ export function VehicleReportTable({
                           { label: "Insurance reimbursements", value: money(reimbursements) },
                           { label: "Other operating costs", value: money(otherOperatingCosts) },
                           { label: "Loan interest", value: money(loan.interest) },
-                          { label: "Operating costs total", value: money(operatingCosts) },
+                          { label: "PD Protect financing interest", value: money(insuranceFinancingCost) },
+                          { label: "Operating costs total before interest", value: money(operatingCosts) },
+                          { label: "Financing interest total", value: money(loan.interest + insuranceFinancingCost) },
+                          { label: "Estimated profit after interest and depreciation", value: money(estimatedProfit) },
                           { label: "Loan principal (cash only)", value: money(principal) },
                           { label: "Rental km in period", value: `${rentalKm.toLocaleString()} km` },
                           { label: "Recorded rental km", value: `${mileage.recordedKm.toLocaleString()} km` },

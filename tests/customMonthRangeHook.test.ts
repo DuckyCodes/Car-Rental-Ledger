@@ -69,7 +69,9 @@ test("whole-month range reconciles service allocation, recurring costs, insuranc
   assert.equal(range.monthKm, january.monthKm + february.monthKm);
   assert.equal(range.revenue, range.vehiclePerformanceFor(car).revenue + range.vehiclePerformanceFor(switchedCar).revenue);
   assert.equal(range.monthKm, range.vehiclePerformanceFor(car).rentalKm + range.vehiclePerformanceFor(switchedCar).rentalKm);
-  assert.equal(range.monthExpenses, range.vehiclePerformanceFor(car).operatingCosts + range.vehiclePerformanceFor(switchedCar).operatingCosts);
+  assert.equal(Math.round(range.monthExpenses * 100), Math.round((
+    range.vehiclePerformanceFor(car).operatingCosts + range.vehiclePerformanceFor(switchedCar).operatingCosts
+      + range.vehiclePerformanceFor(car).financingInterest + range.vehiclePerformanceFor(switchedCar).financingInterest) * 100));
   assert.equal(Math.round(range.operatingProfit * 100), Math.round((range.vehiclePerformanceFor(car).operatingProfit + range.vehiclePerformanceFor(switchedCar).operatingProfit) * 100));
   assert.equal(Math.round(range.estimatedDep * 100), Math.round((range.vehiclePerformanceFor(car).depreciation + range.vehiclePerformanceFor(switchedCar).depreciation) * 100));
   assert.equal(Math.round(range.profit * 100), Math.round((range.vehiclePerformanceFor(car).estimatedProfit + range.vehiclePerformanceFor(switchedCar).estimatedProfit) * 100));

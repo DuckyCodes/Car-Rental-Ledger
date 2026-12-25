@@ -150,11 +150,9 @@ installAccountingSchema(db);
 installInsuranceSchema(db);
 if (!(db.prepare('PRAGMA table_info(valuations)').all() as {name:string}[]).some((column)=>column.name==='deleted_at'))
   db.exec('ALTER TABLE valuations ADD COLUMN deleted_at TEXT');
-db.transaction(() => {
-  const throughDate = businessToday();
-  const rentals = db.prepare("SELECT * FROM rentals WHERE deleted_at IS NULL AND entity_identification IS NOT NULL AND contract_amount_cents IS NOT NULL").all() as any[];
-  for (const rental of rentals) postRentalRecognitionThrough(db,rental,throughDate);
-})();
+// Do not reconcile or append rental journal entries merely because the server
+// starts. Startup can run against the owner's live business database, so
+// accounting changes must stay on explicit rental/payment/approval workflows.
 const app = express(); app.use(cors({ origin: 'http://127.0.0.1:5173' }));
 app.use('/api', (_req,res,next) => { res.setHeader('Cache-Control','no-store'); next(); });
 const restoreRawBody = express.raw({ type: 'application/json', limit: `${MAX_BACKUP_BYTES}b` });

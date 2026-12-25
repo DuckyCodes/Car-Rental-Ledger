@@ -131,17 +131,18 @@ export function VehicleProfitabilityBreakdown({
 
             <div className="vehicle-detail-section">
               <div className="vehicle-detail-section-heading">
-                <strong>Operating result and cash remaining</strong>
-                <span>Profit before and after depreciation, plus cash flow</span>
+                <strong>Operating result and cash-flow estimate</strong>
+                <span>Profit metrics are accrual-based. The vehicle cash-flow proxy uses earned revenue and modeled costs, not posted receipt and payment transactions.</span>
               </div>
               <div className="vehicle-detail-grid">
-                <Detail label="Completed operating profit" value={money(performance.completedOperatingProfit)} hint={`${performance.completedOperatingMargin.toFixed(1)}% of completed income`} tone={performance.completedOperatingProfit >= 0 ? "positive" : "negative"} />
+                <Detail label="Completed operating profit before interest" value={money(performance.completedOperatingProfit)} hint={`${performance.completedOperatingMargin.toFixed(1)}% of completed income`} tone={performance.completedOperatingProfit >= 0 ? "positive" : "negative"} />
                 <Detail label="Booked operating margin" value={`${performance.operatingMargin.toFixed(1)}%`} hint={`Operating profit ${money(performance.operatingProfit)}`} tone={performance.operatingMargin >= 0 ? "positive" : "negative"} />
-                <Detail label="Completed cash before principal" value={money(performance.completedOperatingProfit)} hint="Completed income minus cash operating costs" tone={performance.completedOperatingProfit >= 0 ? "positive" : "negative"} />
+                <Detail label="Financing interest expense" value={money(performance.financingInterest)} hint="Loan and financed insurance interest, excluded from operating profit" />
+                <Detail label="Completed earnings after interest, before principal" value={money(performance.completedOperatingProfit - performance.financingInterest)} hint="Accrued completed income less operating expenses and financing interest" tone={performance.completedOperatingProfit - performance.financingInterest >= 0 ? "positive" : "negative"} />
                 <Detail label="Completed net income" value={money(performance.completedNetIncome)} hint={`${performance.completedRevenue > 0 ? ((performance.completedNetIncome / performance.completedRevenue) * 100).toFixed(1) : "0.0"}% after depreciation`} tone={completedNetIncomeTone} />
-                <Detail label="Completed cash flow" value={money(performance.completedCashFlow)} hint={`${performance.completedCashFlowMargin.toFixed(1)}% after loan payments`} tone={performance.completedCashFlow >= 0 ? "positive" : "negative"} />
-                <Detail label="Cash flow after loan payments" value={money(performance.cashFlow)} hint={`${performance.cashFlowMargin.toFixed(1)}% of booked revenue`} tone={cashFlowTone} />
-                <Detail label="Cash-flow margin" value={`${performance.cashFlowMargin.toFixed(1)}%`} hint="Cash flow as a share of booked revenue" tone={performance.cashFlowMargin >= 0 ? "positive" : "negative"} />
+                <Detail label="Completed cash-flow proxy" value={money(performance.completedCashFlow)} hint={`${performance.completedCashFlowMargin.toFixed(1)}% after modeled loan payments. Check Overview for posted transaction cash flow.`} tone={performance.completedCashFlow >= 0 ? "positive" : "negative"} />
+                <Detail label="Cash-flow proxy after modeled loan payments" value={money(performance.cashFlow)} hint={`${performance.cashFlowMargin.toFixed(1)}% of booked revenue. This is not an actual transaction total.`} tone={cashFlowTone} />
+                <Detail label="Estimated cash-flow margin" value={`${performance.cashFlowMargin.toFixed(1)}%`} hint="Cash-flow proxy as a share of booked revenue" tone={performance.cashFlowMargin >= 0 ? "positive" : "negative"} />
                 <Detail label="Rental distance" value={`${performance.rentalKm.toLocaleString()} km`} hint={`${Math.max(0, performance.rentalKm - performance.estimatedRentalKm).toLocaleString()} km recorded · ${performance.estimatedRentalKm.toLocaleString()} km estimated`} />
                 <Detail label="Estimated depreciation" value={money(performance.depreciation)} hint={`${performance.completedRentalDays} completed rental days`} />
               </div>

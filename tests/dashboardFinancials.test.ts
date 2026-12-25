@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { calculateDashboardFinancials, dashboardRentalValue, type DashboardTransaction, type RentalSwitchPriceTerm } from "../src/dashboardFinancials";
+import { insuranceBreakdownForDateRange } from "../src/insurancePlanning";
 import { dateInTimeZone } from "../src/businessDate";
 import { validateVehicleAssignments } from "../src/rentalAssignments";
 import type { Car, Expense, FleetAvailabilityBlock, Rental } from "../src/model";
@@ -34,7 +35,7 @@ const expense = (overrides: Partial<Expense> = {}): Expense => ({
 const tx = (type: string, amount_cents: number, source_type: "rental" | "expense" | "insurance", source_id: number, extra: Partial<DashboardTransaction> = {}): DashboardTransaction => ({
   transaction_date: "2026-12-20", type, amount_cents, source_type, source_id, vehicle_identification: 1, status: "posted", ...extra,
 });
-const calc = (options: { rentals?: Rental[]; expenses?: Expense[]; transactions?: DashboardTransaction[]; recognized?: { rental_identification: number; vehicle_identification: number; month: string; revenue_cents: number; posted_through_date?: string }[]; switchPriceTerms?: RentalSwitchPriceTerm[]; otherCashFlows?: { transaction_date: string; vehicle_identification: number | null; amount_cents: number }[]; availabilityBlocks?: FleetAvailabilityBlock[]; period?: string; today?: string; cancelled?: number[]; cars?: Car[]; vehicleFilter?: string; rentalValue?: (r: Rental) => number; insuranceCostForMonth?: (car: Car, month: string) => number } = {}) => calculateDashboardFinancials({
+const calc = (options: { rentals?: Rental[]; expenses?: Expense[]; transactions?: DashboardTransaction[]; recognized?: { rental_identification: number; vehicle_identification: number; month: string; revenue_cents: number; posted_through_date?: string }[]; switchPriceTerms?: RentalSwitchPriceTerm[]; otherCashFlows?: { transaction_date: string; vehicle_identification: number | null; amount_cents: number }[]; availabilityBlocks?: FleetAvailabilityBlock[]; period?: string; today?: string; cancelled?: number[]; cars?: Car[]; vehicleFilter?: string; rentalValue?: (r: Rental) => number; insuranceCostForMonth?: (car: Car, month: string) => number; insuranceBreakdownForDateRange?: (car: Car, startDate: string, endDate: string) => ReturnType<typeof insuranceBreakdownForDateRange>; insurancePremiums?: { vehicle_identification: number; effective_start: string; effective_end?: string | null; coverage_type?: "regular" | "pd_protect" }[] } = {}) => calculateDashboardFinancials({
   cars: options.cars || [car()], rentals: options.rentals || [rental()], expenses: options.expenses || [], transactions: options.transactions || [],
   recognizedRentalRevenue: options.recognized,
   switchPriceTerms: options.switchPriceTerms,
@@ -44,6 +45,8 @@ const calc = (options: { rentals?: Rental[]; expenses?: Expense[]; transactions?
   vehicleId: options.vehicleFilter || "all",
   rentalValue: options.rentalValue || ((r) => Number(r.direct_total_income || 0)),
   insuranceCostForMonth: options.insuranceCostForMonth,
+  insuranceBreakdownForDateRange: options.insuranceBreakdownForDateRange,
+  insurancePremiums: options.insurancePremiums,
 });
 
 test("dashboard keeps short-term revenue after retained deposits, reimbursements and mileage are calculated", () => {
@@ -522,8 +525,99 @@ test("principal reduces cash flow but not operating profit; incurred and payment
   assert.equal(result.principalPaidCents, 20_000);
   assert.equal(result.operatingExpenseCents, 19_000);
   assert.equal(result.interestExpenseCents, 3_000);
-  assert.equal(result.operatingProfitCents, 80_000);
+  assert.equal(result.operatingProfitCents, 83_000, "operating profit excludes financing interest");
   assert.equal(result.netCashFlowCents, -23_000);
+});
+
+test("effective-dated PD Protect replaces its matching monthly estimate in accrued P&L without booking scheduled cash", () => {
+  const syntheticCar = car(1);
+  const premium = {
+    vehicle_identification: 1,
+    effective_start: "2026-12-18",
+    effective_end: "2030-12-17",
+    coverage_type: "pd_protect" as const,
+    actual_monthly_premium_cents: 0,
+    total_policy_cost_cents: 286_200,
+    financing_term_months: 48,
+    total_cost_of_credit_cents: 72_287,
+    monthly_installment_cents: 7_521,
+  };
+  const scheduledEstimate = expense({
+    category: "Insurance — PD Protect replacement insurance",
+    date: "2026-12-18",
+    incurred_date: "2026-12-18",
+    amount: 75.21,
+    recurring_monthly: 1,
+    recurring_start_date: "2026-12-18",
+    treatment: "operating",
+  });
+  const result = calc({
+    rentals: [],
+    cars: [syntheticCar],
+    expenses: [scheduledEstimate],
+    period: "2026-12",
+    today: "2026-12-31",
+    insurancePremiums: [premium],
+    insuranceBreakdownForDateRange: (vehicle, startDate, endDate) => insuranceBreakdownForDateRange({
+      car: vehicle,
+      startDate,
+      endDate,
+      premiums: [premium],
+      expenses: [scheduledEstimate],
+    }),
+  });
+  assert.equal(result.expenseGroupsCents.insurance, 2_693, "only the policy premium accrual for Dec 18–31 is included");
+  assert.equal(result.interestExpenseCents, 680, "policy financing cost is separate from insurance premium expense");
+  assert.equal(result.operatingExpenseCents, 2_693);
+  assert.equal(result.forecastInsuranceScheduledCashCents, 7_278, "the 30-day forecast prorates the scheduled installment by January calendar days");
+  assert.equal(result.operatingPaidCents, 0, "without a payment transaction, the installment is not actual paid cash");
+});
+
+test("a recurring insurance amount is retained before a matching effective policy and replaced only during coverage overlap", () => {
+  const recurring = expense({
+    category: "Insurance — fixed",
+    date: "2026-01-01",
+    incurred_date: "2026-01-01",
+    amount: 100,
+    recurring_monthly: 1,
+    recurring_start_date: "2026-01-01",
+    recurring_end_date: "2026-12-31",
+  });
+  const separateRecurring = expense({
+    identification: 2,
+    category: "Insurance — fixed",
+    description: "Separate coverage premium",
+    date: "2026-01-01",
+    incurred_date: "2026-01-01",
+    amount: 50,
+    recurring_monthly: 1,
+    recurring_start_date: "2026-01-01",
+    recurring_end_date: "2026-12-31",
+  });
+  const premium = {
+    vehicle_identification: 1,
+    effective_start: "2026-12-18",
+    effective_end: "2026-12-31",
+    coverage_type: "regular" as const,
+    actual_monthly_premium_cents: 10_000,
+  };
+  const result = calc({
+    rentals: [],
+    cars: [car(1)],
+    expenses: [recurring, separateRecurring],
+    period: "all",
+    today: "2026-12-31",
+    insurancePremiums: [premium],
+    insuranceBreakdownForDateRange: (vehicle, startDate, endDate) => insuranceBreakdownForDateRange({
+      car: vehicle,
+      startDate,
+      endDate,
+      premiums: [premium],
+      expenses: [recurring, separateRecurring],
+    }),
+  });
+  assert.equal(result.expenseGroupsCents.insurance, 180_000, "the matching $100 monthly charge is replaced once and distinct $50 coverage remains");
+  assert.equal(result.operatingExpensesGrossCents, 180_000);
 });
 
 test("empty rental period still reports incurred expenses and finance cash payments", () => {

@@ -34,6 +34,7 @@ export function OverviewMetrics({ context }: { context: PageContext }) {
     period: context.month, today: context.today(), allThroughToday: context.allTimeBasis === "through-today",
     insuranceCostForMonth: context.insuranceCostForMonth,
     insuranceBreakdownForDateRange: context.insuranceBreakdownForDateRange,
+    insurancePremiums: context.insurancePremiums,
     vehicleId: context.vehicleFilter, rentalValue: (r) => dashboardRentalValue(r, context.rentalRevenue),
   });
   const selectedLabel = context.month === "all" ? "All time" : context.month;
@@ -107,12 +108,13 @@ export function OverviewMetrics({ context }: { context: PageContext }) {
     </section>
 
     <section className="panel financial-section">
-      <div className="panel-heading"><div><h3>Profit &amp; loss</h3><p>Accrual view by service / incurred date · loan principal is excluded from profit</p></div></div>
+      <div className="panel-heading"><div><h3>Profit &amp; loss</h3><p>Accrual and effective-dated policy view by service / incurred date · scheduled payments are not treated as paid; loan principal is excluded from profit</p></div></div>
       <div className="financial-lines">
         <div><strong>Revenue</strong><span>Earned rental revenue</span><b>{dollars(report.earnedCents)}</b><span>Other rental income</span><b>{dollars(report.otherRentalIncomeCents)}</b><span>Total earned revenue</span><b>{dollars(report.earnedCents + report.otherRentalIncomeCents)}</b></div>
-        <div><strong>Operating expenses</strong><span>Insurance</span><b>{dollars(report.expenseGroupsCents.insurance)}</b><span>Insurance reimbursements (credit)</span><b>−{dollars(report.insuranceReimbursementsCents)}</b><span>Maintenance and repairs</span><b>{dollars(report.expenseGroupsCents.maintenance)}</b><span>Cleaning</span><b>{dollars(report.expenseGroupsCents.cleaning)}</b><span>Charging</span><b>{dollars(report.expenseGroupsCents.charging)}</b><span>Licensing and registration</span><b>{dollars(report.expenseGroupsCents.licensing)}</b><span>Other operating expenses</span><b>{dollars(Math.max(0, report.operatingExpensesGrossCents - Object.values(report.expenseGroupsCents).reduce((a: number, b: number) => a + b, 0)))}</b><span>Total operating expenses (net of reimbursements)</span><b>{dollars(report.operatingExpenseCents)}</b></div>
-        <div><strong>Financing and result</strong><span>Loan interest expense</span><b>{dollars(report.interestExpenseCents)}</b><span>Loan principal repayments (excluded from profit)</span><b>{dollars(report.principalPaidCents)}</b><span>Finance payments awaiting principal / interest breakdown</span><b>{dollars(report.unclassifiedFinanceCents)}</b><span>Operating profit before depreciation</span><b>{dollars(report.operatingProfitCents)}</b><span>Depreciation expense (estimated)</span><b>{dollars(report.depreciationCents)}</b><span>Net operating result after depreciation</span><b>{dollars(report.netOperatingResultCents)}</b></div>
+        <div><strong>Operating expenses</strong><span>Gross insurance premiums, including policy accrual</span><b>{dollars(report.expenseGroupsCents.insurance)}</b><span>Contractual renter-covered insurance (credit, not necessarily received)</span><b>−{dollars(report.insuranceReimbursementsCents)}</b><span>Maintenance and repairs</span><b>{dollars(report.expenseGroupsCents.maintenance)}</b><span>Cleaning</span><b>{dollars(report.expenseGroupsCents.cleaning)}</b><span>Charging</span><b>{dollars(report.expenseGroupsCents.charging)}</b><span>Licensing and registration</span><b>{dollars(report.expenseGroupsCents.licensing)}</b><span>Other operating expenses</span><b>{dollars(Math.max(0, report.operatingExpensesGrossCents - Object.values(report.expenseGroupsCents).reduce((a: number, b: number) => a + b, 0)))}</b><span>Total operating expenses (net of contractual coverage)</span><b>{dollars(report.operatingExpenseCents)}</b></div>
+        <div><strong>Financing and result</strong><span>Loan and insurance financing interest expense</span><b>{dollars(report.interestExpenseCents)}</b><span>Loan principal repayments (excluded from profit)</span><b>{dollars(report.principalPaidCents)}</b><span>Finance payments awaiting principal / interest breakdown</span><b>{dollars(report.unclassifiedFinanceCents)}</b><span>Operating profit before interest and depreciation</span><b>{dollars(report.operatingProfitCents)}</b><span>Depreciation expense (estimated)</span><b>{dollars(report.depreciationCents)}</b><span>Net operating result after interest and depreciation</span><b>{dollars(report.netOperatingResultCents)}</b></div>
       </div>
+      {report.insurancePolicyReviewNotes.length > 0 && <p className="accounting-warning" role="status">Policy-based insurance amounts include estimates or items requiring review. They are not evidence of premium or installment payments. {report.insurancePolicyReviewNotes.join(" ")}</p>}
     </section>
 
     <section className="panel financial-section">
@@ -122,8 +124,8 @@ export function OverviewMetrics({ context }: { context: PageContext }) {
 
     <section className="panel financial-section">
       <div className="panel-heading"><div><h3>Vehicle economics</h3><p>Current balance and lifetime-to-date principal reduction, with period depreciation above</p></div></div>
-      <div className="table-wrap"><table><thead><tr><th>Vehicle</th><th>Market value</th><th>Loan principal outstanding</th><th>Principal repaid</th><th>Monthly earned</th><th>Daily / weekly earned</th><th>Net operating result (estimate)</th></tr></thead><tbody>
-        {report.vehicleEconomics.map(({ car, vehicleValueCents, loanBalanceCents, principalRepaidCents, monthlyRevenueCents, shortTermRevenueCents, operatingProfitCents }: any) => <tr key={car.identification}><td>{car.name || car.make_model}</td><td>{dollars(vehicleValueCents)}</td><td>{dollars(loanBalanceCents)}</td><td>{dollars(principalRepaidCents)}</td><td>{dollars(monthlyRevenueCents)}</td><td>{dollars(shortTermRevenueCents)}</td><td>{dollars(operatingProfitCents)}</td></tr>)}
+      <div className="table-wrap"><table><thead><tr><th>Vehicle</th><th>Market value</th><th>Loan principal outstanding</th><th>Principal repaid</th><th>Monthly earned</th><th>Daily / weekly earned</th><th>Net result after interest and depreciation (estimate)</th></tr></thead><tbody>
+        {report.vehicleEconomics.map(({ car, vehicleValueCents, loanBalanceCents, principalRepaidCents, monthlyRevenueCents, shortTermRevenueCents, netOperatingResultCents }: any) => <tr key={car.identification}><td>{car.name || car.make_model}</td><td>{dollars(vehicleValueCents)}</td><td>{dollars(loanBalanceCents)}</td><td>{dollars(principalRepaidCents)}</td><td>{dollars(monthlyRevenueCents)}</td><td>{dollars(shortTermRevenueCents)}</td><td>{dollars(netOperatingResultCents)}</td></tr>)}
       </tbody></table></div>
     </section>
 

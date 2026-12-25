@@ -47,6 +47,9 @@ export type MonthlyInsuranceBreakdown = {
   pdProtectGross: number;
   pdProtectFinancingCost: number;
   pdProtectScheduledCash: number;
+  policyBackedGross: number;
+  policyBackedRenterCovered: number;
+  policyBackedFinancingCost: number;
   gross: number;
   renterCovered: number;
   netBusiness: number;
@@ -92,6 +95,9 @@ export function insuranceBreakdownForDateRange(input: {
   let pdProtectGross = 0;
   let pdProtectFinancingCost = 0;
   let pdProtectScheduledCash = 0;
+  let policyBackedGross = 0;
+  let policyBackedRenterCovered = 0;
+  let policyBackedFinancingCost = 0;
   let renterCovered = 0;
   let provisional = false;
   let regularSource: MonthlyInsuranceBreakdown["regularSource"] = "default";
@@ -103,6 +109,8 @@ export function insuranceBreakdownForDateRange(input: {
   for (let date = input.startDate; date <= input.endDate; date = dayAfter(date)) {
     const month = monthOf(date);
     const daysThisMonth = daysInMonth(month);
+    let policyRegularGrossForDate = 0;
+    let policyBackedGrossForDate = 0;
     const activePremiums = vehiclePremiums
       .filter((row) => !row.coverage_type || row.coverage_type === "regular")
       .filter((row) => row.effective_start <= date && (!row.effective_end || row.effective_end >= date))
@@ -122,7 +130,9 @@ export function insuranceBreakdownForDateRange(input: {
 
     if (activePremiums.length) {
       const chosen = activePremiums[0];
-      regularGross += Number(chosen.actual_monthly_premium_cents || 0) / 100 / daysThisMonth;
+      policyRegularGrossForDate = Number(chosen.actual_monthly_premium_cents || 0) / 100 / daysThisMonth;
+      regularGross += policyRegularGrossForDate;
+      policyBackedGrossForDate += policyRegularGrossForDate;
       regularSource = "policy";
       provisional ||= /\bprovisional\b|\b(?:unverified|pending) (?:premium|insurance amount)\b/i.test(chosen.notes || "");
       if (activePremiums.length > 1) reviewNotes.add("Overlapping policy premium records exist. The latest effective record is used once.");
@@ -148,8 +158,12 @@ export function insuranceBreakdownForDateRange(input: {
       const policyMonthly = hasContractTotals ? policyCostCents / 100 / termMonths : Number(chosen.actual_monthly_premium_cents || 0) / 100;
       const financingMonthly = hasContractTotals ? creditCostCents / 100 / termMonths : 0;
       const scheduledMonthly = Number(chosen.monthly_installment_cents ?? chosen.actual_monthly_premium_cents ?? 0) / 100;
-      pdProtectGross += policyMonthly / daysThisMonth;
-      pdProtectFinancingCost += financingMonthly / daysThisMonth;
+      const policyDaily = policyMonthly / daysThisMonth;
+      const financingDaily = financingMonthly / daysThisMonth;
+      pdProtectGross += policyDaily;
+      policyBackedGrossForDate += policyDaily;
+      pdProtectFinancingCost += financingDaily;
+      policyBackedFinancingCost += financingDaily;
       pdProtectScheduledCash += scheduledMonthly / daysThisMonth;
       provisional ||= /\bprovisional\b|\b(?:unverified|pending) (?:premium|insurance amount)\b/i.test(chosen.notes || "");
       if (activePdPremiums.length > 1) reviewNotes.add("Overlapping PD Protect policy records exist. The latest effective record is used once.");
@@ -176,15 +190,20 @@ export function insuranceBreakdownForDateRange(input: {
     // A renter/direct record represents only its recorded period amount. Do not
     // silently extend one payment across the full premium or a longer period.
     renterCovered += directOrContractualCoverage;
+    policyBackedGross += policyBackedGrossForDate;
+    policyBackedRenterCovered += Math.min(policyRegularGrossForDate, directOrContractualCoverage);
   }
 
   regularGross = roundMoney(regularGross);
   pdProtectGross = roundMoney(pdProtectGross);
   pdProtectFinancingCost = roundMoney(pdProtectFinancingCost);
   pdProtectScheduledCash = roundMoney(pdProtectScheduledCash);
+  policyBackedGross = roundMoney(policyBackedGross);
+  policyBackedRenterCovered = roundMoney(policyBackedRenterCovered);
+  policyBackedFinancingCost = roundMoney(policyBackedFinancingCost);
   const gross = roundMoney(regularGross + pdProtectGross);
   const covered = roundMoney(Math.min(regularGross, renterCovered));
-  return { regularGross, pdProtectGross, pdProtectFinancingCost, pdProtectScheduledCash, gross, renterCovered: covered, netBusiness: Math.max(0, roundMoney(gross - covered)), provisional, regularSource, reviewNotes: [...reviewNotes] };
+  return { regularGross, pdProtectGross, pdProtectFinancingCost, pdProtectScheduledCash, policyBackedGross, policyBackedRenterCovered, policyBackedFinancingCost, gross, renterCovered: covered, netBusiness: Math.max(0, roundMoney(gross - covered)), provisional, regularSource, reviewNotes: [...reviewNotes] };
 }
 
 export function monthlyInsuranceBreakdown(input: {

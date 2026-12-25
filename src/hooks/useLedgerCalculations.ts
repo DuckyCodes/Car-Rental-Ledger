@@ -764,10 +764,10 @@ export function useLedgerCalculations({
     (s, r) => s + rentalDepreciationForSelectedPeriod(r),
     0,
   );
-  const operatingProfit = revenue - monthExpenses;
+  const operatingProfit = revenue - monthExpenses + automaticInterest + insuranceFinancingCost;
   const cashProfitBeforePrincipal =
     completedRevenue + completedInsuranceReimbursements + insuranceReimbursementCashForSelectedPeriod(performanceCars.map(car=>car.identification)) - (cashExpenses - principal);
-  const profit = operatingProfit - estimatedDep;
+  const profit = operatingProfit - automaticInterest - insuranceFinancingCost - estimatedDep;
   // Cash flow is a booking forecast for the selected period: include active
   // and future bookings alongside the cash expenses allocated to that period.
   const cashFlow = revenue + insuranceReimbursements - cashExpenses;
@@ -841,16 +841,15 @@ export function useLedgerCalculations({
       (sum, rental) => sum + rentalRevenueForSelectedPeriod(rental),
       0,
     );
-    const grossOperatingCosts =
-      loan.interest +
-      insuranceFinancingCost +
+    const operatingCosts =
       otherOperatingCosts +
       insuranceGross +
       carRentals.reduce(
         (sum, rental) => sum + rentalPlatformCosts(rental),
         0,
       );
-    const operatingCosts = netInsuranceCost(grossOperatingCosts, insuranceCoverageReimbursements);
+    const netOperatingCosts = netInsuranceCost(operatingCosts, insuranceCoverageReimbursements);
+    const financingInterest = loan.interest + insuranceFinancingCost;
     const principal = carExpenses
       .filter(
         (expense) =>
@@ -898,20 +897,20 @@ export function useLedgerCalculations({
       (sum, rental) => sum + rentalDepreciationForSelectedPeriod(rental),
       0,
     );
-    const operatingProfit = revenue - operatingCosts;
-    const completedOperatingProfit = completedRevenue - operatingCosts;
+    const operatingProfit = revenue - netOperatingCosts;
+    const completedOperatingProfit = completedRevenue - netOperatingCosts;
     const cashInsurance=insuranceCashPaidForSelectedPeriod([car.identification]);
     const cashExpenses = loan.interest + otherOperatingCosts + carRentals.reduce((sum,rental)=>sum+rentalPlatformCosts(rental),0) + cashInsurance + principal;
     const completedCashFlow =
       completedRevenue + completedInsuranceReimbursements + insuranceReimbursementCashForSelectedPeriod([car.identification]) - cashExpenses;
-    const estimatedProfit = operatingProfit - depreciation;
+    const estimatedProfit = operatingProfit - financingInterest - depreciation;
     const currentLoanBalance = isCustomMonthRange ? loanStateThroughMonth(car, selectedPeriodEndMonth).balance : loanBalance(car);
     return {
       car,
       bookings: carRentals.length,
       revenue,
       completedRevenue,
-      operatingCosts,
+      operatingCosts: netOperatingCosts,
       operatingProfit,
       operatingMargin: revenue > 0 ? (operatingProfit / revenue) * 100 : 0,
       completedOperatingProfit,
@@ -964,7 +963,8 @@ export function useLedgerCalculations({
       currentOdometer: totalVehicleKilometres(car),
       depreciation,
       completedDepreciation,
-      completedNetIncome: completedOperatingProfit - completedDepreciation,
+      completedNetIncome: completedOperatingProfit - financingInterest - completedDepreciation,
+      financingInterest,
       estimatedProfit,
       profitMargin: revenue > 0 ? (estimatedProfit / revenue) * 100 : 0,
       utilization: (rentalDays / performancePeriodDays) * 100,

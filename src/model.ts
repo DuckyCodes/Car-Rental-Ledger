@@ -104,6 +104,7 @@ export type VehiclePerformance = {
   operatingCosts: number;
   operatingProfit: number;
   operatingMargin: number;
+  financingInterest: number;
   completedOperatingProfit: number;
   completedOperatingMargin: number;
   cashExpenses: number;

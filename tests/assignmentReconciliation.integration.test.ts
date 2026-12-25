@@ -64,6 +64,28 @@ test("assignment reconciliation previews, rejects stale/blocked edits, appends i
     assert.equal(result.status, 200, JSON.stringify(result.value));
     return Number(result.value.identification);
   };
+  const current = new Date();
+  const monthStart = new Date(Date.UTC(current.getUTCFullYear(), current.getUTCMonth(), 1)).toISOString().slice(0, 10);
+  const nextMonth = new Date(Date.UTC(current.getUTCFullYear(), current.getUTCMonth() + 1, 1)).toISOString().slice(0, 10);
+  const monthDays = (Date.parse(`${nextMonth}T00:00:00Z`) - Date.parse(`${monthStart}T00:00:00Z`)) / 86_400_000;
+  const switchDay = `${monthStart.slice(0, 8)}18`;
+  const partialMonthRental = await createRental("Partial-month synthetic switch", monthStart, nextMonth);
+  const partialMonthPreview = await send(`/api/rentals/${partialMonthRental}/assignment-reconciliation/preview`, "POST", {
+    vehicle_assignments_json: JSON.stringify([
+      { vehicle_identification: car1, start_date: monthStart, end_date: switchDay },
+      { vehicle_identification: car2, start_date: switchDay, end_date: nextMonth },
+    ]),
+  });
+  assert.equal(partialMonthPreview.status, 200, JSON.stringify(partialMonthPreview.value));
+  const throughDate = String(partialMonthPreview.value.through_date);
+  const elapsedDays = Math.max(0, Math.min(monthDays, (Date.parse(`${throughDate}T00:00:00Z`) - Date.parse(`${monthStart}T00:00:00Z`)) / 86_400_000 + 1));
+  const expectedAccrued = Math.round(100_000 * elapsedDays / monthDays);
+  const replacementElapsedDays = Math.max(0, Math.min(elapsedDays, (Date.parse(`${throughDate}T00:00:00Z`) - Date.parse(`${switchDay}T00:00:00Z`)) / 86_400_000 + 1));
+  const expectedReplacementShare = elapsedDays ? Math.floor(expectedAccrued * replacementElapsedDays / elapsedDays) : 0;
+  const partialRows = partialMonthPreview.value.by_month.filter((row: any) => row.month === monthStart.slice(0, 7) && row.vehicle_identification != null);
+  assert.equal(partialRows.find((row: any) => row.vehicle_identification === car1)?.target_revenue_cents, expectedAccrued - expectedReplacementShare);
+  assert.equal(partialRows.find((row: any) => row.vehicle_identification === car2)?.target_revenue_cents || 0, expectedReplacementShare,
+    "a vehicle switch receives revenue only for its elapsed assigned service days");
   const rental1 = await createRental("First synthetic renter", "2026-01-01", "2026-01-11");
   const proposed1 = JSON.stringify([
     { vehicle_identification: car1, start_date: "2026-01-01", end_date: "2026-01-06" },

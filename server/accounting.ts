@@ -563,7 +563,15 @@ function rentalRevenueTargetsByMonthVehicle(
       const nextMonth = new Date(Date.UTC(year, monthNumber, 1)).toISOString().slice(0, 10);
       const monthOverlaps = overlaps.map((row) => {
         const start = row.start > monthStart ? row.start : monthStart;
-        const end = row.end < nextMonth ? row.end : nextMonth;
+        // `value` is already accrued only through `throughDate`. Allocate that
+        // partial-month amount only over assignment service days that have
+        // elapsed. Using the complete calendar month gives future assignment
+        // days a share of revenue that has not yet been earned.
+        const earnedThroughExclusive = throughDate < nextMonth
+          ? (throughDate < serviceEnd ? new Date(Date.parse(`${throughDate}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10) : nextMonth)
+          : nextMonth;
+        const monthEndExclusive = row.end < nextMonth ? row.end : nextMonth;
+        const end = monthEndExclusive < earnedThroughExclusive ? monthEndExclusive : earnedThroughExclusive;
         if (serviceStart === serviceEnd && row.assignment.start_date === serviceStart && row.assignment.end_date === serviceEnd && monthStart <= serviceStart && serviceStart < nextMonth) return 1;
         return Math.max(0, (Date.parse(`${end}T00:00:00Z`) - Date.parse(`${start}T00:00:00Z`)) / 86_400_000);
       });
