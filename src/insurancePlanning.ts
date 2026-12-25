@@ -163,22 +163,19 @@ export function insuranceBreakdownForDateRange(input: {
     }
 
     const activeCoverageRecords = vehicleRecords.filter((record) => record.period_start <= date && record.period_end >= date);
-    const hasDirectRenterCoverage = activeCoverageRecords.some((record) => record.responsibility === "renter");
     const directOrContractualCoverage = activeCoverageRecords
       .reduce((sum, record) => {
-        if (record.responsibility === "renter") return sum;
-        const amountCents = Number(record.reimbursement_expected_cents || 0);
+        const amountCents = record.responsibility === "renter"
+          ? Number(record.amount_cents || 0)
+          : Number(record.reimbursement_expected_cents || 0);
         const periodDays = Math.max(1, Math.floor((dateValue(record.period_end) - dateValue(record.period_start)) / 86_400_000) + 1);
         return sum + amountCents / 100 / periodDays;
       }, 0);
     // These insurance records describe regular policy coverage. PD Protect remains
     // an owner cost unless a separate record explicitly says the renter covers it.
-    const regularDailyCost = activePremiums.length
-      ? Number(activePremiums[0].actual_monthly_premium_cents || 0) / 100 / daysThisMonth
-      : usableRegularExpensesAfterDedupe.length
-        ? uniqueAmounts(usableRegularExpensesAfterDedupe.filter((expense) => expense.recurring_monthly)).reduce((sum, amount) => sum + amount / daysThisMonth, 0) + uniqueAmounts(usableRegularExpensesAfterDedupe.filter((expense) => !expense.recurring_monthly)).reduce((sum, amount) => sum + amount, 0)
-        : (!car.purchase_date || date >= car.purchase_date) ? (Number(car.personal_insurance_monthly) > 0 ? Number(car.personal_insurance_monthly) : DEFAULT_REGULAR_INSURANCE_MONTHLY) / daysThisMonth : 0;
-    renterCovered += hasDirectRenterCoverage ? regularDailyCost : directOrContractualCoverage;
+    // A renter/direct record represents only its recorded period amount. Do not
+    // silently extend one payment across the full premium or a longer period.
+    renterCovered += directOrContractualCoverage;
   }
 
   regularGross = roundMoney(regularGross);

@@ -53,7 +53,7 @@ test("Keemper direct ICBC coverage reduces only regular insurance during the ass
   const result = insuranceBreakdownForDateRange({
     car: car({ identification: 4 }), startDate: "2026-12-18", endDate: "2027-02-28",
     premiums: [{ vehicle_identification: 4, effective_start: "2026-12-18", effective_end: "2027-12-17", actual_monthly_premium_cents: cents(357), notes: "Policy premium equivalent" }],
-    records: [{ vehicle_identification: 4, period_start: "2026-12-18", period_end: "2027-02-28", responsibility: "renter", amount_cents: cents(4284 * 73 / 365) }],
+    records: [{ vehicle_identification: 4, period_start: "2026-12-18", period_end: "2027-02-28", responsibility: "renter", amount_cents: 87523 }],
   });
   assert.equal(result.gross, 1066.58);
   assert.equal(result.renterCovered, 875.23);
@@ -61,6 +61,17 @@ test("Keemper direct ICBC coverage reduces only regular insurance during the ass
   assert.ok(result.renterCovered > 0);
   assert.equal(result.renterCovered, result.regularGross);
   assert.equal(result.netBusiness, Math.round((result.gross - result.renterCovered) * 100) / 100);
+});
+
+test("renter-direct insurance offsets only its recorded amount and period", () => {
+  const result = insuranceBreakdownForDateRange({
+    car: car({ identification: 2 }), startDate: "2027-01-01", endDate: "2027-01-31",
+    premiums: [{ vehicle_identification: 2, effective_start: "2026-12-01", effective_end: null, actual_monthly_premium_cents: cents(403.09) }],
+    records: [{ vehicle_identification: 2, period_start: "2027-01-01", period_end: "2027-02-28", responsibility: "renter", amount_cents: 35301 }],
+  });
+  assert.equal(result.regularGross, 403.09);
+  assert.equal(result.renterCovered, 185.48);
+  assert.equal(result.netBusiness, 295.66);
 });
 
 test("Grey provisional change preserves old rate and switches without adding both premiums", () => {
