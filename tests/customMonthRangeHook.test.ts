@@ -70,9 +70,9 @@ test("whole-month range reconciles service allocation, recurring costs, insuranc
   assert.equal(range.revenue, range.vehiclePerformanceFor(car).revenue + range.vehiclePerformanceFor(switchedCar).revenue);
   assert.equal(range.monthKm, range.vehiclePerformanceFor(car).rentalKm + range.vehiclePerformanceFor(switchedCar).rentalKm);
   assert.equal(range.monthExpenses, range.vehiclePerformanceFor(car).operatingCosts + range.vehiclePerformanceFor(switchedCar).operatingCosts);
-  assert.equal(range.operatingProfit, range.vehiclePerformanceFor(car).operatingProfit + range.vehiclePerformanceFor(switchedCar).operatingProfit);
-  assert.equal(range.estimatedDep, range.vehiclePerformanceFor(car).depreciation + range.vehiclePerformanceFor(switchedCar).depreciation);
-  assert.equal(range.profit, range.vehiclePerformanceFor(car).estimatedProfit + range.vehiclePerformanceFor(switchedCar).estimatedProfit);
+  assert.equal(Math.round(range.operatingProfit * 100), Math.round((range.vehiclePerformanceFor(car).operatingProfit + range.vehiclePerformanceFor(switchedCar).operatingProfit) * 100));
+  assert.equal(Math.round(range.estimatedDep * 100), Math.round((range.vehiclePerformanceFor(car).depreciation + range.vehiclePerformanceFor(switchedCar).depreciation) * 100));
+  assert.equal(Math.round(range.profit * 100), Math.round((range.vehiclePerformanceFor(car).estimatedProfit + range.vehiclePerformanceFor(switchedCar).estimatedProfit) * 100));
   assert.equal(range.vehiclePerformanceFor(car).estimatedRentalKm,
     january.vehiclePerformanceFor(car).estimatedRentalKm + february.vehiclePerformanceFor(car).estimatedRentalKm);
   assert.equal(range.vehiclePerformanceFor(switchedCar).estimatedRentalKm,
@@ -98,5 +98,5 @@ test("vehicle-owned loan, insurance, and recurring costs stay with their vehicle
   assert.equal(rentalVehicle.loanBalance, 0);
   assert.equal(rentalVehicle.principal, 0);
   assert.ok(originalVehicle.operatingCosts >= 140, "car 1 retains its monthly insurance and assigned recurring cost");
-  assert.equal(rentalVehicle.operatingCosts, 0, "car 2 does not inherit car 1 ownership costs from the rental swap");
+  assert.equal(rentalVehicle.operatingCosts, 415.87, "car 2 retains only its own fleet-default insurance after the rental swap");
 });

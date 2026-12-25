@@ -52,6 +52,8 @@ type Props = {
   expenseAmountForPeriod: (expense: Expense, period: string) => number;
   isManualFinanceEntry: (expense: Expense) => boolean;
   insuranceCostForSelectedPeriod: (car: Car) => number;
+  insuranceGrossCostForSelectedPeriod?: (car: Car) => number;
+  renterCoveredInsuranceForSelectedPeriod?: (car: Car) => number;
   automaticLoanBreakdownForSelectedPeriod: (car: Car) => { payment: number; principal: number; interest: number };
   assignmentMileageReviewRows?: VehicleReportMileageReview[];
   showCalculation: (details: CalculationDetails) => void;
@@ -74,6 +76,8 @@ export function VehicleReportTable({
   expenseAmountForPeriod,
   isManualFinanceEntry,
   insuranceCostForSelectedPeriod,
+  insuranceGrossCostForSelectedPeriod,
+  renterCoveredInsuranceForSelectedPeriod,
   automaticLoanBreakdownForSelectedPeriod,
   assignmentMileageReviewRows = [],
   showCalculation,
@@ -118,7 +122,9 @@ export function VehicleReportTable({
               (sum, rental) => sum + rentalPlatformCosts(rental),
               0,
             );
-            const insurance = insuranceCostForSelectedPeriod(car);
+            const insuranceGross = insuranceGrossCostForSelectedPeriod?.(car) ?? insuranceCostForSelectedPeriod(car);
+            const renterCovered = renterCoveredInsuranceForSelectedPeriod?.(car) ?? 0;
+            const insurance = Math.max(0, insuranceGross - renterCovered);
             const reimbursements = carExpenses
               .filter(isInsuranceReimbursement)
               .reduce(
@@ -144,7 +150,7 @@ export function VehicleReportTable({
               .reduce(
                 (sum, expense) =>
                   sum + expenseAmountForPeriod(expense, calculationPeriod),
-                loan.interest + platformCosts + insurance,
+                loan.interest + platformCosts + insuranceGross - renterCovered,
               ) - reimbursements;
             const principal = carExpenses
               .filter(
@@ -182,7 +188,7 @@ export function VehicleReportTable({
               <tr key={car.identification}>
                 <td><strong>{car.name}</strong></td>
                 <td>{money(revenue)}</td>
-                <td>{money(operatingCosts)}</td>
+                <td>{money(operatingCosts)}<small className="cell-sub">Insurance gross {money(insuranceGross)} · renter-covered {money(renterCovered)} · net business {money(insurance)}</small></td>
                 <td>{money(principal)}</td>
                 <td>
                   <strong>{rentalKm.toLocaleString()} km</strong>
@@ -209,7 +215,9 @@ export function VehicleReportTable({
                           "Rental revenue − operating costs − estimated depreciation = estimated profit",
                         items: [
                           { label: "Rental revenue", value: money(revenue) },
-                          { label: "Insurance", value: money(insurance) },
+                          { label: "Gross insurance estimate", value: money(insuranceGross) },
+                          { label: "Renter-covered insurance", value: money(renterCovered) },
+                          { label: "Net business insurance estimate", value: money(insurance) },
                           { label: "Insurance reimbursements", value: money(reimbursements) },
                           { label: "Other operating costs", value: money(otherOperatingCosts) },
                           { label: "Loan interest", value: money(loan.interest) },

@@ -794,6 +794,8 @@ export function ReportsPage({ context }: { context: PageContext }) {
         expenseAmountForPeriod={expenseAmountForPeriod}
         isManualFinanceEntry={isManualFinanceEntry}
         insuranceCostForSelectedPeriod={insuranceCostForSelectedPeriod}
+        insuranceGrossCostForSelectedPeriod={context.insuranceGrossCostForSelectedPeriod}
+        renterCoveredInsuranceForSelectedPeriod={context.renterCoveredInsuranceForSelectedPeriod}
         automaticLoanBreakdownForSelectedPeriod={automaticLoanBreakdownForSelectedPeriod}
         assignmentMileageReviewRows={selectedMileageReviewRows}
         showCalculation={showCalculation}

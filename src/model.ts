@@ -4,6 +4,7 @@ export type DepreciationModel = "mileage" | "declining_balance";
 export type Car = {
   identification: number;
   name: string;
+  vin?: string;
   make_model: string;
   trim: string;
   province: string;

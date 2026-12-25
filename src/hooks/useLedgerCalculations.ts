@@ -6,11 +6,9 @@ import { monthKeysInclusive, monthRangeBounds, sumMonthlyLoanFlows, sumMonthlyVa
 import { today, money, num, dateDiff, monthKey } from "../model";
 import type { Car, Rental, Expense, Valuation } from "../model";
 import { calculateMonthlyContractTotal, calculateShortTermPrice } from "../rentalModels";
+import { insuranceBreakdownForDateRange as calculateInsuranceBreakdownForDateRange, type MonthlyInsuranceBreakdown, type VehicleInsurancePremium } from "../insurancePlanning";
 import {
-  insuranceCostForPeriod as calculateInsuranceCostForPeriod,
-  monthlyInsuranceCompanyCost,
   insuranceReimbursementsForPeriod,
-  insuranceReimbursementsForCoverageMonth as calculateInsuranceReimbursementsForCoverageMonth,
   insuranceReceiptsForCashMonth,
   isInsuranceExpense,
   isInsuranceReimbursement,
@@ -35,6 +33,7 @@ type Inputs = {
   insuranceRecords: any[];
   insuranceReimbursementTransactions: any[];
   insuranceCashPayments: any[];
+  insurancePremiums?: VehicleInsurancePremium[];
   valuations: Valuation[];
   month: string;
   customMonthRange?: MonthRange | null;
@@ -52,6 +51,7 @@ export function useLedgerCalculations({
   insuranceRecords,
   insuranceReimbursementTransactions,
   insuranceCashPayments,
+  insurancePremiums = [],
   valuations,
   month,
   customMonthRange = null,
@@ -332,34 +332,33 @@ export function useLedgerCalculations({
             (expense) =>
               expense.vehicle_identification === vehicleIdentification &&
               isInsuranceExpense(expense),
-          ) || insuranceRecords.some((record) => Number(record.vehicle_identification) === vehicleIdentification)),
+          ) || insuranceRecords.some((record) => Number(record.vehicle_identification) === vehicleIdentification) || insurancePremiums.some((premium) => Number(premium.vehicle_identification) === vehicleIdentification)),
     );
   };
-  const automaticInsuranceCostForMonth = (c: Car, monthKeyValue: string) => {
-    const personalMonthly = num(c.personal_insurance_monthly),
-      personalDaily = personalMonthly / daysInMonth(monthKeyValue),
-      commercialDaily = num(c.commercial_insurance_daily);
-    const commercialRentalDays = performanceRentals
-      .filter((r) => r.vehicle_identification === c.identification && Boolean(r.commercial_insurance_used))
-      .reduce((sum, r) => sum + rentalDaysInMonth(r, monthKeyValue), 0);
-    return Math.max(
-      0,
-      personalMonthly +
-        commercialRentalDays * (commercialDaily - personalDaily),
-    );
+  const insuranceBreakdownForMonth = (c: Car, monthKeyValue: string) => {
+    const [year, monthNumber] = monthKeyValue.split("-").map(Number);
+    return insuranceBreakdownForDateRange(c, `${monthKeyValue}-01`, new Date(Date.UTC(year, monthNumber, 0)).toISOString().slice(0, 10));
   };
-  const insuranceCostForMonth = (c: Car, monthKeyValue: string) => {
-    const fallback=calculateInsuranceCostForPeriod(
-      expenses,
-      c,
-      monthKeyValue,
-      automaticInsuranceCostForMonth(c, monthKeyValue),
-      expenseAppliesToMonth,
-      expenseAmountForPeriod,
-      monthKeyValue,
-    );
-    return monthlyInsuranceCompanyCost(insuranceRecords,c.identification,monthKeyValue,fallback);
+  const calculateInsuranceBreakdownForDates = (c: Car, startDate: string, endDate: string): MonthlyInsuranceBreakdown => {
+    const base = calculateInsuranceBreakdownForDateRange({ car: c, startDate, endDate, premiums: insurancePremiums, records: insuranceRecords, expenses });
+    if (base.regularSource !== "default" && base.regularSource !== "vehicle") return base;
+    const personalMonthly = num(c.personal_insurance_monthly) || 337.82;
+    const personalDaily = personalMonthly * 12 / 365;
+    const commercialDaily = num(c.commercial_insurance_daily);
+    let commercialRentalDays = 0;
+    for (let date = startDate; date <= endDate; date = new Date(Date.parse(`${date}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10)) {
+      if (performanceRentals.some((r) => r.vehicle_identification === c.identification && Boolean(r.commercial_insurance_used) && r.start_date <= date && date < r.end_date)) commercialRentalDays++;
+    }
+    const commercialAdjustment = commercialRentalDays * (commercialDaily - personalDaily);
+    if (commercialAdjustment <= 0) return base;
+    const regularGross = base.regularGross + commercialAdjustment;
+    const gross = regularGross + base.pdProtectGross;
+    return { ...base, regularGross, gross, renterCovered: Math.min(gross, base.renterCovered), netBusiness: Math.max(0, gross - base.renterCovered) };
   };
+  const insuranceBreakdownForDateRange = (c: Car, startDate: string, endDate: string) => calculateInsuranceBreakdownForDates(c, startDate, endDate);
+  const insuranceCostForMonth = (c: Car, monthKeyValue: string) => insuranceBreakdownForMonth(c, monthKeyValue).netBusiness;
+  const insuranceGrossCostForMonth = (c: Car, monthKeyValue: string) => insuranceBreakdownForMonth(c, monthKeyValue).gross;
+  const renterCoveredInsuranceForMonth = (c: Car, monthKeyValue: string) => insuranceBreakdownForMonth(c, monthKeyValue).renterCovered;
   const insuranceReimbursementCashForMonth=(carIds:number[],monthKeyValue:string)=>insuranceReceiptsForCashMonth(insuranceReimbursementTransactions,carIds,monthKeyValue,today());
   const insuranceCashPaidForMonth=(carIds:number[],monthKeyValue:string)=>insuranceCashPayments
     .filter((payment)=>carIds.includes(Number(payment.vehicle_identification))&&(monthKeyValue==='all'?payment.transaction_date<=today():String(payment.transaction_date).slice(0,7)===monthKeyValue))
@@ -367,22 +366,24 @@ export function useLedgerCalculations({
   const insuranceCostForCoveragePeriods=(carIds:number[],monthKeyValue:string)=>insuranceRecords
     .filter((record)=>carIds.includes(Number(record.vehicle_identification))&&record.responsibility!=='renter'&&(monthKeyValue==='all'?record.period_start<=today():String(record.period_start).slice(0,7)===monthKeyValue))
     .reduce((sum,record)=>sum+Number(record.amount_cents||0)/100,0);
-  const insuranceReimbursementsForCoveragePeriods=(carIds:number[],monthKeyValue:string)=>calculateInsuranceReimbursementsForCoverageMonth(insuranceReimbursementTransactions,carIds,monthKeyValue,today());
   const automaticLoanBreakdownForSelectedPeriod = (c: Car) => isCustomMonthRange
     ? sumMonthlyLoanFlows(customRangeMonths, (key) => automaticLoanBreakdownForMonth(c, key))
     : month === "all" ? automaticLoanBreakdownThroughToday(c) : automaticLoanBreakdownForMonth(c, month);
   const insuranceCostForSelectedPeriod = (c: Car) => isCustomMonthRange
     ? sumMonthlyValues(customRangeMonths, (key) => insuranceCostForMonth(c, key))
     : month === "all" ? insuranceCostThroughToday(c) : insuranceCostForMonth(c, month);
+  const insuranceGrossCostForSelectedPeriod = (c: Car) => isCustomMonthRange
+    ? sumMonthlyValues(customRangeMonths, (key) => insuranceGrossCostForMonth(c, key))
+    : month === "all" ? monthKeysBetween(monthKey(c.purchase_date || allTimeEndMonth + "-01"), allTimeEndMonth).reduce((sum, key) => sum + insuranceGrossCostForMonth(c, key), 0) : insuranceGrossCostForMonth(c, month);
+  const renterCoveredInsuranceForSelectedPeriod = (c: Car) => isCustomMonthRange
+    ? sumMonthlyValues(customRangeMonths, (key) => renterCoveredInsuranceForMonth(c, key))
+    : month === "all" ? monthKeysBetween(monthKey(c.purchase_date || allTimeEndMonth + "-01"), allTimeEndMonth).reduce((sum, key) => sum + renterCoveredInsuranceForMonth(c, key), 0) : renterCoveredInsuranceForMonth(c, month);
   const insuranceReimbursementCashForSelectedPeriod = (carIds: number[]) => isCustomMonthRange
     ? sumMonthlyValues(customRangeMonths, (key) => insuranceReimbursementCashForMonth(carIds, key))
     : insuranceReimbursementCashForMonth(carIds, month);
   const insuranceCashPaidForSelectedPeriod = (carIds: number[]) => isCustomMonthRange
     ? sumMonthlyValues(customRangeMonths, (key) => insuranceCashPaidForMonth(carIds, key))
     : insuranceCashPaidForMonth(carIds, month);
-  const insuranceReimbursementsForCoverageSelectedPeriod = (carIds: number[]) => isCustomMonthRange
-    ? sumMonthlyValues(customRangeMonths, (key) => insuranceReimbursementsForCoveragePeriods(carIds, key))
-    : insuranceReimbursementsForCoveragePeriods(carIds, month);
   const loanConfigured = isLoanConfigured;
   const loanScheduleSummary = (c: Car) => {
     const contractual = loanContractualSummary(c);
@@ -587,14 +588,14 @@ export function useLedgerCalculations({
   );
   const automaticInsurance =
     isCustomMonthRange
-      ? performanceCars.reduce((sum, car) => sum + insuranceCostForSelectedPeriod(car), 0)
+      ? performanceCars.reduce((sum, car) => sum + insuranceGrossCostForSelectedPeriod(car), 0)
       : month === "all"
       ? performanceCars.reduce(
-          (sum, car) => sum + insuranceCostThroughToday(car),
+          (sum, car) => sum + insuranceGrossCostForSelectedPeriod(car),
           0,
         )
       : performanceCars.reduce(
-          (sum, car) => sum + insuranceCostForMonth(car, month),
+          (sum, car) => sum + insuranceGrossCostForMonth(car, month),
           0,
         );
   const selectedAutomaticLoan = performanceCars.reduce(
@@ -618,7 +619,7 @@ export function useLedgerCalculations({
     ? customRangeMonths.reduce((sum, key) => sum + insuranceReimbursementsForPeriod(performanceExpenses, key, expenseAmountForPeriod, key), 0)
     : insuranceReimbursementsForPeriod(performanceExpenses, month, expenseAmountForPeriod, calculationPeriod);
   const insuranceReimbursements = legacyInsuranceReimbursements + insuranceReimbursementCashForSelectedPeriod(performanceCars.map(car=>car.identification));
-  const insuranceCoverageReimbursements = legacyInsuranceReimbursements + insuranceReimbursementsForCoverageSelectedPeriod(performanceCars.map(car=>car.identification));
+  const insuranceCoverageReimbursements = legacyInsuranceReimbursements + performanceCars.reduce((sum, car) => sum + renterCoveredInsuranceForSelectedPeriod(car), 0);
   const completedInsuranceReimbursements = performanceExpenses
     .filter(
       (expense) =>
@@ -675,10 +676,7 @@ export function useLedgerCalculations({
       else items.push({ label, value: amount });
       return items;
     }, [] as { label: string; value: number }[]);
-  const insuranceCashOutflow=insuranceCashPaidForSelectedPeriod(performanceCars.map(car=>car.identification))+performanceCars.reduce((sum,car)=>{
-    const periods=isCustomMonthRange?customRangeMonths:month==='all'?monthKeysBetween(monthKey(car.purchase_date||allTimeEndMonth+'-01'),allTimeEndMonth):[month];
-    return sum+periods.filter(key=>!insuranceRecords.some(record=>Number(record.vehicle_identification)===car.identification&&String(record.period_start).slice(0,7)===key)).reduce((sub,key)=>sub+insuranceCostForMonth(car,key),0);
-  },0);
+  const insuranceCashOutflow = insuranceCashPaidForSelectedPeriod(performanceCars.map((car) => car.identification));
   const cashExpenses =
     insuranceCashOutflow +
     automaticFinance +
@@ -788,7 +786,9 @@ export function useLedgerCalculations({
         expenseAppliesToSelectedPeriod(expense),
     );
     const loan = automaticLoanBreakdownForSelectedPeriod(car);
-    const insurance = insuranceCostForSelectedPeriod(car);
+    const insuranceGross = insuranceGrossCostForSelectedPeriod(car);
+    const insuranceRenterCovered = renterCoveredInsuranceForSelectedPeriod(car);
+    const insurance = Math.max(0, insuranceGross - insuranceRenterCovered);
     const legacyInsuranceReimbursements = carExpenses
       .filter(isInsuranceReimbursement)
       .reduce(
@@ -796,7 +796,7 @@ export function useLedgerCalculations({
           sum + Math.abs(expenseAmountForPeriod(expense, calculationPeriod)),
         0,
       );
-    const insuranceCoverageReimbursements=legacyInsuranceReimbursements+insuranceReimbursementsForCoverageSelectedPeriod([car.identification]);
+    const insuranceCoverageReimbursements = legacyInsuranceReimbursements + insuranceRenterCovered;
     const insuranceReimbursements=legacyInsuranceReimbursements+insuranceReimbursementCashForSelectedPeriod([car.identification]);
     const completedInsuranceReimbursements = carExpenses
       .filter((expense) => isInsuranceReimbursement(expense) && expense.date <= today())
@@ -832,7 +832,7 @@ export function useLedgerCalculations({
     const grossOperatingCosts =
       loan.interest +
       otherOperatingCosts +
-      insurance +
+      insuranceGross +
       carRentals.reduce(
         (sum, rental) => sum + rentalPlatformCosts(rental),
         0,
@@ -887,9 +887,7 @@ export function useLedgerCalculations({
     );
     const operatingProfit = revenue - operatingCosts;
     const completedOperatingProfit = completedRevenue - operatingCosts;
-    const periodKeys=isCustomMonthRange?customRangeMonths:month==='all'?monthKeysBetween(monthKey(car.purchase_date||allTimeEndMonth+'-01'),allTimeEndMonth):[month];
-    const fallbackInsuranceCash=periodKeys.filter(key=>!insuranceRecords.some(record=>Number(record.vehicle_identification)===car.identification&&String(record.period_start).slice(0,7)===key)).reduce((sum,key)=>sum+insuranceCostForMonth(car,key),0);
-    const cashInsurance=insuranceCashPaidForSelectedPeriod([car.identification])+fallbackInsuranceCash;
+    const cashInsurance=insuranceCashPaidForSelectedPeriod([car.identification]);
     const cashExpenses = loan.interest + otherOperatingCosts + carRentals.reduce((sum,rental)=>sum+rentalPlatformCosts(rental),0) + cashInsurance + principal;
     const completedCashFlow =
       completedRevenue + completedInsuranceReimbursements + insuranceReimbursementCashForSelectedPeriod([car.identification]) - cashExpenses;
@@ -910,6 +908,9 @@ export function useLedgerCalculations({
           : 0,
       cashExpenses,
       insuranceReimbursements,
+      insuranceGross,
+      insuranceRenterCovered,
+      insuranceNet: insurance,
       principal,
       principalPaid: loanStateThroughMonth(car, isCustomMonthRange ? selectedPeriodEndMonth : monthKey(today())).total.principal,
       loanBalance: currentLoanBalance,
@@ -1079,6 +1080,12 @@ export function useLedgerCalculations({
     insuranceConfigured,
     insuranceCostForMonth,
     insuranceCostForSelectedPeriod,
+    insuranceBreakdownForDateRange,
+    insuranceBreakdownForMonth,
+    insuranceGrossCostForMonth,
+    renterCoveredInsuranceForMonth,
+    insuranceGrossCostForSelectedPeriod,
+    renterCoveredInsuranceForSelectedPeriod,
     loanConfigured,
     loanScheduleSummary,
     loanBreakdownForMonth,

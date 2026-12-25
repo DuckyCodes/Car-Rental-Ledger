@@ -1055,13 +1055,33 @@ app.post('/api/vehicle-insurance-premiums', (req,res) => {
     requireRole('manager');
     const vehicle=Number(b.vehicle_identification), premium=Number(b.actual_monthly_premium_cents), start=String(b.effective_start||''), end=b.effective_end?String(b.effective_end):null;
     if(!Number.isInteger(vehicle)||!db.prepare('SELECT 1 FROM cars WHERE identification=?').get(vehicle)) throw new Error('Choose a valid vehicle');
-    if(!/^\\d{4}-\\d{2}-\\d{2}$/.test(start)||(end&&!/^\\d{4}-\\d{2}-\\d{2}$/.test(end))||(end&&end<start)) throw new Error('Enter valid insurance effective dates');
+    if(!/^\d{4}-\d{2}-\d{2}$/.test(start)||(end&&!/^\d{4}-\d{2}-\d{2}$/.test(end))||(end&&end<start)) throw new Error('Enter valid insurance effective dates');
     if(!Number.isSafeInteger(premium)||premium<0) throw new Error('Monthly premium must be a non-negative amount in cents');
     const frequency=String(b.payment_frequency||''); if(!['monthly','quarterly','semiannual','annual','other'].includes(frequency)) throw new Error('Choose a valid payment frequency');
+    const coverageType=String(b.coverage_type||'regular'); if(!['regular','pd_protect'].includes(coverageType)) throw new Error('Choose a valid insurance coverage type');
+    const optionalCents=['base_premium_cents','referral_fee_cents','policy_fee_cents','total_policy_cost_cents','financed_principal_cents','total_cost_of_credit_cents','total_scheduled_payments_cents','monthly_installment_cents'] as const;
+    const optionalValues=Object.fromEntries(optionalCents.map((key)=>{const value=b[key];if(value==null||value==='')return [key,null];const cents=Number(value);if(!Number.isSafeInteger(cents)||cents<0)throw new Error(`${key} must be a non-negative amount in cents`);return [key,cents];})) as Record<(typeof optionalCents)[number],number|null>;
+    const positiveInteger=(key:'financing_term_months'|'annual_interest_rate_bps'|'apr_bps')=>{if(b[key]==null||b[key]==='')return null;const value=Number(b[key]);if(!Number.isSafeInteger(value)||value<0)throw new Error(`${key} must be a non-negative integer`);return value;};
+    const term=positiveInteger('financing_term_months'), annualRate=positiveInteger('annual_interest_rate_bps'), apr=positiveInteger('apr_bps');
+    const policyNumber=String(b.policy_reference||'').trim();
+    const provider=String(b.provider||'').trim(), underwriter=String(b.underwriter||'').trim(), financingProvider=String(b.financing_provider||'').trim();
+    const policyExpiry=b.policy_expiry?String(b.policy_expiry):null, financingDate=b.financing_effective_date?String(b.financing_effective_date):null;
+    for(const [label,value] of [['policy expiry',policyExpiry],['financing effective date',financingDate]] as const)if(value&&!/^\d{4}-\d{2}-\d{2}$/.test(value))throw new Error(`Enter a valid ${label} date`);
+    const rideshare=String(b.rideshare_delivery_endorsement||'unknown'); if(!['yes','no','unknown'].includes(rideshare))throw new Error('Choose a valid rideshare or delivery endorsement status');
+    if(optionalValues.total_policy_cost_cents!=null&&optionalValues.base_premium_cents!=null&&optionalValues.referral_fee_cents!=null&&optionalValues.policy_fee_cents!=null&&optionalValues.total_policy_cost_cents!==optionalValues.base_premium_cents+optionalValues.referral_fee_cents+optionalValues.policy_fee_cents)throw new Error('Total policy cost must equal base premium plus referral and policy fees');
+    if(coverageType==='pd_protect'&&optionalValues.monthly_installment_cents!=null&&optionalValues.monthly_installment_cents!==premium)throw new Error('PD Protect monthly forecast amount must match its disclosed monthly installment');
+    const policyOdometer=b.policy_purchase_odometer_km==null||b.policy_purchase_odometer_km===''?null:Number(b.policy_purchase_odometer_km);if(policyOdometer!=null&&(!Number.isFinite(policyOdometer)||policyOdometer<0))throw new Error('Policy purchase odometer must be a non-negative number');
+    const idempotentFields={effective_end:end,actual_monthly_premium_cents:premium,payment_frequency:frequency,notes:String(b.notes||'').trim(),coverage_type:coverageType,provider,underwriter,financing_provider:financingProvider,policy_expiry:policyExpiry,policy_purchase_odometer_km:policyOdometer,base_premium_cents:optionalValues.base_premium_cents,referral_fee_cents:optionalValues.referral_fee_cents,policy_fee_cents:optionalValues.policy_fee_cents,total_policy_cost_cents:optionalValues.total_policy_cost_cents,financed_principal_cents:optionalValues.financed_principal_cents,financing_term_months:term,annual_interest_rate_bps:annualRate,apr_bps:apr,total_cost_of_credit_cents:optionalValues.total_cost_of_credit_cents,total_scheduled_payments_cents:optionalValues.total_scheduled_payments_cents,financing_effective_date:financingDate,monthly_installment_cents:optionalValues.monthly_installment_cents,rideshare_delivery_endorsement:rideshare};
     const result=db.transaction(()=>{
-      const inserted=db.prepare('INSERT INTO vehicle_insurance_premiums(vehicle_identification,policy_reference,effective_start,effective_end,actual_monthly_premium_cents,payment_frequency,notes,actor_name) VALUES (?,?,?,?,?,?,?,?)').run(vehicle,String(b.policy_reference||'').trim(),start,end,premium,frequency,String(b.notes||'').trim(),actorName);
+      const duplicate=db.prepare('SELECT * FROM vehicle_insurance_premiums WHERE vehicle_identification=? AND coverage_type=? AND policy_reference=? AND effective_start=?').get(vehicle,coverageType,policyNumber,start) as any;
+      if(duplicate){
+        const same=Object.entries(idempotentFields).every(([key,value])=>String(duplicate[key]??'')===String(value??''));
+        if(!same){const conflict:any=new Error('A policy with this vehicle, type, number, and effective date already exists with different terms. Review it before changing the record.');conflict.status=409;throw conflict;}
+        return duplicate;
+      }
+      const inserted=db.prepare(`INSERT INTO vehicle_insurance_premiums(vehicle_identification,policy_reference,effective_start,effective_end,actual_monthly_premium_cents,payment_frequency,notes,actor_name,coverage_type,provider,underwriter,financing_provider,policy_expiry,policy_purchase_odometer_km,base_premium_cents,referral_fee_cents,policy_fee_cents,total_policy_cost_cents,financed_principal_cents,financing_term_months,annual_interest_rate_bps,apr_bps,total_cost_of_credit_cents,total_scheduled_payments_cents,financing_effective_date,monthly_installment_cents,rideshare_delivery_endorsement) VALUES (@vehicle_identification,@policy_reference,@effective_start,@effective_end,@actual_monthly_premium_cents,@payment_frequency,@notes,@actor_name,@coverage_type,@provider,@underwriter,@financing_provider,@policy_expiry,@policy_purchase_odometer_km,@base_premium_cents,@referral_fee_cents,@policy_fee_cents,@total_policy_cost_cents,@financed_principal_cents,@financing_term_months,@annual_interest_rate_bps,@apr_bps,@total_cost_of_credit_cents,@total_scheduled_payments_cents,@financing_effective_date,@monthly_installment_cents,@rideshare_delivery_endorsement)`).run({vehicle_identification:vehicle,policy_reference:policyNumber,effective_start:start,actor_name:actorName,...idempotentFields});
       const premiumId=Number(inserted.lastInsertRowid);
-      const contracts=db.prepare("SELECT * FROM rentals WHERE vehicle_identification=? AND rental_type='monthly' AND insurance_arrangement='actual_cost_pass_through' AND insurance_actual_cost_passthrough=1 AND deleted_at IS NULL").all(vehicle) as any[];
+      const contracts=coverageType==='regular'?db.prepare("SELECT * FROM rentals WHERE vehicle_identification=? AND rental_type='monthly' AND insurance_arrangement='actual_cost_pass_through' AND insurance_actual_cost_passthrough=1 AND deleted_at IS NULL").all(vehicle) as any[]:[];
       for(const rental of contracts){
         const nextPremium=db.prepare('SELECT MIN(effective_start) AS date FROM vehicle_insurance_premiums WHERE vehicle_identification=? AND policy_reference=? AND effective_start>?').get(vehicle,String(b.policy_reference||'').trim(),start) as any;
         const chargeEnd=end&&nextPremium?.date?([end,String(nextPremium.date)].sort()[0]):end||nextPremium?.date||null;
@@ -1086,7 +1106,7 @@ app.post('/api/vehicle-insurance-premiums', (req,res) => {
       return db.prepare('SELECT * FROM vehicle_insurance_premiums WHERE identification=?').get(premiumId);
     })();
     res.status(201).json(result);
-  } catch(e:any) { res.status(400).json({error:e.message}); }
+  } catch(e:any) { res.status(e.status||400).json({error:e.message}); }
 });
 app.get('/api/insurance-records/:identification/reimbursements', (req,res) => {
   const id=Number(req.params.identification);
@@ -1115,10 +1135,20 @@ function saveInsuranceRecord(req:any,res:any,id?:number) {
   try {
     requireRole('manager');
     const vehicle=Number(b.vehicle_identification), rentalId=b.rental_identification?Number(b.rental_identification):null;
+    const start=String(b.period_start||''), end=String(b.period_end||'');
     if(!Number.isInteger(vehicle)||!db.prepare('SELECT 1 FROM cars WHERE identification=?').get(vehicle)) throw new Error('Choose a valid vehicle');
-    if(rentalId) { const rental:any=db.prepare('SELECT vehicle_identification FROM rentals WHERE identification=?').get(rentalId); if(!rental||Number(rental.vehicle_identification)!==vehicle) throw new Error('Rental must belong to the selected vehicle'); }
+    if(rentalId) {
+      const rental:any=db.prepare('SELECT identification,vehicle_identification,start_date,end_date,vehicle_assignments_json FROM rentals WHERE identification=?').get(rentalId);
+      if(!rental) throw new Error('Rental was not found');
+      const vehicleIds=new Set((db.prepare('SELECT identification FROM cars').all() as {identification:number}[]).map(row=>Number(row.identification)));
+      const validation=validateVehicleAssignments(rental,rental.vehicle_assignments_json||'[]',vehicleIds);
+      if(!validation.valid) throw new Error(validation.error);
+      const exclusiveEnd=new Date(Date.parse(`${end}T00:00:00Z`)+86_400_000).toISOString().slice(0,10);
+      const assigned=validation.assignments.filter(segment=>Number(segment.vehicle_identification)===vehicle && segment.start_date<exclusiveEnd && segment.end_date>start);
+      if(!assigned.length) throw new Error('Rental was not assigned to this vehicle during the insurance period');
+    }
     const responsibility=String(b.responsibility||''); if(!['company','renter','shareholder'].includes(responsibility)) throw new Error('Choose who is responsible for the insurance');
-    const start=String(b.period_start||''), end=String(b.period_end||''), covStart=String(b.coverage_start||start), covEnd=String(b.coverage_end||end);
+    const covStart=String(b.coverage_start||start), covEnd=String(b.coverage_end||end);
     const isDate=(value:string)=>isValidIsoDate(value);
     if(!isDate(start)||!isDate(end)||!isDate(covStart)||!isDate(covEnd)||end<start||covEnd<covStart) throw new Error('Enter valid coverage and rental period dates');
     const amount=Math.round(Number(b.amount_cents ?? Number(b.amount||0)*100));

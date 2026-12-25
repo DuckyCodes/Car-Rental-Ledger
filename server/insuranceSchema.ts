@@ -63,6 +63,23 @@ export function installInsuranceSchema(db: Database.Database) {
     );
     CREATE INDEX IF NOT EXISTS rental_insurance_charges_period_idx ON rental_insurance_charges(rental_identification,service_start);
     INSERT OR IGNORE INTO schema_migrations(version,name) VALUES (3,'insurance reimbursement payments and audit');`);
+    const premiumColumns = db.prepare('PRAGMA table_info(vehicle_insurance_premiums)').all() as { name: string }[];
+    const premiumFields: ReadonlyArray<readonly [string, string]> = [
+      ['coverage_type', "TEXT NOT NULL DEFAULT 'regular' CHECK(coverage_type IN ('regular','pd_protect'))"],
+      ['provider', "TEXT NOT NULL DEFAULT ''"], ['underwriter', "TEXT NOT NULL DEFAULT ''"],
+      ['financing_provider', "TEXT NOT NULL DEFAULT ''"], ['policy_expiry', 'TEXT'],
+      ['policy_purchase_odometer_km', 'REAL'],
+      ['base_premium_cents', 'INTEGER'], ['referral_fee_cents', 'INTEGER'], ['policy_fee_cents', 'INTEGER'], ['total_policy_cost_cents', 'INTEGER'],
+      ['financed_principal_cents', 'INTEGER'], ['financing_term_months', 'INTEGER'],
+      ['annual_interest_rate_bps', 'INTEGER'], ['apr_bps', 'INTEGER'],
+      ['total_cost_of_credit_cents', 'INTEGER'], ['total_scheduled_payments_cents', 'INTEGER'],
+      ['financing_effective_date', 'TEXT'], ['monthly_installment_cents', 'INTEGER'],
+      ['rideshare_delivery_endorsement', "TEXT NOT NULL DEFAULT 'unknown' CHECK(rideshare_delivery_endorsement IN ('yes','no','unknown'))"],
+    ];
+    for (const [name, definition] of premiumFields) {
+      if (!premiumColumns.some((column) => column.name === name)) db.exec(`ALTER TABLE vehicle_insurance_premiums ADD COLUMN ${name} ${definition}`);
+    }
+    db.exec("CREATE INDEX IF NOT EXISTS vehicle_insurance_premiums_type_effective_idx ON vehicle_insurance_premiums(vehicle_identification,coverage_type,effective_start,effective_end); INSERT OR IGNORE INTO schema_migrations(version,name) VALUES (4,'effective-dated regular and PD Protect policy terms');");
   })();
 }
 

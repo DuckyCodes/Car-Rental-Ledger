@@ -33,6 +33,7 @@ import {
 } from "./model";
 import type { Car, Rental, Expense, Valuation, PublicMarketEstimate, AccountingEntity, FleetAvailabilityBlock, Tab } from "./model";
 import { useLedgerCalculations } from "./hooks/useLedgerCalculations";
+import type { VehicleInsurancePremium } from "./insurancePlanning";
 import { ExpensePaymentSelector } from "./components/pages/ExpensePaymentSelector";
 import { download } from "./utils/download";
 import { api } from "./api";
@@ -62,6 +63,7 @@ function App() {
   const [rentals, setRentals] = useState<Rental[]>([]);
   const [expenses, setExpenses] = useState<Expense[]>([]);
   const [insuranceRecords, setInsuranceRecords] = useState<any[]>([]);
+  const [insurancePremiums, setInsurancePremiums] = useState<VehicleInsurancePremium[]>([]);
   const [insuranceReimbursementTransactions, setInsuranceReimbursementTransactions] = useState<any[]>([]);
   const [insuranceCashPayments, setInsuranceCashPayments] = useState<any[]>([]);
   const [dashboardCashData, setDashboardCashData] = useState<{ transactions: any[]; cancelledRentalIds: number[]; recognizedRentalRevenue: any[]; switchPriceTerms: any[]; otherCashFlows: any[] }>({ transactions: [], cancelledRentalIds: [], recognizedRentalRevenue: [], switchPriceTerms: [], otherCashFlows: [] });
@@ -116,6 +118,12 @@ function App() {
     loanScheduleSummary,
     insuranceCostForMonth,
     insuranceCostForSelectedPeriod,
+    insuranceBreakdownForDateRange,
+    insuranceBreakdownForMonth,
+    insuranceGrossCostForMonth,
+    renterCoveredInsuranceForMonth,
+    insuranceGrossCostForSelectedPeriod,
+    renterCoveredInsuranceForSelectedPeriod,
     loanConfigured,
     loanBreakdownForMonth,
     loanBreakdownThroughMonth,
@@ -185,6 +193,7 @@ function App() {
     rentals,
     expenses,
     insuranceRecords,
+    insurancePremiums,
     insuranceReimbursementTransactions,
     insuranceCashPayments,
     valuations,
@@ -199,13 +208,14 @@ function App() {
   const refresh = async () => {
     setLoading(true);
     try {
-      const [c, r, e, v, entityRows, insuranceRows, insuranceReimbursements, insurancePayments, dashboardTransactions, availabilityRows] = await Promise.all([
+      const [c, r, e, v, entityRows, insuranceRows, premiums, insuranceReimbursements, insurancePayments, dashboardTransactions, availabilityRows] = await Promise.all([
         api<Car[]>("/cars"),
         api<Rental[]>("/rentals"),
         api<Expense[]>("/expenses"),
         api<Valuation[]>("/valuations"),
         api<AccountingEntity[]>("/accounting/entities"),
         api<any[]>("/insurance-records"),
+        api<VehicleInsurancePremium[]>("/vehicle-insurance-premiums"),
         api<any[]>("/insurance-reimbursement-transactions"),
         api<any[]>("/insurance-cash-payments"),
         api<{ transactions: any[]; cancelledRentalIds: number[]; recognizedRentalRevenue: any[]; switchPriceTerms: any[]; otherCashFlows: any[] }>("/dashboard/cash-transactions"),
@@ -217,6 +227,7 @@ function App() {
       setValuations(v);
       setEntities(entityRows);
       setInsuranceRecords(insuranceRows);
+      setInsurancePremiums(premiums);
       setInsuranceReimbursementTransactions(insuranceReimbursements);
       setInsuranceCashPayments(insurancePayments);
       setDashboardCashData(dashboardTransactions);
@@ -392,6 +403,8 @@ function App() {
     rentals,
     expenses,
     insuranceRecords,
+    insurancePremiums,
+    setInsurancePremiums,
     insuranceReimbursementTransactions,
     insuranceCashPayments,
     dashboardCashData,
@@ -486,6 +499,11 @@ function App() {
     isManualInterestEntry,
     insuranceCostForMonth,
     insuranceCostForSelectedPeriod,
+    insuranceBreakdownForMonth,
+    insuranceGrossCostForMonth,
+    renterCoveredInsuranceForMonth,
+    insuranceGrossCostForSelectedPeriod,
+    renterCoveredInsuranceForSelectedPeriod,
     insuranceCostThroughToday,
     insuranceConfigured,
     loanScheduleSummary,

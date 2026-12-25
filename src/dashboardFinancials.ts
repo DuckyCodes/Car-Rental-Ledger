@@ -109,6 +109,7 @@ export function calculateDashboardFinancials(input: {
   vehicleId?: string;
   rentalValue: (rental: Rental) => number;
   insuranceCostForMonth?: (car: Car, month: string) => number;
+  insuranceBreakdownForDateRange?: (car: Car, startDate: string, endDate: string) => { gross: number; renterCovered: number; netBusiness: number };
 }) {
   const bounds = periodFor(input.period, input.today, Boolean(input.allThroughToday));
   const todayExclusive = dateAt(utc(input.today) + dayMs);
@@ -485,7 +486,17 @@ export function calculateDashboardFinancials(input: {
   })
     .reduce((sum, e) => sum + expenseAmount(e), 0);
   let forecastInsuranceCents = 0;
-  if (input.insuranceCostForMonth) {
+  let forecastInsuranceGrossCents = 0;
+  let forecastInsuranceRenterCoveredCents = 0;
+  if (input.insuranceBreakdownForDateRange) {
+    const windowEndInclusive = dateAt(utc(forecastEnd) - dayMs);
+    for (const car of selectedCars) {
+      const breakdown = input.insuranceBreakdownForDateRange(car, forecastStart, windowEndInclusive);
+      forecastInsuranceGrossCents += dollarsToCents(breakdown.gross);
+      forecastInsuranceRenterCoveredCents += dollarsToCents(breakdown.renterCovered);
+      forecastInsuranceCents += dollarsToCents(breakdown.netBusiness);
+    }
+  } else if (input.insuranceCostForMonth) {
     for (const car of selectedCars) {
       for (let cursor = forecastStart; cursor < forecastEnd;) {
         const month = cursor.slice(0, 7);
@@ -494,7 +505,9 @@ export function calculateDashboardFinancials(input: {
         const monthEnd = dateAt(Date.UTC(year, monthNumber, 1));
         const daysInMonth = dayCount(monthStart, monthEnd);
         const daysInForecast = overlapDays(forecastStart, forecastEnd, monthStart, monthEnd);
-        forecastInsuranceCents += Math.round(dollarsToCents(input.insuranceCostForMonth(car, month)) * daysInForecast / daysInMonth);
+        const estimated = Math.round(dollarsToCents(input.insuranceCostForMonth(car, month)) * daysInForecast / daysInMonth);
+        forecastInsuranceCents += estimated;
+        forecastInsuranceGrossCents += estimated;
         cursor = monthEnd;
       }
     }
@@ -568,6 +581,9 @@ export function calculateDashboardFinancials(input: {
     rentalCashUnallocatedPeriodCents,
     rentalCashUnallocatedAsOfCents,
     forecastRevenueCents, forecastExpenseCents: forecastRecurringCents + forecastInsuranceCents,
+    forecastInsuranceGrossCents,
+    forecastInsuranceRenterCoveredCents,
+    forecastInsuranceNetCents: forecastInsuranceCents,
     confirmedFutureRevenueCents,
     forecastLoanPaymentCents: scheduledLoanCents, forecastInterestCents,
     forecastLoanPaymentUncertainCents,

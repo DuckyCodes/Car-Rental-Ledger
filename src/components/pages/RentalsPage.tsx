@@ -378,7 +378,7 @@ export function RentalsPage({ context }: { context: PageContext }) {
         </div>
       )}
       <details className="panel secondary-workflows"><summary>Insurance management <span className="cell-sub">Premiums, coverage periods, expenses and reimbursements</span></summary><div className="secondary-workflows-content">
-      <VehicleInsurancePremiumPanel cars={cars}/>
+      <VehicleInsurancePremiumPanel cars={cars} onRowsChanged={context.setInsurancePremiums}/>
       <section className="panel" style={{ marginBottom: 18 }}>
         <h3>Monthly insurance</h3>
         <p>Track each contractual period and link company expenses or existing reimbursement entries. Renter-direct coverage stays outside company cash and revenue.</p>
