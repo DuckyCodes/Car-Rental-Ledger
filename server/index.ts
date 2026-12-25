@@ -391,13 +391,19 @@ const rentalPaymentSummary = (rentalId:number) => {
   const installments=installmentsForRental(rentalId);
   const installmentOutstanding=installments.reduce((sum:any,row:any)=>sum+(row.status==='cancelled'?0:Math.max(0,row.outstanding_cents)),0);
   const installmentPaid=installments.reduce((sum:any,row:any)=>sum+row.paid_cents,0);
-  const status = contract === null ? 'needs_review' : net <= 0 && refunded > 0 ? 'refunded' : refunded > 0 && net < contract ? 'partially_refunded' : net === 0 ? 'unpaid' : net < contract ? 'partially_paid' : net === contract ? 'paid' : 'overpaid';
+  const confirmations=db.prepare("SELECT * FROM rental_payment_reconciliations WHERE rental_identification=?").all(rentalId) as any[];
+  const confirmed=summarizeUnreconciledRentalConfirmations(confirmations,contract===null?null:Math.max(0,contract-net));
+  const postedStatus = contract === null ? 'needs_review' : net <= 0 && refunded > 0 ? 'refunded' : refunded > 0 && net < contract ? 'partially_refunded' : net === 0 ? 'unpaid' : net < contract ? 'partially_paid' : net === contract ? 'paid' : 'overpaid';
+  const status=confirmed.rentalReceiptCents>0&&confirmed.renterDueAfterConfirmedReceiptsCents!==null&&confirmed.renterDueAfterConfirmedReceiptsCents===0&&postedStatus!=='paid'?'confirmed_paid_unreconciled':confirmed.rentalReceiptCents>0&&confirmed.renterDueAfterConfirmedReceiptsCents!==null&&confirmed.renterDueAfterConfirmedReceiptsCents>0?'partially_confirmed_unreconciled':postedStatus;
   return {
     contract_amount_cents: contract,
     total_received_cents: received,
     total_refunded_cents: refunded,
     net_received_cents: net,
     remaining_balance_cents: contract === null ? null : Math.max(0, contract - net),
+    renter_balance_after_confirmed_receipts_cents:confirmed.renterDueAfterConfirmedReceiptsCents,
+    confirmed_rental_receipt_unreconciled_cents:confirmed.rentalReceiptCents,
+    confirmed_deposit_receipt_unreconciled_cents:confirmed.depositReceiptCents,
     overpaid_cents: contract === null ? null : Math.max(0, net - contract),
     installment_paid_cents: installmentPaid,
     installment_outstanding_cents: installmentOutstanding,
@@ -503,7 +509,7 @@ app.get('/api/accounting/receivables', (req,res) => {
     JOIN accounts a ON a.identification=jl.account_identification LEFT JOIN rentals r ON r.identification=jl.rental_identification
     WHERE a.code='1100' AND je.entity_identification=? AND jl.rental_identification IS NOT NULL
     GROUP BY jl.rental_identification HAVING balance_cents>0 ORDER BY oldest_date`).all(entityId);
-  res.json(rows);
+  res.json((rows as any[]).map(row=>{const summary=rentalPaymentSummary(Number(row.rental_identification));return {...row,confirmed_rental_receipt_unreconciled_cents:summary.confirmed_rental_receipt_unreconciled_cents,renter_balance_after_confirmed_receipts_cents:summary.renter_balance_after_confirmed_receipts_cents};}));
 });
 app.get('/api/accounting/payables', (req,res) => {
   const entityId=Number(req.query.entity_identification||1);
@@ -594,7 +600,7 @@ app.post('/api/rentals/:identification/payment-reconciliations/:reconciliationId
 app.get('/api/monthly-contracts', (_req,res) => {
   const todayDate=businessToday(), soon=new Date();soon.setDate(soon.getDate()+30);const soonDate=soon.toISOString().slice(0,10);
   const rows=db.prepare("SELECT * FROM rentals WHERE rental_type='monthly' AND deleted_at IS NULL ORDER BY start_date DESC,identification DESC").all() as any[];
-  res.json(rows.map((rental:any)=>{const event=db.prepare('SELECT event_type FROM rental_contract_events WHERE rental_identification=? ORDER BY effective_date DESC,identification DESC LIMIT 1').get(rental.identification) as any;const status=event?.event_type==='early_termination'?'terminated':event?.event_type==='cancelled'?'cancelled':rental.accounting_review_status!=='confirmed'?'draft':rental.start_date>todayDate?'upcoming':rental.end_date<todayDate?'completed':rental.end_date<=soonDate?'expiring_soon':'active';const installments=installmentsForRental(rental.identification);const summary=rentalPaymentSummary(rental.identification);return {...rental,contract_status:status,total_paid_cents:summary.installment_paid_cents,outstanding_cents:summary.installment_outstanding_cents,overdue_cents:installments.filter((i:any)=>i.status==='overdue').reduce((sum:number,i:any)=>sum+i.outstanding_cents,0),partially_paid_count:installments.filter((i:any)=>i.status==='partially_paid').length,due_next_7_days_cents:installments.filter((i:any)=>i.due_date>=todayDate&&i.due_date<=new Date(Date.now()+7*86400000).toISOString().slice(0,10)).reduce((sum:number,i:any)=>sum+i.outstanding_cents,0),next_due_date:installments.find((i:any)=>['scheduled','unpaid','partially_paid','overdue'].includes(i.status))?.due_date||null};}));
+  res.json(rows.map((rental:any)=>{const event=db.prepare('SELECT event_type FROM rental_contract_events WHERE rental_identification=? ORDER BY effective_date DESC,identification DESC LIMIT 1').get(rental.identification) as any;const status=event?.event_type==='early_termination'?'terminated':event?.event_type==='cancelled'?'cancelled':rental.accounting_review_status!=='confirmed'?'draft':rental.start_date>todayDate?'upcoming':rental.end_date<todayDate?'completed':rental.end_date<=soonDate?'expiring_soon':'active';const installments=installmentsForRental(rental.identification);const summary=rentalPaymentSummary(rental.identification);return {...rental,contract_status:status,total_paid_cents:summary.installment_paid_cents,posted_installment_outstanding_cents:summary.installment_outstanding_cents,confirmed_rental_receipt_unreconciled_cents:summary.confirmed_rental_receipt_unreconciled_cents,outstanding_cents:summary.renter_balance_after_confirmed_receipts_cents??summary.installment_outstanding_cents,overdue_cents:installments.filter((i:any)=>i.status==='overdue').reduce((sum:number,i:any)=>sum+i.outstanding_cents,0),partially_paid_count:installments.filter((i:any)=>i.status==='partially_paid').length,due_next_7_days_cents:installments.filter((i:any)=>i.due_date>=todayDate&&i.due_date<=new Date(Date.now()+7*86400000).toISOString().slice(0,10)).reduce((sum:number,i:any)=>sum+i.outstanding_cents,0),next_due_date:installments.find((i:any)=>['scheduled','unpaid','partially_paid','overdue'].includes(i.status))?.due_date||null};}));
 });
 app.post('/api/rentals/:identification/installment-allocations', (req,res) => {
   const rentalId=Number(req.params.identification), b=req.body||{};

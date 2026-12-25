@@ -107,8 +107,13 @@ test("v1 database missing switch terms upgrades, exports valid JSON, restores, a
   const confirmed=await confirmedResponse.json();
   assert.equal(confirmedResponse.status,201,JSON.stringify(confirmed));
   const rentalEntity=new Database(databasePath);
-  rentalEntity.prepare("UPDATE rentals SET entity_identification=1 WHERE identification=41").run();
+  rentalEntity.prepare("UPDATE rentals SET entity_identification=1,contract_amount_cents=12345 WHERE identification=41").run();
   rentalEntity.close();
+  const confirmedSummaryResponse=await fetch(`${base}/api/rentals/41/payments`);
+  const confirmedSummary=await confirmedSummaryResponse.json();
+  assert.equal(confirmedSummary.summary.payment_status,"confirmed_paid_unreconciled");
+  assert.equal(confirmedSummary.summary.renter_balance_after_confirmed_receipts_cents,0);
+  assert.equal(confirmedSummary.summary.total_received_cents,0,"an unreconciled confirmation is not cash");
   const entityId=1;
   const paymentResponse=await fetch(`${base}/api/rentals/41/payments`,{
     method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({entity_identification:entityId,payment_type:"rental_receipt",amount_cents:12345,transaction_date:"2026-12-02",payment_method:"e-transfer",transaction_reference:"synthetic-manager-check",idempotency_key:"manager-posted-12345"}),
