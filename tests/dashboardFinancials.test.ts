@@ -380,8 +380,18 @@ test("dated contractual loan installments remain visible when loan balances are 
   const result = calc({ cars, rentals: [], today: "2026-12-24" });
   assert.equal(result.forecastLoanPaymentCents, 260_271);
   assert.equal(result.forecastLoanPaymentUncertainCents, 194_171);
+  assert.equal(result.forecastLoanPaymentBalanceUncertainCents, 194_171);
+  assert.equal(result.forecastLoanPaymentDateUncertainCents, 0);
   assert.equal(result.forecastInterestUncertainVehicleCount, 3);
   assert.equal(result.forecastProfitAfterInterestCents, null);
+  assert.equal(result.forecastLoanPaymentSchedule.length, 4);
+  const undated = calc({ cars: [{ ...car(6), loan_monthly_payment: 275, loan_current_balance: 1_000 }], rentals: [], today: "2026-12-24" });
+  assert.equal(undated.forecastLoanPaymentCents, 27_500);
+  assert.equal(undated.forecastLoanPaymentBalanceUncertainCents, 0);
+  assert.equal(undated.forecastLoanPaymentDateUncertainCents, 27_500);
+  assert.deepEqual(undated.forecastLoanPaymentSchedule, [{ vehicle_identification: 6, date: "", amount_cents: 27_500, balance_unverified: false, date_unverified: true }]);
+  const paidOff = calc({ cars: [{ ...car(5), loan_monthly_payment: 500, loan_current_balance: 0, loan_balance_effective_date: "2026-12-24" }], rentals: [], today: "2026-12-24" });
+  assert.deepEqual(paidOff.forecastLoanPaymentSchedule, []);
 });
 
 test("switched rental cash and receivables are counted once at fleet level", () => {

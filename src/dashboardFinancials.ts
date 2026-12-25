@@ -503,17 +503,28 @@ export function calculateDashboardFinancials(input: {
     const amount = Math.max(0, Math.round(Number(car.loan_monthly_payment || 0) * 100));
     const balance = Number(car.loan_current_balance || 0);
     const balanceDate = String(car.loan_balance_effective_date || "");
-    if (!amount || balance === 0 && balanceDate && balanceDate < forecastStart) return { car, amountCents: 0, uncertainCents: 0 };
+    if (!amount || balance === 0 && balanceDate && balanceDate < forecastStart) return { car, amountCents: 0, uncertainCents: 0, balanceUncertainCents: 0, dateUncertainCents: 0, schedule: [] as { vehicle_identification: number; date: string; amount_cents: number; balance_unverified: boolean; date_unverified: boolean }[] };
     const hasMonthlySchedule = Boolean(car.loan_first_payment_date) && String(car.loan_payment_frequency || "Monthly").toLowerCase() === "monthly";
     const dates = monthlyPaymentDates(car, forecastStart, forecastEnd);
     const count = dates.length || (hasMonthlySchedule ? 0 : 1);
     const scheduledCents = amount * count;
     const balanceUnknown = balance === 0 && !balanceDate;
     const dateUnknown = count > 0 && dates.length === 0;
-    return { car, amountCents: scheduledCents, uncertainCents: balanceUnknown || dateUnknown ? scheduledCents : 0 };
+    const schedule = dates.map((date) => ({ vehicle_identification: car.identification, date, amount_cents: amount, balance_unverified: balanceUnknown, date_unverified: false }));
+    if (dateUnknown) schedule.push({ vehicle_identification: car.identification, date: "", amount_cents: amount, balance_unverified: balanceUnknown, date_unverified: true });
+    return {
+      car,
+      amountCents: scheduledCents,
+      uncertainCents: balanceUnknown || dateUnknown ? scheduledCents : 0,
+      balanceUncertainCents: balanceUnknown ? scheduledCents : 0,
+      dateUncertainCents: dateUnknown ? scheduledCents : 0,
+      schedule,
+    };
   });
   const scheduledLoanCents = scheduledLoans.reduce((sum, item) => sum + item.amountCents, 0);
   const forecastLoanPaymentUncertainCents = scheduledLoans.reduce((sum, item) => sum + item.uncertainCents, 0);
+  const forecastLoanPaymentBalanceUncertainCents = scheduledLoans.reduce((sum, item) => sum + item.balanceUncertainCents, 0);
+  const forecastLoanPaymentDateUncertainCents = scheduledLoans.reduce((sum, item) => sum + item.dateUncertainCents, 0);
   const forecastInterestCents = selectedCars.reduce((sum, car) => {
     const balance = Math.max(0, Number(car.loan_current_balance || 0));
     const interest = Math.round(balance * Math.max(0, Number(car.loan_annual_interest_rate || 0)) / 1200 * 100);
@@ -560,6 +571,9 @@ export function calculateDashboardFinancials(input: {
     confirmedFutureRevenueCents,
     forecastLoanPaymentCents: scheduledLoanCents, forecastInterestCents,
     forecastLoanPaymentUncertainCents,
+    forecastLoanPaymentBalanceUncertainCents,
+    forecastLoanPaymentDateUncertainCents,
+    forecastLoanPaymentSchedule: scheduledLoans.flatMap((item) => item.schedule),
     forecastOperatingProfitCents: forecastRevenueCents - forecastRecurringCents - forecastInsuranceCents,
     forecastInterestUncertainVehicleCount,
     forecastProfitAfterInterestCents: forecastInterestUncertainVehicleCount ? null : forecastRevenueCents - forecastRecurringCents - forecastInsuranceCents - forecastInterestCents,

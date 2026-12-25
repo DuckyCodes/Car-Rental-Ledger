@@ -1,13 +1,22 @@
+import { useEffect, useState } from "react";
 import { calculateDashboardFinancials, dashboardRentalValue } from "../../../../dashboardFinancials";
 import { dashboardInsights } from "../../../../dashboardInsights";
 import type { PageContext } from "../OverviewTypes";
 
 const dollars = (cents: number) => `$${(cents / 100).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const signedDollars = (cents: number) => cents < 0 ? `−${dollars(Math.abs(cents))}` : dollars(cents);
-const dollarsOrUnavailable = (cents: number | null) => cents == null ? "Not allocated by vehicle" : dollars(cents);
+const dollarsOrUnavailable = (cents: number | null, unavailable = "Not allocated by vehicle") => cents == null ? unavailable : dollars(cents);
 const dateLabel = (value: string) => value ? new Date(`${value}T12:00:00`).toLocaleDateString() : "—";
 const value = (n: number) => Number.isFinite(n) ? n.toLocaleString(undefined, { maximumFractionDigits: 1 }) : "0";
 const preciseValue = (n: number) => Number.isFinite(n) ? n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : "0.00";
+const managementCashStorageKey = "car-rental-ledger-management-cash-estimates-v1";
+type ManagementCashEstimate = { receipts: string; payments: string };
+const readManagementCashEstimates = (): Record<string, ManagementCashEstimate> => {
+  try {
+    const parsed = JSON.parse(window.localStorage.getItem(managementCashStorageKey) || "{}");
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  } catch { return {}; }
+};
 
 function Metric({ label, amount, note }: { label: string; amount: string; note?: string }) {
   return <article className="metric-card financial-metric"><span className="metric-top">{label}</span><strong className="metric-value">{amount}</strong>{note && <small className="metric-hint">{note}</small>}</article>;
@@ -28,6 +37,29 @@ export function OverviewMetrics({ context }: { context: PageContext }) {
   });
   const selectedLabel = context.month === "all" ? "All time" : context.month;
   const selectedVehicle = context.vehicleFilter !== "all";
+  const estimateKey = `${selectedLabel}|${context.vehicleFilter}`;
+  const [cashEstimates, setCashEstimates] = useState<Record<string, ManagementCashEstimate>>(readManagementCashEstimates);
+  useEffect(() => {
+    try { window.localStorage.setItem(managementCashStorageKey, JSON.stringify(cashEstimates)); }
+    catch { /* Browser storage can be disabled or full. The estimate remains usable for this page session. */ }
+  }, [cashEstimates]);
+  const managementCash = cashEstimates[estimateKey] || { receipts: "", payments: "" };
+  const managementReceiptsCents = Number.isFinite(Number(managementCash.receipts)) ? Math.max(0, Math.round(Number(managementCash.receipts || 0) * 100)) : 0;
+  const managementPaymentsCents = Number.isFinite(Number(managementCash.payments)) ? Math.max(0, Math.round(Number(managementCash.payments || 0) * 100)) : 0;
+  const hasManagementCashEstimate = managementCash.receipts !== "" || managementCash.payments !== "";
+  const loanSchedule = report.forecastLoanPaymentSchedule || [];
+  const scheduledLoanDates = loanSchedule.filter((row: any) => row?.date).map((row: any) => {
+    const vehicle = context.cars.find((car: any) => car.identification === row.vehicle_identification);
+    return `${vehicle?.name || `Vehicle ${row.vehicle_identification}`} ${dateLabel(row.date)} ${dollars(row.amount_cents)}`;
+  });
+  const undatedLoanScheduleCents = loanSchedule.filter((row: any) => !row?.date).reduce((sum: number, row: any) => sum + (Number(row?.amount_cents) || 0), 0);
+  const loanScheduleNote = [
+    scheduledLoanDates.join(" · ") || "No dated installment falls in this window",
+    undatedLoanScheduleCents ? `${dollars(undatedLoanScheduleCents)} has no recorded due date` : "",
+    report.forecastLoanPaymentDateUncertainCents ? `${dollars(report.forecastLoanPaymentDateUncertainCents)} has no recorded schedule date` : "",
+    report.forecastLoanPaymentBalanceUncertainCents ? `${dollars(report.forecastLoanPaymentBalanceUncertainCents)} is not confirmed against a dated loan balance` : "",
+    "Scheduled is not paid.",
+  ].filter(Boolean).join(" ");
   const insights = dashboardInsights({
     earnedUnpaidCents: report.earnedUnpaidCents,
     netOperatingResultCents: report.netOperatingResultCents,
@@ -101,7 +133,14 @@ export function OverviewMetrics({ context }: { context: PageContext }) {
 
     <section className="panel financial-section forecast-section">
       <div className="panel-heading"><div><h3>Financial forecast · next 30 days · estimates</h3><p>Future service days in active and upcoming bookings, one month of recurring costs and the next configured loan payments</p></div></div>
-      <div className="metrics"><Metric label="Expected rental revenue earned" amount={dollars(report.forecastRevenueCents)} note="Future service revenue, not a cash receipt" /><Metric label="Expected operating expenses" amount={dollars(report.forecastExpenseCents)} note="Recurring cost estimate. Payment dates are not recorded for these obligations." /><Metric label="Scheduled loan installments" amount={dollars(report.forecastLoanPaymentCents)} note={`${dollars(report.forecastLoanPaymentUncertainCents)} depends on loan balances with no effective date. Scheduled is not paid.`} /><Metric label="Forecast operating profit before interest" amount={dollars(report.forecastOperatingProfitCents)} /><Metric label="Forecast profit after estimated interest" amount={dollarsOrUnavailable(report.forecastProfitAfterInterestCents)} note={report.forecastInterestUncertainVehicleCount ? `${report.forecastInterestUncertainVehicleCount} vehicle loan balances lack an effective date` : undefined} /><Metric label="Forecast cash flow" amount={dollarsOrUnavailable(report.forecastCashFlowCents)} note="Net cash forecast is unavailable until rental collection and recurring expense payment dates are known" /></div>
+      <div className="metrics"><Metric label="Scheduled loan installments" amount={dollars(report.forecastLoanPaymentCents)} note={loanScheduleNote} /><Metric label="Expected rental revenue earned" amount={dollars(report.forecastRevenueCents)} note="Future service revenue, not a cash receipt" /><Metric label="Expected operating expenses" amount={dollars(report.forecastExpenseCents)} note="Recurring cost estimate. Payment dates are not recorded for these obligations." /><Metric label="Estimated loan interest" amount={dollars(report.forecastInterestCents)} note={report.forecastInterestUncertainVehicleCount ? `Partial estimate. ${report.forecastInterestUncertainVehicleCount} vehicle loan balances lack an effective date.` : "Estimate based on recorded balance and rate"} /><Metric label="Forecast operating profit before interest" amount={dollars(report.forecastOperatingProfitCents)} /><Metric label="Forecast profit after estimated interest" amount={dollarsOrUnavailable(report.forecastProfitAfterInterestCents, "Incomplete")} note={report.forecastInterestUncertainVehicleCount ? `${report.forecastInterestUncertainVehicleCount} vehicle loan balances lack an effective date` : undefined} /><Metric label="Forecast cash flow" amount={dollarsOrUnavailable(report.forecastCashFlowCents, "Incomplete")} note="Net cash forecast needs scheduled collection dates and recurring expense payment dates" /></div>
+      <div className="filterbar management-cash-estimate" aria-label="Optional management cash estimate">
+        <strong>Management cash estimate · next 30 days</strong>
+        <label>Expected total cash receipts <input aria-label="Management estimate of total cash receipts" type="number" min="0" step="0.01" value={managementCash.receipts} onChange={(event) => setCashEstimates((current) => ({ ...current, [estimateKey]: { ...managementCash, receipts: event.target.value } }))} /></label>
+        <label>Expected total cash payments <input aria-label="Management estimate of total cash payments" type="number" min="0" step="0.01" value={managementCash.payments} onChange={(event) => setCashEstimates((current) => ({ ...current, [estimateKey]: { ...managementCash, payments: event.target.value } }))} /></label>
+        {hasManagementCashEstimate && <Metric label="Management net cash estimate" amount={signedDollars(managementReceiptsCents - managementPaymentsCents)} note="Owner-entered planning estimate. Separate from posted cash and not an accounting record." />}
+        <small>Enter the expected cash total from your management plan. Stored in this browser only and excluded from backups and accounting.</small>
+      </div>
       <small>Forecasts are estimates. Recurring expenses are forecasting inputs, not new expense or payment transactions. Future rental service is kept separate from expected cash receipts.</small>
     </section>
   </div>;
