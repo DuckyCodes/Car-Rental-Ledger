@@ -139,3 +139,21 @@ test("same-date same-amount insurance rows with distinct tax treatment remain se
   const result = monthlyInsuranceBreakdown({ car: car({ identification: 2 }), month: "2026-12", expenses });
   assert.equal(result.regularGross, 675.64);
 });
+
+test("conflicting vehicle and recurring insurance sources are visible without changing the recorded calculation", () => {
+  const result = monthlyInsuranceBreakdown({
+    car: car({ identification: 2, personal_insurance_monthly: 403.09 }),
+    month: "2026-12",
+    expenses: [
+      { identification: 11, vehicle_identification: 2, date: "2026-11-19", category: "Insurance — fixed", amount: 353.09, recurring_monthly: 1, recurring_start_date: "2026-11-19" } as Expense,
+      { identification: 12, vehicle_identification: 2, date: "2026-12-20", category: "Insurance — fixed", description: "pd protect first loan", amount: 50, treatment: "operating", recurring_monthly: 0 } as Expense,
+    ],
+  });
+  assert.equal(result.regularGross, 353.09);
+  assert.equal(result.pdProtectGross, 125.53, "monthly fallback applies on the other December dates while the one-time entry remains on its date");
+  assert.equal(result.gross, 478.62);
+  assert.equal(result.provisional, true);
+  assert.ok(result.reviewNotes.some((note) => note.includes("Vehicle #2 insurance field is $403.09/month") && note.includes("#11") && note.includes("$353.09/month")));
+  assert.ok(result.reviewNotes.some((note) => note.includes("#12") && /financing in the description/i.test(note) && /No payment is implied/i.test(note)));
+  assert.ok(result.reviewNotes.some((note) => note.includes("one-time PD Protect record #12 is not treated as a monthly premium")));
+});

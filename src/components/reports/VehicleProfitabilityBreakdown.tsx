@@ -90,6 +90,7 @@ export function VehicleProfitabilityBreakdown({
               </div>
               <div className="vehicle-detail-grid">
                 <Detail label="Rental revenue" value={money(performance.revenue)} hint="Bookings overlapping selected period" />
+                {performance.otherRentalIncome !== 0 && <Detail label="Other posted income" value={money(performance.otherRentalIncome)} hint="Explicit retained deposits attributed to this vehicle by transaction date; no second cash receipt" />}
                 <Detail label="Completed rental income" value={money(performance.completedRevenue)} hint={`${performance.completedOperatingMargin.toFixed(1)}% completed operating margin`} />
                 <Detail label="Operating costs" value={money(performance.operatingCosts)} hint="Excludes loan principal" />
                 <Detail label="Estimated profit" value={money(performance.estimatedProfit)} hint={`After ${money(performance.depreciation)} depreciation`} tone={profitTone} />

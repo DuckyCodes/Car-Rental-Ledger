@@ -145,6 +145,7 @@ export type VehiclePerformance = {
   car: Car;
   bookings: number;
   revenue: number;
+  otherRentalIncome: number;
   completedRevenue: number;
   operatingCosts: number;
   operatingProfit: number;

@@ -1,3 +1,5 @@
+import { calculateShortTermPrice } from "./rentalModels";
+
 export type JournalLine = {
   accountCode: string;
   debitCents: number;
@@ -27,6 +29,9 @@ export const calculateRentalContractCents = (rental: {
   start_date: string;
   end_date: string;
   daily_rate?: number;
+  weekly_rate?: number;
+  use_weekly_package?: boolean | number;
+  weekly_discount_percent?: number;
   direct_total_income?: number;
   extra_km_rate?: number;
   included_km_per_day?: number;
@@ -65,7 +70,14 @@ export const calculateRentalContractCents = (rental: {
   }
   const base = Number(rental.direct_total_income || 0) > 0
     ? Number(rental.direct_total_income)
-    : Number(rental.daily_rate || 0) * days;
+    : calculateShortTermPrice({
+        startDate: rental.start_date,
+        endDate: rental.end_date,
+        dailyRate: Number(rental.daily_rate || 0),
+        weeklyRate: Number(rental.weekly_rate || 0),
+        useWeeklyPackage: Boolean(rental.use_weekly_package),
+        weeklyDiscountPercent: Number(rental.weekly_discount_percent || 0),
+      });
   const feeIncome = [rental.late_fee, rental.add_on_fee, rental.drop_off_fee, rental.damage_fee, rental.admin_fee, rental.cleaning_fee]
     .reduce<number>((sum, amount) => sum + Number(amount || 0), 0);
   return moneyToCents(Math.max(0,

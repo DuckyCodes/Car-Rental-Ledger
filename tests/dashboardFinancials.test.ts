@@ -70,7 +70,7 @@ const calc = (options: { rentals?: Rental[]; expenses?: Expense[]; transactions?
   insurancePremiums: options.insurancePremiums,
 });
 
-test("dashboard keeps short-term revenue after retained deposits, reimbursements and mileage are calculated", () => {
+test("dashboard uses supplied short-term rental revenue without adding deposit fields", () => {
   const cases = [
     { id: 16, revenue: 175, deposit_collected: 750, deposit_returned: 720.02, on_trip_charging_fee: 9.98, post_trip_charging_fee: 5 },
     { id: 17, revenue: 715, deposit_collected: 750, deposit_returned: 600, on_trip_charging_fee: 35, post_trip_charging_fee: 20, start_km: 19531, end_km: 20371 },
@@ -98,6 +98,33 @@ test("fully returned deposits do not change short-term rental revenue", () => {
   const r = rental({ start_date: "2026-12-01", end_date: "2027-01-01", deposit_collected: 750, deposit_returned: 750, direct_total_income: 175 });
   const result = calc({ rentals: [r], rentalValue: (booking) => dashboardRentalValue(booking, () => 175) });
   assert.equal(result.earnedCents, 17_500);
+});
+
+test("explicit posted deposit retention is separate other income and is counted once", () => {
+  const r = rental({ start_date: "2026-12-01", end_date: "2027-01-01", deposit_collected: 750, deposit_returned: 0, direct_total_income: 500 });
+  const result = calc({
+    rentals: [r],
+    transactions: [tx("deposit_retained", 25_000, "rental", r.identification)],
+    rentalValue: (booking) => dashboardRentalValue(booking, () => 500),
+  });
+  assert.equal(result.earnedCents, 50_000, "refundable deposit fields are excluded from service revenue");
+  assert.equal(result.otherRentalIncomeCents, 25_000, "only the posted retention transaction is recognized separately");
+  assert.equal(result.rentalCollectedCents, 0, "retention is not a second rental cash receipt");
+  assert.equal(result.deposits, 0, "retention does not count as a new deposit receipt");
+  assert.equal(result.earnedCents + result.otherRentalIncomeCents, 75_000);
+});
+
+test("future-dated retained deposits stay out of all-time posted P&L through today", () => {
+  const r = rental({ start_date: "2026-12-01", end_date: "2027-01-01", direct_total_income: 500 });
+  const result = calc({
+    rentals: [r], period: "all", today: "2026-12-25",
+    transactions: [
+      tx("deposit_retained", 2500, "rental", r.identification, { transaction_date: "2026-12-20" }),
+      tx("deposit_retained", 4000, "rental", r.identification, { transaction_date: "2026-12-28" }),
+    ],
+    rentalValue: () => 500,
+  });
+  assert.equal(result.otherRentalIncomeCents, 2500);
 });
 
 test("monthly rental value and renter-direct insurance stay outside deposit adjustments and rental revenue", () => {

@@ -88,9 +88,9 @@ const normalizeFundingSource = (value: string | undefined) => value === "busines
   : value === "shareholder" || value === "shareholder_loan" || value === "shareholder_contribution" ? "shareholder" : "unknown";
 
 /**
- * The supplied rental revenue is already calculated from the booking terms,
- * including any retained-deposit income net of reimbursements and mileage.
- * Keep deposits out of this adapter so those amounts are not deducted twice.
+ * The supplied rental revenue is calculated from the booking terms and excludes
+ * refundable deposits. A deposit is other income only after an explicit posted
+ * deposit-retained transaction, which is reported separately by transaction date.
  */
 export function dashboardRentalValue(rental: Rental, rentalRevenue: (rental: Rental) => number) {
   const value = Number(rentalRevenue(rental) || 0);
@@ -538,7 +538,7 @@ export function calculateDashboardFinancials(input: {
   const interestExpenseCents = accrued.filter((e) => isInterest(e) && !linkedLoanExpenseIds.has(e.identification)).reduce((sum, e) => sum + expenseAmount(e), 0)
     + policyFinancingCents
     + periodLoanTransactions.reduce((sum, tx) => sum + Math.max(0, cents(tx.interest_cents)), 0);
-  const retainedDepositIncomeCents = txPeriod.filter((t) => t.source_type === "rental" && t.type === "deposit_retained").reduce((sum, t) => sum + cents(t.amount_cents), 0);
+  const retainedDepositIncomeCents = txPeriod.filter((t) => t.transaction_date <= input.today && t.source_type === "rental" && t.type === "deposit_retained").reduce((sum, t) => sum + cents(t.amount_cents), 0);
   const otherRentalIncomeCents = retainedDepositIncomeCents;
   const expenseGroupsCents = {
     insurance: operatingAccrued.filter((e) => /insurance/i.test(e.category || "")).reduce((s, e) => s + expenseAmount(e), 0) + recurringInsuranceCents + policyGrossCents,

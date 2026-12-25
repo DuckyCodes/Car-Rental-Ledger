@@ -1471,6 +1471,7 @@ app.put('/api/availability-blocks/:identification', (req,res) => {
 const financingBackupTables=['vehicle_loan_transactions','vehicle_loan_reconciliations','vehicle_financing_documents','vehicle_financing_revisions'];
 const backupTables=['accounting_entities','accounts','financial_accounts','cars',...financingBackupTables,'fleet_availability_blocks','valuations','rentals','rental_assignment_reconciliation_actions','rental_assignment_balance_reconciliation_actions','rental_revenue_allocation_actions','rental_schedule_reconciliations','rental_receipt_split_actions','rental_switch_price_terms','expenses',...insuranceBackupTables,'rental_contract_terms','contract_adjustments','monthly_contract_terms','rental_billing_schedule','rental_mileage_ledger','rental_adjustments','rental_payments','rental_payment_reconciliations','rental_installments','rental_installment_adjustments','rental_payment_allocations','rental_insurance_charges','rental_contract_events','rental_authorization_audit','expense_payments','journal_entries','journal_lines','accounting_review_flags','source_record_audit','confirmed_receipt_clearings'];
 app.get('/api/backup', (_req,res) => {
+  try { requireRole('manager'); } catch(e:any) { return res.status(403).json({error:e.message}); }
   try {
     const out:any={exportedAt:new Date().toISOString(),version:2,tables:{}};
     for(const table of backupTables) out.tables[table]=db.prepare(`SELECT * FROM ${table}`).all();

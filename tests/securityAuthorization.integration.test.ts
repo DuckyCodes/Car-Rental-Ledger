@@ -49,6 +49,9 @@ test("read-only server role cannot upload receipt files", async (t) => {
   }
   assert.equal(ready, true, `Synthetic read-only server did not start (${lastError})\n${childOutput}`);
 
+  const backupResponse = await fetch(`${base}/api/backup`);
+  assert.equal(backupResponse.status, 403, "read-only role cannot export the full accounting database and receipt files");
+
   const response = await fetch(`${base}/api/receipt`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },

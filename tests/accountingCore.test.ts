@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   allocateFixedRentalContractByMonth,
+  calculateRentalContractCents,
   moneyToCents,
   recognizeRentalRevenueByMonth,
   rentalPaymentStatus,
@@ -30,6 +31,16 @@ test("fixed rental allocation preserves same-day service and rejects invalid dat
 test("money is rounded to cents at transaction boundaries", () => {
   assert.equal(moneyToCents(12.345), 1235);
   assert.equal(moneyToCents(12.344), 1234);
+});
+
+test("contract accounting fallback uses the same weekly-package and discount pricing as rental reports", () => {
+  const weekly = {
+    start_date: "2026-12-01", end_date: "2026-12-11", daily_rate: 70, weekly_rate: 400,
+    use_weekly_package: true, weekly_discount_percent: 0,
+  };
+  assert.equal(calculateRentalContractCents(weekly), 61000);
+  assert.equal(calculateRentalContractCents({ ...weekly, use_weekly_package: false, weekly_discount_percent: 10 }), 63000);
+  assert.equal(calculateRentalContractCents({ ...weekly, direct_total_income: 525 }), 52500, "an explicit direct amount remains authoritative");
 });
 
 test("three full service months recognize a 5400 dollar contract at 1800 per month", () => {

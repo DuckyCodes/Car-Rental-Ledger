@@ -295,7 +295,7 @@ export function RentalForm({
       {d.rental_type !== "monthly" && d.booking_source === "Direct" && (
         <>
           <div className="field wide"><div className="section-divider">Direct rental income</div></div>
-          <Field label="Total direct rental income (CAD; overrides daily income)">
+          <Field label="Base direct rental income (CAD; overrides daily income, separately entered fees are added)">
             <NumericInput min="0" step="0.01" value={d.direct_total_income} onChange={(e) => set("direct_total_income", e.target.value)} />
           </Field>
           <div className="field wide"><div className="section-divider">Pass-through reimbursements (excluded from profit)</div></div>

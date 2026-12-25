@@ -101,6 +101,8 @@ export function ReportsPage({ context }: { context: PageContext }) {
     save,
     refresh,
     revenue,
+    otherRentalIncome = 0,
+    completedOtherRentalIncome = 0,
     completedRevenue,
     monthExpenses,
     cashExpenses,
@@ -159,10 +161,10 @@ export function ReportsPage({ context }: { context: PageContext }) {
   const revenueBookingCount = monthRentals.filter(
     (r) => rentalRevenueForSelectedPeriod(r) > 0,
   ).length;
-  const operatingMargin = revenue > 0 ? (operatingProfit / revenue) * 100 : 0;
+  const operatingMargin = revenue + otherRentalIncome > 0 ? (operatingProfit / (revenue + otherRentalIncome)) * 100 : 0;
   const cashFlowMargin = revenue > 0 ? (cashFlow / revenue) * 100 : 0;
-  const completedOperatingMargin = completedRevenue > 0 ? ((completedRevenue - monthExpenses) / completedRevenue) * 100 : 0;
-  const completedOperatingProfit = completedRevenue - monthExpenses;
+  const completedOperatingProfit = completedRevenue + completedOtherRentalIncome - monthExpenses;
+  const completedOperatingMargin = completedRevenue + completedOtherRentalIncome > 0 ? (completedOperatingProfit / (completedRevenue + completedOtherRentalIncome)) * 100 : 0;
   const completedDepreciation = monthRentals.filter((r) => r.end_date <= new Date().toISOString().slice(0, 10)).reduce((sum, rental) => sum + rentalDepreciationForSelectedPeriod(rental), 0);
   const completedNetIncome = completedOperatingProfit - completedDepreciation;
   const completedCashFlow =
@@ -344,6 +346,22 @@ export function ReportsPage({ context }: { context: PageContext }) {
             })
           }
         />
+        {otherRentalIncome !== 0 && <Metric
+          label="Other posted income"
+          value={money(otherRentalIncome)}
+          hint="Explicit retained deposits by posting date; original deposit cash is not counted again"
+          icon={<CircleDollarSign />}
+          tone="green"
+          onInfo={() => showCalculation({
+            title: "Other posted income",
+            definition: "Explicit posted deposit-retained transactions recognized by transaction date. The original deposit receipt remains the cash event, so this amount is not added again to cash flow.",
+            formula: "Sum of posted deposit-retained transactions in the selected period and vehicle scope",
+            items: [
+              { label: "Other posted income", value: money(otherRentalIncome) },
+              { label: "Added to cash flow", value: money(0) },
+            ],
+          })}
+        />}
         <Metric
           label="Completed rental income"
           value={money(completedRevenue)}
@@ -610,19 +628,20 @@ export function ReportsPage({ context }: { context: PageContext }) {
         <Metric
           label="Completed operating profit (before depreciation)"
           value={money(completedOperatingProfit)}
-          hint={`${completedOperatingMargin.toFixed(1)}% of completed rental income; before depreciation and principal`}
+          hint={`${completedOperatingMargin.toFixed(1)}% of completed rental and posted other income; before depreciation and principal`}
           icon={<ChartNoAxesCombined />}
-          tone={operatingProfit >= 0 ? "blue" : "red"}
+          tone={completedOperatingProfit >= 0 ? "blue" : "red"}
           onInfo={() =>
             showCalculation({
-              title: "Operating profit",
+              title: "Completed operating profit",
               definition:
-                "Estimated profit before depreciation. Loan principal is excluded because it reduces the loan balance rather than representing an operating cost.",
-              formula: "Rental revenue − operating costs",
+                "Completed rental service revenue and posted retention income linked to completed rentals, less selected-period operating costs. Loan principal is excluded because it reduces the loan balance rather than representing an operating cost.",
+              formula: "Completed rental revenue + completed posted other income − operating costs",
               items: [
-                { label: "Rental revenue", value: money(revenue) },
+                { label: "Completed rental revenue", value: money(completedRevenue) },
+                { label: "Completed posted other income", value: money(completedOtherRentalIncome) },
                 { label: "Operating costs", value: money(monthExpenses) },
-                { label: "Operating profit", value: money(operatingProfit) },
+                { label: "Completed operating profit", value: money(completedOperatingProfit) },
               ],
             })
           }
@@ -630,17 +649,18 @@ export function ReportsPage({ context }: { context: PageContext }) {
         <Metric
           label="Booked operating margin"
           value={`${operatingMargin.toFixed(1)}%`}
-          hint="Operating profit as a share of rental revenue"
+          hint="Operating profit as a share of rental and other posted income"
           icon={<ChartNoAxesCombined />}
           tone={operatingMargin >= 0 ? "blue" : "red"}
           onInfo={() =>
             showCalculation({
               title: "Operating margin",
-              definition: "Estimated operating profit as a percentage of rental revenue, before depreciation and loan principal.",
-              formula: "Operating profit ÷ rental revenue × 100",
+              definition: "Estimated operating profit as a percentage of rental and other posted income, before depreciation and loan principal.",
+              formula: "Operating profit ÷ (rental revenue + other posted income) × 100",
               items: [
                 { label: "Operating profit", value: money(operatingProfit) },
                 { label: "Rental revenue", value: money(revenue) },
+                { label: "Other posted income", value: money(otherRentalIncome) },
                 { label: "Operating margin", value: `${operatingMargin.toFixed(1)}%` },
               ],
             })

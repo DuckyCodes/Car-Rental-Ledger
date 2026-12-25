@@ -111,7 +111,12 @@ export function useLedgerCalculations({
       : Math.max(0, num(r.end_km) - num(r.start_km));
   const rentalGrossRevenue = (r: Rental): number => {
     if ("__base_rental" in r) return rentalGrossRevenue((r as any).__base_rental) * Number((r as any).revenueShare || 0);
-    if (r.rental_type === "monthly") return r.contract_amount_cents != null ? Number(r.contract_amount_cents) / 100 : calculateMonthlyContractTotal(r.start_date,r.end_date,num(r.monthly_rate));
+    if (r.rental_type === "monthly") {
+      if (r.contract_amount_cents != null) return Number(r.contract_amount_cents) / 100;
+      const monthlyAddOns = (Number(r.fsd_monthly_charge_cents || 0) + Number(r.premium_connectivity_monthly_charge_cents || 0) + Number(r.other_recurring_monthly_charge_cents || 0)
+        + (r.insurance_arrangement === "fixed_contribution" ? Number(r.insurance_fixed_monthly_contribution_cents || 0) : 0)) / 100;
+      return calculateMonthlyContractTotal(r.start_date, r.end_date, num(r.monthly_rate) + monthlyAddOns);
+    }
     const directBaseIncome =
       num(r.direct_total_income) > 0
         ? num(r.direct_total_income)
@@ -119,32 +124,16 @@ export function useLedgerCalculations({
     const directIncome = directBaseIncome + num(r.extra_km_revenue);
     if (num(r.turo_gross_income) > 0) return num(r.turo_gross_income);
     const turoIncome = directIncome;
-    const otherVehicleIncome = r.booking_source === "Turo" ? 0 : num(r.other_revenue);
-    // A retained security deposit is income only to the extent it is not
-    // being used to reimburse charging fees. Charging reimbursements are
-    // pass-through amounts, so they must not inflate trip profitability.
-    const depositReimbursements =
-      num(r.on_trip_charging_fee) +
-      num(r.post_trip_charging_fee) +
-      (r.booking_source === "Turo" ? 0 : num(r.ticket_fee));
-    const extraKmCharge =
-      Math.max(
-        0,
-        rentalDistance(r) -
-          num(r.included_km_per_day) * dateDiff(r.start_date, r.end_date),
-      ) *
-        num(r.extra_km_rate) +
-      num(r.extra_km_revenue);
-    const retainedDepositIncome = Math.max(
-      0,
-      num(r.deposit_collected) -
-        num(r.deposit_returned) -
-        depositReimbursements -
-        extraKmCharge,
-    );
+    // Turo gross is handled above and remains authoritative there. When no
+    // platform gross exists, separately entered fees and other income follow
+    // the same fallback contract formula as accountingCore.
+    const otherVehicleIncome = num(r.other_revenue);
+    const feeIncome = [r.late_fee, r.add_on_fee, r.drop_off_fee, r.damage_fee, r.admin_fee, r.cleaning_fee]
+      .reduce((sum, amount) => sum + num(amount), 0);
     return (
       turoIncome +
-      retainedDepositIncome +
+      otherVehicleIncome +
+      feeIncome +
       Math.max(
         0,
         num(r.end_km) -
@@ -827,6 +816,24 @@ export function useLedgerCalculations({
   const averageBookingLength = revenueTrackedRentals.length
     ? revenueTrackedDays / revenueTrackedRentals.length
     : 0;
+  const transactionInSelectedPeriod = (date: string) => isCustomMonthRange
+    ? date <= today() && selectedRangeHasDate(date)
+    : date <= today() && (month === "all" || monthKey(date) === month);
+  const otherRentalIncome = dashboardTransactions
+    .filter((transaction) => transaction.status === "posted"
+      && transaction.source_type === "rental"
+      && transaction.type === "deposit_retained"
+      && transactionInSelectedPeriod(transaction.transaction_date)
+      && (vehicleFilter === "all" || transaction.vehicle_identification === Number(vehicleFilter)))
+    .reduce((sum, transaction) => sum + Number(transaction.amount_cents || 0), 0) / 100;
+  const completedOtherRentalIncome = dashboardTransactions
+    .filter((transaction) => transaction.status === "posted"
+      && transaction.source_type === "rental"
+      && transaction.type === "deposit_retained"
+      && transactionInSelectedPeriod(transaction.transaction_date)
+      && rentals.some((rental) => rental.identification === transaction.source_id && rental.end_date <= today())
+      && (vehicleFilter === "all" || transaction.vehicle_identification === Number(vehicleFilter)))
+    .reduce((sum, transaction) => sum + Number(transaction.amount_cents || 0), 0) / 100;
   const revenuePerKilometre = distanceTrackedKilometres
     ? distanceTrackedRevenue / distanceTrackedKilometres
     : 0;
@@ -834,7 +841,7 @@ export function useLedgerCalculations({
     (s, r) => s + rentalDepreciationForSelectedPeriod(r),
     0,
   );
-  const operatingProfit = revenue - monthExpenses + automaticInterest + insuranceFinancingCost;
+  const operatingProfit = revenue + otherRentalIncome - monthExpenses + automaticInterest + insuranceFinancingCost;
   const cashProfitBeforePrincipal =
     completedRevenue + completedInsuranceReimbursements + insuranceReimbursementCashForSelectedPeriod(performanceCars.map(car=>car.identification)) - (cashExpenses - principal);
   const profit = operatingProfit - automaticInterest - insuranceFinancingCost - estimatedDep;
@@ -978,8 +985,25 @@ export function useLedgerCalculations({
       (sum, rental) => sum + rentalDepreciationForSelectedPeriod(rental),
       0,
     );
-    const operatingProfit = revenue - operatingCosts;
-    const completedOperatingProfit = completedRevenue - operatingCosts;
+    const otherRentalIncome = dashboardTransactions
+      .filter((transaction) => transaction.status === "posted"
+        && transaction.source_type === "rental"
+        && transaction.type === "deposit_retained"
+        && transaction.transaction_date <= today()
+        && transaction.vehicle_identification === car.identification
+        && (isCustomMonthRange ? selectedRangeHasDate(transaction.transaction_date) : month === "all" || monthKey(transaction.transaction_date) === month))
+      .reduce((sum, transaction) => sum + Number(transaction.amount_cents || 0), 0) / 100;
+    const completedOtherRentalIncome = dashboardTransactions
+      .filter((transaction) => transaction.status === "posted"
+        && transaction.source_type === "rental"
+        && transaction.type === "deposit_retained"
+        && transaction.transaction_date <= today()
+        && transaction.vehicle_identification === car.identification
+        && rentals.some((rental) => rental.identification === transaction.source_id && rental.end_date <= today())
+        && (isCustomMonthRange ? selectedRangeHasDate(transaction.transaction_date) : month === "all" || monthKey(transaction.transaction_date) === month))
+      .reduce((sum, transaction) => sum + Number(transaction.amount_cents || 0), 0) / 100;
+    const operatingProfit = revenue + otherRentalIncome - operatingCosts;
+    const completedOperatingProfit = completedRevenue + completedOtherRentalIncome - operatingCosts;
     const periodKeys=isCustomMonthRange?customRangeMonths:month==='all'?monthKeysBetween(monthKey(car.purchase_date||allTimeEndMonth+'-01'),allTimeEndMonth):[month];
     const fallbackInsuranceCash=periodKeys.filter(key=>!insuranceRecords.some(record=>Number(record.vehicle_identification)===car.identification&&String(record.period_start).slice(0,7)===key)).reduce((sum,key)=>sum+insuranceCostForMonth(car,key),0);
     const cashInsurance=insuranceCashPaidForSelectedPeriod([car.identification])+fallbackInsuranceCash;
@@ -994,14 +1018,15 @@ export function useLedgerCalculations({
       car,
       bookings: carRentals.length,
       revenue,
+      otherRentalIncome,
       completedRevenue,
       operatingCosts: netOperatingCosts,
       operatingProfit,
-      operatingMargin: revenue > 0 ? (operatingProfit / revenue) * 100 : 0,
+      operatingMargin: revenue + otherRentalIncome > 0 ? (operatingProfit / (revenue + otherRentalIncome)) * 100 : 0,
       completedOperatingProfit,
       completedOperatingMargin:
-        completedRevenue > 0
-          ? (completedOperatingProfit / completedRevenue) * 100
+        completedRevenue + completedOtherRentalIncome > 0
+          ? (completedOperatingProfit / (completedRevenue + completedOtherRentalIncome)) * 100
           : 0,
       cashExpenses,
       insuranceReimbursements,
@@ -1054,7 +1079,7 @@ export function useLedgerCalculations({
       completedNetIncome: completedOperatingProfit - financingInterest - completedDepreciation,
       financingInterest,
       estimatedProfit,
-      profitMargin: revenue > 0 ? (estimatedProfit / revenue) * 100 : 0,
+      profitMargin: revenue + otherRentalIncome > 0 ? (estimatedProfit / (revenue + otherRentalIncome)) * 100 : 0,
       utilization: (rentalDays / performancePeriodDays) * 100,
       averageRevenuePerDay: rentalDays ? revenue / rentalDays : 0,
     };
@@ -1250,6 +1275,8 @@ export function useLedgerCalculations({
     averageRevenuePerRentalDay,
     averageDailyKilometres,
     averageBookingLength,
+    otherRentalIncome,
+    completedOtherRentalIncome,
     revenuePerKilometre,
     estimatedDep,
     operatingProfit,

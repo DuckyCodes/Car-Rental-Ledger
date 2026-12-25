@@ -127,6 +127,34 @@ test("v1 database missing switch terms upgrades, exports valid JSON, restores, a
   const resolution=await resolutionResponse.json();
   assert.equal(resolutionResponse.status,200,JSON.stringify(resolution));
 
+  const depositConfirmationResponse=await fetch(`${base}/api/rentals/41/payment-reconciliations`,{
+    method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({confirmation_type:"payment_amount",payment_type:"deposit_receipt",amount_cents:7000,idempotency_key:"synthetic-clearing-deposit",notes:"Synthetic confirmed refundable deposit"}),
+  });
+  const depositConfirmation=await depositConfirmationResponse.json();
+  assert.equal(depositConfirmationResponse.status,201,JSON.stringify(depositConfirmation));
+  const clearingResponse=await fetch(`${base}/api/rentals/41/payment-reconciliations/${depositConfirmation.identification}/clear`,{
+    method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({reason:"Synthetic receipt clearing backup round-trip"}),
+  });
+  const clearing=await clearingResponse.json();
+  assert.equal(clearingResponse.status,201,JSON.stringify(clearing));
+  assert.equal(clearing.clearing.status,"awaiting_bank");
+  const populatedBackupResponse=await fetch(`${base}/api/backup`);
+  assert.equal(populatedBackupResponse.status,200);
+  const populatedBackup=await populatedBackupResponse.json();
+  assert.equal(populatedBackup.tables.confirmed_receipt_clearings.length,1);
+  assert.equal(populatedBackup.tables.confirmed_receipt_clearings[0].identification,clearing.clearing.identification);
+  const populatedRestoreResponse=await fetch(`${base}/api/restore`,{
+    method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(populatedBackup),
+  });
+  const populatedRestore=await populatedRestoreResponse.json();
+  assert.equal(populatedRestoreResponse.status,200,JSON.stringify(populatedRestore));
+  const afterRoundTripResponse=await fetch(`${base}/api/backup`);
+  const afterRoundTrip=await afterRoundTripResponse.json();
+  assert.equal(afterRoundTripResponse.status,200);
+  assert.equal(afterRoundTrip.tables.confirmed_receipt_clearings.length,1);
+  assert.equal(afterRoundTrip.tables.confirmed_receipt_clearings[0].identification,clearing.clearing.identification);
+  assert.equal(afterRoundTrip.tables.confirmed_receipt_clearings[0].status,"awaiting_bank");
+
   const brokenSchema = new Database(databasePath);
   brokenSchema.exec("DROP TABLE rental_switch_price_terms");
   brokenSchema.close();
