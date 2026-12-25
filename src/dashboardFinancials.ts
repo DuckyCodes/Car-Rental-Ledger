@@ -177,6 +177,8 @@ export function calculateDashboardFinancials(input: {
   const relevantRentals = rentals.filter((r) => overlapFor(r) > 0);
   const relevantBookingCount = new Set(relevantRentals.map((r) => r.identification)).size;
   const bookedCents = relevantRentals.reduce((sum, r) => sum + allocated(r, overlapFor(r)), 0);
+  const confirmedBookedCents = relevantRentals.filter((r) => r.accounting_review_status === "confirmed")
+    .reduce((sum, r) => sum + allocated(r, overlapFor(r)), 0);
   const earnedCents = rentals.reduce((sum, r) => sum + earnedForPeriod(r), 0);
   const activeRentals = rentals.filter((r) => r.start_date <= input.today && (r.end_date > input.today || r.start_date === r.end_date && r.start_date === input.today));
   const segmentsByRentalId = new Map<number, Rental[]>();
@@ -253,7 +255,6 @@ export function calculateDashboardFinancials(input: {
     });
   }
   const collectedForSegmentAsOf = (r: Rental) => collectionsBySegmentAsOf.get(segmentKey(r)) || 0;
-  const collectedForSegmentInPeriod = (r: Rental) => periodCollectionsBySegment.get(segmentKey(r)) || 0;
   const outstandingForSegment = (r: Rental) => outstandingBySegment.get(segmentKey(r)) || 0;
   const earnedUnpaidForSegment = (r: Rental) => earnedUnpaidBySegment.get(segmentKey(r)) || 0;
   const relevantRentalIds = new Set(relevantRentals.map((r) => r.identification));
@@ -398,8 +399,14 @@ export function calculateDashboardFinancials(input: {
       const amount = days >= serviceDays ? totalFor(r) : Math.round(totalFor(r) * days / serviceDays);
       return sum + amount;
     }, 0);
-  const forecastRecurringCents = expenses.filter((e) => e.recurring_monthly && (!e.recurring_start_date || e.recurring_start_date < forecastEnd) && (!e.recurring_end_date || e.recurring_end_date >= forecastStart)
-      && !(input.insuranceCostForMonth && e.vehicle_identification != null && isInsuranceExpense(e)))
+  const forecastRecurringCents = expenses.filter((e) => {
+    const recurringStart = e.recurring_start_date || e.date;
+    return Boolean(e.recurring_monthly)
+      && recurringStart < forecastEnd
+      && (!e.recurring_end_date || e.recurring_end_date >= forecastStart)
+      && !isFinance(e) && !isCapital(e) && !isReimbursement(e)
+      && !(input.insuranceCostForMonth && e.vehicle_identification != null && isInsuranceExpense(e));
+  })
     .reduce((sum, e) => sum + expenseAmount(e), 0);
   let forecastInsuranceCents = 0;
   if (input.insuranceCostForMonth) {
@@ -424,7 +431,10 @@ export function calculateDashboardFinancials(input: {
   }, 0);
   const activeRevenueEarnedCents = activeRentals.reduce((sum, r) => sum + earnedForPeriod(r), 0);
   const rentalCollected = isSingleVehicleView
-    ? relevantRentals.reduce((sum, segment) => sum + collectedForSegmentInPeriod(segment), 0)
+    ? [...periodCollectionsBySegment.entries()].reduce((sum, [key, amount]) => {
+      const vehicleId = Number(key.split("|")[1]);
+      return carIds.has(vehicleId) ? sum + amount : sum;
+    }, 0)
     : rentalCollectedCents;
   const deposits = isSingleVehicleView ? null : depositsCents;
   const netCashFlowCents = isSingleVehicleView ? null : rentalCollectedCents + insuranceReceipts + depositsCents + otherCashFlowCents - operatingPaid - interestPaid - principalPaid - otherFinancingPaid - capitalPaid;
@@ -432,7 +442,7 @@ export function calculateDashboardFinancials(input: {
   return {
     bounds, activeRows, activeCount: activeRentalIds.size, assignmentReviewRows, assignmentMileageReviewRows,
     unallocatedAssignmentRevenueCents: assignmentReviewRows.reduce((sum, row) => sum + row.unallocated_revenue_cents, 0),
-    bookedCents, earnedCents, rentalCollectedCents: rentalCollected,
+    bookedCents, confirmedBookedCents, earnedCents, rentalCollectedCents: rentalCollected,
     outstandingCents, earnedUnpaidCents, futureCents,
     activeRevenueEarnedCents, activeRemainingCents: activeRows.reduce((s, r) => s + r.remainingCents, 0),
     activeRentalDays, occupiedRentalDays, bookedRentalDays, completedRentalDays, periodDays, vehicleDays, blockedVehicleDays, availableVehicleDays, utilization,
@@ -451,11 +461,18 @@ export function calculateDashboardFinancials(input: {
     capitalPaidCents: capitalPaid,
     otherCashFlowCents,
     netCashFlowCents,
+    analyticallyAllocatedRentalCashCents,
+    rentalCashUnallocatedPeriodCents,
+    rentalCashUnallocatedAsOfCents,
     forecastRevenueCents, forecastExpenseCents: forecastRecurringCents + forecastInsuranceCents,
     confirmedFutureRevenueCents,
     forecastLoanPaymentCents: scheduledLoanCents, forecastInterestCents,
-    forecastOperatingProfitCents: forecastRevenueCents - forecastRecurringCents - forecastInsuranceCents - forecastInterestCents,
-    forecastCashFlowCents: forecastRevenueCents - forecastRecurringCents - forecastInsuranceCents - scheduledLoanCents,
+    forecastOperatingProfitCents: forecastRevenueCents - forecastRecurringCents - forecastInsuranceCents,
+    forecastProfitAfterInterestCents: forecastRevenueCents - forecastRecurringCents - forecastInsuranceCents - forecastInterestCents,
+    // Contracted service revenue is not a cash receipt. Payment due/collection
+    // dates and reliable actual expense/loan payment schedules are not available
+    // on this calculation input, so a cash forecast would imply unsupported receipts.
+    forecastCashFlowCents: null,
     vehicleEconomics: selectedCars.map((car) => {
       const carRentals = rentals.filter((r) => r.vehicle_identification === car.identification);
       const carExpenses = accrued.filter((e) => e.vehicle_identification === car.identification);
