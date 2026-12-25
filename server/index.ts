@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { appendRentalSwitchContractAdjustment, adjustRentalContract, buildRentalAssignmentReconciliationPreview, ensureRentalBaseContractTerm, getLedgerAccountBalanceCents, installAccountingSchema, postExpenseAccrual, postJournal, postRentalAssignmentExpenseReclassification, postRentalAssignmentRevenueReclassification, postRentalRecognitionThrough, recordExpensePayment, recordRentalPayment, recordConfirmedUnreconciledRentalPayment, resolveConfirmedRentalPaymentReconciliation, summarizeUnreconciledRentalConfirmations, recordInsuranceReimbursement, voidInsuranceReimbursement, reverseActiveSourceJournals } from './accounting';
+import { appendRentalSwitchContractAdjustment, adjustRentalContract, buildRentalAssignmentReconciliationPreview, ensureRentalBaseContractTerm, getLedgerAccountBalanceCents, installAccountingSchema, postExpenseAccrual, postJournal, postRentalAssignmentExpenseReclassification, postRentalAssignmentRevenueReclassification, postRentalRecognitionThrough, recordExpensePayment, recordRentalPayment, recordConfirmedUnreconciledRentalPayment, resolveConfirmedRentalPaymentReconciliation, summarizeUnreconciledRentalConfirmations, recordInsuranceReimbursement, voidInsuranceReimbursement, reverseActiveSourceJournals, postConfirmedRentalReceiptToClearing, recordClearedRentalPayment } from './accounting';
 import { installInsuranceSchema, insuranceBackupTables } from './insuranceSchema';
 import { allocateCentsByWeights, installmentStatus, planInstallmentAllocations } from '../src/rentalReceivables';
 import { calculateInsurancePassThroughCents, calculateMileageLedger } from '../src/rentalModels';
@@ -575,7 +575,9 @@ app.get('/api/dashboard/cash-transactions', (_req,res) => {
 app.get('/api/rentals/:identification/payments', (req,res) => {
   const rentalId=Number(req.params.identification);
   const payments=db.prepare('SELECT * FROM rental_payments WHERE rental_identification=? ORDER BY transaction_date DESC,identification DESC').all(rentalId);
-  const paymentReconciliations=db.prepare('SELECT * FROM rental_payment_reconciliations WHERE rental_identification=? ORDER BY created_at DESC,identification DESC').all(rentalId);
+  const paymentReconciliations=db.prepare(`SELECT r.*,c.identification AS clearing_identification,c.status AS clearing_status,c.journal_entry_identification AS clearing_journal_entry_identification,c.payment_identification AS clearing_payment_identification,c.created_at AS clearing_created_at,c.matched_at AS clearing_matched_at
+    FROM rental_payment_reconciliations r LEFT JOIN confirmed_receipt_clearings c ON c.reconciliation_identification=r.identification
+    WHERE r.rental_identification=? ORDER BY r.created_at DESC,r.identification DESC`).all(rentalId);
   const rental=db.prepare('SELECT identification,start_date,end_date,contract_amount_cents FROM rentals WHERE identification=?').get(rentalId);
   const summary=rentalPaymentSummary(rentalId);
   const confirmed=summarizeUnreconciledRentalConfirmations(paymentReconciliations as any[],summary.remaining_balance_cents);
@@ -593,7 +595,29 @@ app.post('/api/rentals/:identification/payment-reconciliations/:reconciliationId
   const rentalId=Number(req.params.identification), reconciliationId=Number(req.params.reconciliationId);
   try { requireRole('manager'); } catch(e:any) { return res.status(403).json({error:e.message}); }
   try {
+    const clearing=db.prepare("SELECT status FROM confirmed_receipt_clearings WHERE reconciliation_identification=?").get(reconciliationId) as any;
+    if(clearing?.status==='awaiting_bank') return res.status(409).json({error:'This confirmed amount has been posted to receipt clearing. Match actual bank evidence through the clearing workflow to avoid recording the receipt twice.'});
     const saved=db.transaction(()=>resolveConfirmedRentalPaymentReconciliation(db,{...req.body,rental_identification:rentalId,reconciliation_identification:reconciliationId}))();
+    res.json(saved);
+  } catch(e:any) { res.status(400).json({error:e.message}); }
+});
+app.post('/api/rentals/:identification/payment-reconciliations/:reconciliationId/clear', (req,res) => {
+  const rentalId=Number(req.params.identification),reconciliationId=Number(req.params.reconciliationId);
+  try { requireRole('manager'); } catch(e:any) { return res.status(403).json({error:e.message}); }
+  const reason=String(req.body?.reason||'').trim();
+  if(reason.length<8||reason.length>1000) return res.status(400).json({error:'Enter a clearing reason from 8 to 1000 characters.'});
+  try {
+    const saved=db.transaction(()=>postConfirmedRentalReceiptToClearing(db,{rental_identification:rentalId,reconciliation_identification:reconciliationId,adjustment_date:businessToday(),reason}))();
+    res.status(201).json(saved);
+  } catch(e:any) { res.status(400).json({error:e.message}); }
+});
+app.post('/api/rentals/:identification/payment-reconciliations/:reconciliationId/resolve-clearing', (req,res) => {
+  const rentalId=Number(req.params.identification),reconciliationId=Number(req.params.reconciliationId);
+  try { requireRole('manager'); } catch(e:any) { return res.status(403).json({error:e.message}); }
+  try {
+    const rental=db.prepare('SELECT entity_identification,rental_type FROM rentals WHERE identification=? AND deleted_at IS NULL').get(rentalId) as any;
+    if(!rental?.entity_identification) return res.status(400).json({error:'A confirmed rental entity is required before matching bank evidence.'});
+    const saved=db.transaction(()=>{const result=recordClearedRentalPayment(db,{...req.body,rental_identification:rentalId,reconciliation_identification:reconciliationId,entity_identification:Number(rental.entity_identification)});if(result.payment?.payment_type==='rental_receipt'&&rental.rental_type==='monthly') allocateReceipt(Number(result.payment.identification),rentalId);return result;})();
     res.json(saved);
   } catch(e:any) { res.status(400).json({error:e.message}); }
 });
@@ -1445,7 +1469,7 @@ app.put('/api/availability-blocks/:identification', (req,res) => {
   } catch(e:any) { return res.status(400).json({error:e.message}); }
 });
 const financingBackupTables=['vehicle_loan_transactions','vehicle_loan_reconciliations','vehicle_financing_documents','vehicle_financing_revisions'];
-const backupTables=['accounting_entities','accounts','financial_accounts','cars',...financingBackupTables,'fleet_availability_blocks','valuations','rentals','rental_assignment_reconciliation_actions','rental_assignment_balance_reconciliation_actions','rental_revenue_allocation_actions','rental_schedule_reconciliations','rental_receipt_split_actions','rental_switch_price_terms','expenses',...insuranceBackupTables,'rental_contract_terms','contract_adjustments','monthly_contract_terms','rental_billing_schedule','rental_mileage_ledger','rental_adjustments','rental_payments','rental_payment_reconciliations','rental_installments','rental_installment_adjustments','rental_payment_allocations','rental_insurance_charges','rental_contract_events','rental_authorization_audit','expense_payments','journal_entries','journal_lines','accounting_review_flags','source_record_audit'];
+const backupTables=['accounting_entities','accounts','financial_accounts','cars',...financingBackupTables,'fleet_availability_blocks','valuations','rentals','rental_assignment_reconciliation_actions','rental_assignment_balance_reconciliation_actions','rental_revenue_allocation_actions','rental_schedule_reconciliations','rental_receipt_split_actions','rental_switch_price_terms','expenses',...insuranceBackupTables,'rental_contract_terms','contract_adjustments','monthly_contract_terms','rental_billing_schedule','rental_mileage_ledger','rental_adjustments','rental_payments','rental_payment_reconciliations','rental_installments','rental_installment_adjustments','rental_payment_allocations','rental_insurance_charges','rental_contract_events','rental_authorization_audit','expense_payments','journal_entries','journal_lines','accounting_review_flags','source_record_audit','confirmed_receipt_clearings'];
 app.get('/api/backup', (_req,res) => {
   try {
     const out:any={exportedAt:new Date().toISOString(),version:2,tables:{}};
@@ -1909,7 +1933,7 @@ app.post('/api/restore', (req,res) => {
   const receiptValidation=validateBackupReceipts(input);
   if(!receiptValidation.valid) return res.status(400).json({error:receiptValidation.error});
   const hasAccounting=Number((db.prepare(`SELECT
-    (SELECT COUNT(*) FROM journal_entries)+(SELECT COUNT(*) FROM rental_payments)+(SELECT COUNT(*) FROM rental_payment_reconciliations)+(SELECT COUNT(*) FROM expense_payments)+
+    (SELECT COUNT(*) FROM journal_entries)+(SELECT COUNT(*) FROM rental_payments)+(SELECT COUNT(*) FROM rental_payment_reconciliations)+(SELECT COUNT(*) FROM confirmed_receipt_clearings)+(SELECT COUNT(*) FROM expense_payments)+
     (SELECT COUNT(*) FROM contract_adjustments)+(SELECT COUNT(*) FROM rental_contract_terms)+(SELECT COUNT(*) FROM source_record_audit)+
     (SELECT COUNT(*) FROM rental_assignment_reconciliation_actions)+(SELECT COUNT(*) FROM rental_switch_price_terms) AS count`).get() as any).count)>0;
   const hasAvailabilityBlocks=Number((db.prepare('SELECT COUNT(*) AS count FROM fleet_availability_blocks').get() as any).count)>0;
@@ -1919,6 +1943,8 @@ app.post('/api/restore', (req,res) => {
   if(input.version===2&&hasReconciliationActions&&!Array.isArray(inputTables.rental_assignment_reconciliation_actions)) return res.status(409).json({error:'This version 2 backup predates rental assignment reconciliation history. Export a current backup before restoring.'});
   const hasRentalSwitchTerms=Number((db.prepare('SELECT COUNT(*) AS count FROM rental_switch_price_terms').get() as any).count)>0;
   if(input.version===2&&hasRentalSwitchTerms&&!Array.isArray(inputTables.rental_switch_price_terms)) return res.status(409).json({error:'This version 2 backup predates rental vehicle-switch price history. Export a current backup before restoring.'});
+  const hasConfirmedReceiptClearings=Number((db.prepare('SELECT COUNT(*) AS count FROM confirmed_receipt_clearings').get() as any).count)>0;
+  if(input.version===2&&hasConfirmedReceiptClearings&&!Array.isArray(inputTables.confirmed_receipt_clearings)) return res.status(409).json({error:'This backup does not preserve confirmed receipt clearing history. Export a current backup before restoring.'});
   const hasFinancingLedger=Number((db.prepare('SELECT (SELECT COUNT(*) FROM vehicle_loan_transactions)+(SELECT COUNT(*) FROM vehicle_loan_reconciliations)+(SELECT COUNT(*) FROM vehicle_financing_documents)+(SELECT COUNT(*) FROM vehicle_financing_revisions) AS count').get() as any).count)>0;
   const financingCarFields=['vin','trim','purchase_price','vehicle_sales_taxes','vehicle_registration_fees','vehicle_administration_fees','gross_acquisition_outlay','cash_down_payment','manufacturer_rebate','net_acquisition_outlay','loan_lender','loan_borrower','loan_co_borrower','loan_agreement_reference','loan_rate_type','loan_original_amount','loan_annual_interest_rate','loan_term_months','loan_amortization_months','loan_start_date','loan_monthly_payment','loan_payment_frequency','loan_payment_day','loan_first_payment_date','loan_maturity_date','loan_balloon_payment','loan_total_interest','loan_contractual_total_interest','loan_contractual_total_repayments','loan_payment_bank','loan_interest_method','loan_rental_authorization_status','loan_processing_delay_rule','loan_bank_holidays_json','loan_current_balance','loan_balance_effective_date'];
   const existingCars=db.prepare('SELECT * FROM cars').all() as Record<string,unknown>[];
@@ -1932,7 +1958,7 @@ app.post('/api/restore', (req,res) => {
   if(hasVehicleFinancingTerms&&input.version!==2) return res.status(409).json({error:'This backup does not preserve current vehicle financing terms. Export a current version 2 backup before restoring.'});
   if(hasVehicleFinancingTerms&&(!Array.isArray(inputTables.cars)||inputTables.cars.length===0||inputTables.cars.some((row:any)=>financingCarFields.some((field)=>!Object.prototype.hasOwnProperty.call(row,field))))) return res.status(409).json({error:'This version 2 backup predates current vehicle financing fields or contains no vehicles. Export a current backup before restoring.'});
   if(input.version===2&&hasFinancingLedger&&financingBackupTables.some((table)=>!Array.isArray(inputTables[table]))) return res.status(409).json({error:'This backup predates vehicle financing payment or revision history. Export a current backup before restoring.'});
-  const optionalBackupTables=['fleet_availability_blocks','rental_assignment_reconciliation_actions','rental_assignment_balance_reconciliation_actions','rental_revenue_allocation_actions','rental_schedule_reconciliations','rental_receipt_split_actions','rental_switch_price_terms','insurance_records','insurance_record_audit','insurance_reimbursements','insurance_reimbursement_audit','vehicle_insurance_premiums','rental_insurance_charges','monthly_contract_terms','rental_billing_schedule','rental_mileage_ledger','rental_adjustments','rental_payment_reconciliations','rental_installments','rental_installment_adjustments','rental_payment_allocations','rental_contract_events','rental_authorization_audit',...financingBackupTables];
+  const optionalBackupTables=['fleet_availability_blocks','rental_assignment_reconciliation_actions','rental_assignment_balance_reconciliation_actions','rental_revenue_allocation_actions','rental_schedule_reconciliations','rental_receipt_split_actions','rental_switch_price_terms','insurance_records','insurance_record_audit','insurance_reimbursements','insurance_reimbursement_audit','vehicle_insurance_premiums','rental_insurance_charges','monthly_contract_terms','rental_billing_schedule','rental_mileage_ledger','rental_adjustments','rental_payment_reconciliations','rental_installments','rental_installment_adjustments','rental_payment_allocations','rental_contract_events','rental_authorization_audit','confirmed_receipt_clearings',...financingBackupTables];
   if(input.version===2&&backupTables.some((table)=>!Array.isArray(inputTables[table])&&!optionalBackupTables.includes(table))) return res.status(400).json({error:'Accounting backup is incomplete'});
   const backupDir=path.join(dataDir,'backups'); fs.mkdirSync(backupDir,{recursive:true});
   const before:any={exportedAt:new Date().toISOString(),version:2,tables:{}};
@@ -1959,11 +1985,11 @@ app.post('/api/restore', (req,res) => {
       }
     }
     const restore=db.transaction(()=>{
-    const tablesToClear=['vehicle_financing_revisions','vehicle_financing_documents','vehicle_loan_reconciliations','vehicle_loan_transactions','rental_assignment_reconciliation_actions','rental_assignment_balance_reconciliation_actions','rental_revenue_allocation_actions','rental_receipt_split_actions','rental_schedule_reconciliations','rental_switch_price_terms','journal_lines','journal_entries','rental_insurance_charges','rental_payment_allocations','rental_installment_adjustments','rental_installments','rental_contract_events','rental_authorization_audit','rental_payment_reconciliations','rental_payments','expense_payments','rental_adjustments','rental_mileage_ledger','rental_billing_schedule','monthly_contract_terms','insurance_reimbursement_audit','insurance_reimbursements','contract_adjustments','rental_contract_terms','insurance_record_audit','insurance_records','vehicle_insurance_premiums','fleet_availability_blocks','source_record_audit','accounting_review_flags','financial_accounts','expenses','rentals','valuations','cars'];
+    const tablesToClear=['confirmed_receipt_clearings','vehicle_financing_revisions','vehicle_financing_documents','vehicle_loan_reconciliations','vehicle_loan_transactions','rental_assignment_reconciliation_actions','rental_assignment_balance_reconciliation_actions','rental_revenue_allocation_actions','rental_receipt_split_actions','rental_schedule_reconciliations','rental_switch_price_terms','journal_lines','journal_entries','rental_insurance_charges','rental_payment_allocations','rental_installment_adjustments','rental_installments','rental_contract_events','rental_authorization_audit','rental_payment_reconciliations','rental_payments','expense_payments','rental_adjustments','rental_mileage_ledger','rental_billing_schedule','monthly_contract_terms','insurance_reimbursement_audit','insurance_reimbursements','contract_adjustments','rental_contract_terms','insurance_record_audit','insurance_records','vehicle_insurance_premiums','fleet_availability_blocks','source_record_audit','accounting_review_flags','financial_accounts','expenses','rentals','valuations','cars'];
       if(input.version===2) tablesToClear.push('accounts','accounting_entities');
       for(const table of tablesToClear) db.prepare(`DELETE FROM ${table}`).run();
       if(input.version===2) {
-        for(const table of ['accounting_entities','accounts','financial_accounts','cars','vehicle_loan_reconciliations','vehicle_financing_documents','vehicle_financing_revisions','fleet_availability_blocks','valuations','rentals','rental_assignment_reconciliation_actions','rental_assignment_balance_reconciliation_actions','rental_schedule_reconciliations','rental_switch_price_terms','expenses','vehicle_loan_transactions','insurance_records','insurance_record_audit','insurance_reimbursements','insurance_reimbursement_audit','vehicle_insurance_premiums','rental_contract_terms','rental_revenue_allocation_actions','contract_adjustments','monthly_contract_terms','rental_billing_schedule','rental_mileage_ledger','rental_adjustments','rental_payments','rental_payment_reconciliations','rental_receipt_split_actions','rental_installments','rental_installment_adjustments','rental_payment_allocations','rental_insurance_charges','rental_contract_events','rental_authorization_audit','expense_payments','journal_entries','journal_lines','accounting_review_flags','source_record_audit']) {
+        for(const table of ['accounting_entities','accounts','financial_accounts','cars','vehicle_loan_reconciliations','vehicle_financing_documents','vehicle_financing_revisions','fleet_availability_blocks','valuations','rentals','rental_assignment_reconciliation_actions','rental_assignment_balance_reconciliation_actions','rental_schedule_reconciliations','rental_switch_price_terms','expenses','vehicle_loan_transactions','insurance_records','insurance_record_audit','insurance_reimbursements','insurance_reimbursement_audit','vehicle_insurance_premiums','rental_contract_terms','rental_revenue_allocation_actions','contract_adjustments','monthly_contract_terms','rental_billing_schedule','rental_mileage_ledger','rental_adjustments','rental_payments','rental_payment_reconciliations','rental_receipt_split_actions','rental_installments','rental_installment_adjustments','rental_payment_allocations','rental_insurance_charges','rental_contract_events','rental_authorization_audit','expense_payments','journal_entries','journal_lines','accounting_review_flags','source_record_audit','confirmed_receipt_clearings']) {
           const rows=(inputTables[table]||[]) as Record<string,unknown>[];
           for(const row of rows) {
             if(table==='expenses') { insertExpenseBackupRow(db,row); continue; }

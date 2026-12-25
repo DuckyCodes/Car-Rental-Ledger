@@ -79,6 +79,7 @@ test("v1 database missing switch terms upgrades, exports valid JSON, restores, a
   assert.ok(Array.isArray(backup.tables.rental_receipt_split_actions));
   assert.ok(Array.isArray(backup.tables.rental_assignment_balance_reconciliation_actions));
   assert.ok(Array.isArray(backup.tables.rental_revenue_allocation_actions));
+  assert.ok(Array.isArray(backup.tables.confirmed_receipt_clearings));
   assert.equal(backup.tables.rental_switch_price_terms.length, 0);
   assert.equal(backup.tables.cars.find((car: any) => car.identification === 31)?.name, "Synthetic preserved vehicle");
   assert.equal(backup.tables.rentals.find((rental: any) => rental.identification === 41)?.renter, "Synthetic preserved renter");

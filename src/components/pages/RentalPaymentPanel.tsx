@@ -28,6 +28,10 @@ type PaymentReconciliation = {
   status: "confirmed_unreconciled" | "resolved";
   resolution_payment_identification: number | null;
   created_at: string;
+  clearing_identification?:number|null;
+  clearing_status?:"awaiting_bank"|"matched"|null;
+  clearing_journal_entry_identification?:number|null;
+  clearing_payment_identification?:number|null;
 };
 type Installment={identification:number;installment_number:number;service_start:string;service_end:string;issue_date:string;due_date:string;amount_cents:number;paid_cents:number;outstanding_cents:number;status:string};
 
@@ -69,6 +73,7 @@ export function RentalPaymentPanel({
   const [allocationDraft,setAllocationDraft]=useState({payment_identification:"",installment_identification:"",amount:""});
   const [reconciliationDraft,setReconciliationDraft]=useState({confirmation_type:"payment_amount",payment_type:"rental_receipt",amount:"",confirmed_transaction_date:"",confirmed_payment_method:"",confirmed_reference:"",notes:"",idempotency_key:crypto.randomUUID()});
   const [resolvePaymentIds,setResolvePaymentIds]=useState<Record<number,string>>({});
+  const [clearingMatchDrafts,setClearingMatchDrafts]=useState<Record<number,{transaction_date:string;payment_method:string;transaction_reference:string}>>({});
   const [odometerDraft,setOdometerDraft]=useState({period_start:"",period_end:"",reading_date:today(),odometer_km:"",adjustment_reason:""});
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -166,6 +171,24 @@ export function RentalPaymentPanel({
     } catch(e:any) { setError(e.message); }
     finally { setBusy(false); }
   };
+  const postReceiptClearing = async (reconciliation:PaymentReconciliation) => {
+    setBusy(true);setError("");
+    try {
+      await api(`/rentals/${rentalId}/payment-reconciliations/${reconciliation.identification}/clear`,{method:"POST",body:JSON.stringify({reason:"Owner-approved noncash clearing adjustment. Actual transaction date, method, and bank reference remain unknown."})});
+      await load();onChanged();
+    } catch(e:any) { setError(e.message); }
+    finally { setBusy(false); }
+  };
+  const matchReceiptClearing = async (reconciliation:PaymentReconciliation) => {
+    const details=clearingMatchDrafts[reconciliation.identification];
+    if(!details?.transaction_date||!details.payment_method.trim()) { setError("Enter the actual transaction date and method from bank or payment evidence."); return; }
+    setBusy(true);setError("");
+    try {
+      await api(`/rentals/${rentalId}/payment-reconciliations/${reconciliation.identification}/resolve-clearing`,{method:"POST",body:JSON.stringify({amount_cents:reconciliation.amount_cents,transaction_date:details.transaction_date,payment_method:details.payment_method.trim(),transaction_reference:details.transaction_reference.trim(),idempotency_key:`confirmed-clearing-bank:${reconciliation.identification}:v1`,notes:"Matched to actual bank evidence from the confirmed receipt clearing."})});
+      await load();onChanged();
+    } catch(e:any) { setError(e.message); }
+    finally { setBusy(false); }
+  };
   const voidPayment = async (payment: Payment) => {
     const reason = window.prompt("Reason for voiding this payment:");
     if (!reason?.trim()) return;
@@ -223,9 +246,11 @@ export function RentalPaymentPanel({
         {paymentReconciliations.map((item)=>{
           const linkedIds=new Set(paymentReconciliations.filter(row=>row.status==="resolved"&&row.resolution_payment_identification).map(row=>Number(row.resolution_payment_identification)));
           const candidates=payments.filter(payment=>payment.status==="posted"&&payment.payment_type===item.payment_type&&Number(payment.amount_cents)===Number(item.amount_cents)&&!linkedIds.has(payment.identification)&&(!item.confirmed_transaction_date||payment.transaction_date===item.confirmed_transaction_date)&&(!item.confirmed_payment_method||payment.payment_method===item.confirmed_payment_method)&&(!item.confirmed_reference||payment.transaction_reference===item.confirmed_reference));
-          return <tr key={item.identification}><td>{item.confirmation_type==="balance_due"?"Confirmed balance due":"Confirmed payment amount"}</td><td>{item.payment_type.replace(/_/g," ")}</td><td>{money(item.amount_cents/100)}</td><td>{item.confirmed_transaction_date||"Not recorded"}</td><td>{item.confirmed_payment_method||"Unknown"}{item.confirmed_reference?<span className="cell-sub">{item.confirmed_reference}</span>:null}</td><td>{item.status.replace(/_/g," ")}</td><td>{item.notes||"—"}</td><td>{item.status==="confirmed_unreconciled"?(candidates.length?<><select aria-label={`Dated payment for reconciliation #${item.identification}`} value={resolvePaymentIds[item.identification]||""} onChange={e=>setResolvePaymentIds(p=>({...p,[item.identification]:e.target.value}))}><option value="">Select matching posted payment</option>{candidates.map(payment=><option key={payment.identification} value={payment.identification}>#{payment.identification} · {payment.transaction_date} · {payment.payment_method} · {money(payment.amount_cents/100)}</option>)}</select><button type="button" className="text-button" disabled={busy||!resolvePaymentIds[item.identification]} onClick={()=>void resolveReconciliation(item)}>Link payment</button></>:"Record dated payment first"):`Payment #${item.resolution_payment_identification}`}</td></tr>;
+          const canClear=item.status==="confirmed_unreconciled"&&item.confirmation_type==="payment_amount"&&["rental_receipt","deposit_receipt"].includes(item.payment_type);
+          const clearingDraft=clearingMatchDrafts[item.identification]||{transaction_date:"",payment_method:"",transaction_reference:""};
+          return <tr key={item.identification}><td>{item.confirmation_type==="balance_due"?"Confirmed balance due":"Confirmed payment amount"}</td><td>{item.payment_type.replace(/_/g," ")}</td><td>{money(item.amount_cents/100)}</td><td>{item.confirmed_transaction_date||"Not recorded"}</td><td>{item.confirmed_payment_method||"Unknown"}{item.confirmed_reference?<span className="cell-sub">{item.confirmed_reference}</span>:null}</td><td>{item.status.replace(/_/g," ")}{item.clearing_status&&<span className="cell-sub">Clearing: {item.clearing_status.replace(/_/g," ")} · journal #{item.clearing_journal_entry_identification}</span>}</td><td>{item.notes||"—"}</td><td>{item.clearing_status==="awaiting_bank"?<div className="payment-entry-form"><p className="cell-sub">Enter the actual bank transaction details to move this amount from clearing to cash.</p><label className="field"><span>Actual transaction date</span><input required type="date" value={clearingDraft.transaction_date} onChange={e=>setClearingMatchDrafts(p=>({...p,[item.identification]:{...clearingDraft,transaction_date:e.target.value}}))}/></label><label className="field"><span>Actual payment method</span><input required maxLength={40} value={clearingDraft.payment_method} onChange={e=>setClearingMatchDrafts(p=>({...p,[item.identification]:{...clearingDraft,payment_method:e.target.value}}))}/></label><label className="field"><span>Bank reference</span><input maxLength={120} value={clearingDraft.transaction_reference} onChange={e=>setClearingMatchDrafts(p=>({...p,[item.identification]:{...clearingDraft,transaction_reference:e.target.value}}))}/></label><button type="button" className="text-button" disabled={busy||!clearingDraft.transaction_date||!clearingDraft.payment_method.trim()} onClick={()=>void matchReceiptClearing(item)}>Match actual bank evidence</button></div>:item.status==="confirmed_unreconciled"?(candidates.length?<><select aria-label={`Dated payment for reconciliation #${item.identification}`} value={resolvePaymentIds[item.identification]||""} onChange={e=>setResolvePaymentIds(p=>({...p,[item.identification]:e.target.value}))}><option value="">Select matching posted payment</option>{candidates.map(payment=><option key={payment.identification} value={payment.identification}>#{payment.identification} · {payment.transaction_date} · {payment.payment_method} · {money(payment.amount_cents/100)}</option>)}</select><button type="button" className="text-button" disabled={busy||!resolvePaymentIds[item.identification]} onClick={()=>void resolveReconciliation(item)}>Link payment</button>{canClear&&<button type="button" className="text-button" disabled={busy} onClick={()=>void postReceiptClearing(item)}>Post noncash clearing adjustment</button>}</>:<>{canClear?<><p className="cell-sub">No posted transaction is linked. This adjustment keeps the amount out of cash until bank evidence is entered.</p><button type="button" className="text-button" disabled={busy} onClick={()=>void postReceiptClearing(item)}>Post noncash clearing adjustment</button></>:"Record dated payment first"}</>):`Payment #${item.resolution_payment_identification}`}</td></tr>;
         })}
-      </tbody></table><p className="cell-sub">Confirmed receipt amounts do not become cash, and balance-due amounts do not become accounts receivable. Linking requires an exact matching posted payment with its actual date and method.</p></div> : <p className="cell-sub">No confirmed unreconciled amounts.</p>}
+      </tbody></table><p className="cell-sub">A clearing adjustment uses the separate 1190 asset account and does not create cash. Matching requires the exact amount and actual payment date and method, then transfers the amount from clearing to cash without posting rent or deposit liability a second time. Balance-due confirmations do not become accounts receivable.</p></div> : <p className="cell-sub">No confirmed unreconciled amounts.</p>}
       <button type="button" className="secondary" onClick={() => setOpen((value) => !value)}>
         {open ? "Close payment entry" : "Record payment or deposit"}
       </button>

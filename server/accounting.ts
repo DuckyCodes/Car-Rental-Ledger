@@ -442,6 +442,37 @@ export function installAccountingSchema(db: Database.Database) {
     db.prepare("INSERT OR IGNORE INTO schema_migrations(version,name) VALUES (109,?)")
       .run("effective revenue allocation method for fixed rental contract terms");
   })();
+  db.transaction(() => {
+    db.exec(`CREATE TABLE IF NOT EXISTS accounts (
+      identification INTEGER PRIMARY KEY,
+      code TEXT NOT NULL UNIQUE,
+      name TEXT NOT NULL,
+      account_type TEXT NOT NULL CHECK(account_type IN ('asset','contra_asset','liability','equity','revenue','expense')),
+      normal_balance TEXT NOT NULL CHECK(normal_balance IN ('debit','credit')),
+      active INTEGER NOT NULL DEFAULT 1
+    )`);
+    db.prepare("INSERT INTO accounts(code,name,account_type,normal_balance) VALUES ('1190','Confirmed receipts awaiting bank reconciliation','asset','debit') ON CONFLICT(code) DO NOTHING").run();
+    db.exec(`CREATE TABLE IF NOT EXISTS confirmed_receipt_clearings (
+      identification INTEGER PRIMARY KEY,
+      reconciliation_identification INTEGER NOT NULL UNIQUE REFERENCES rental_payment_reconciliations(identification) ON DELETE RESTRICT,
+      rental_identification INTEGER NOT NULL REFERENCES rentals(identification) ON DELETE RESTRICT,
+      journal_entry_identification INTEGER NOT NULL UNIQUE REFERENCES journal_entries(identification) ON DELETE RESTRICT,
+      amount_cents INTEGER NOT NULL CHECK(amount_cents > 0),
+      adjustment_date TEXT NOT NULL,
+      reason TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'awaiting_bank' CHECK(status IN ('awaiting_bank','matched')),
+      payment_identification INTEGER UNIQUE REFERENCES rental_payments(identification) ON DELETE RESTRICT,
+      idempotency_key TEXT NOT NULL UNIQUE,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      matched_at TEXT,
+      CHECK((status='awaiting_bank' AND payment_identification IS NULL AND matched_at IS NULL) OR
+        (status='matched' AND payment_identification IS NOT NULL AND matched_at IS NOT NULL))
+    );
+    CREATE INDEX IF NOT EXISTS confirmed_receipt_clearings_rental_status_idx
+      ON confirmed_receipt_clearings(rental_identification,status,identification);`);
+    db.prepare("INSERT OR IGNORE INTO schema_migrations(version,name) VALUES (110,?)")
+      .run("confirmed rental receipts held in noncash clearing until bank matched");
+  })();
 }
 
 export type StoredJournalLine = JournalLine & {
@@ -1013,6 +1044,14 @@ export function recordRentalPayment(db: Database.Database, input: any) {
   const financialAccountId = input.financial_account_identification ? Number(input.financial_account_identification) : null;
   const status = input.status === "pending" ? "pending" : "posted";
   const notes = String(input.notes || "").slice(0, 1000);
+  if (input.clearing_reconciliation_identification)
+    throw new Error("Use the confirmed-receipt clearing match workflow so the payment is posted against clearing without double-counting rent");
+  const pendingClearing = db.prepare(`SELECT c.identification FROM confirmed_receipt_clearings c
+    JOIN rental_payment_reconciliations r ON r.identification=c.reconciliation_identification
+    WHERE c.rental_identification=? AND c.status='awaiting_bank' AND r.payment_type=? LIMIT 1`)
+    .get(rentalId,type);
+  if (pendingClearing)
+    throw new Error("A confirmed payment of this type is already held in the receipt-clearing account. Match it to bank evidence through the clearing workflow instead of recording another receipt.");
   const priorRequest = db.prepare("SELECT * FROM rental_payments WHERE idempotency_key=?").get(idempotencyKey) as any;
   if (priorRequest) {
     const sameRequest = Number(priorRequest.rental_identification) === rentalId &&
@@ -1174,6 +1213,140 @@ export function resolveConfirmedRentalPaymentReconciliation(db: Database.Databas
   db.prepare("INSERT INTO source_record_audit(source_type,source_identification,action,previous_payload,new_payload,reason) VALUES ('rental_payment_reconciliation',?,'updated',?,?,?)")
     .run(reconciliationId,JSON.stringify(before),JSON.stringify(updated),`Linked to posted rental payment #${paymentId}: ${reason}`);
   return updated;
+}
+
+/** Post a confirmed receipt to a noncash control asset while bank details remain unknown. */
+export function postConfirmedRentalReceiptToClearing(db: Database.Database, input: any) {
+  const rentalId=Number(input.rental_identification), reconciliationId=Number(input.reconciliation_identification);
+  const adjustmentDate=String(input.adjustment_date||""), reason=String(input.reason||"").trim();
+  if(!Number.isSafeInteger(rentalId)||rentalId<=0||!Number.isSafeInteger(reconciliationId)||reconciliationId<=0)
+    throw new Error("Choose a valid rental and confirmed payment record");
+  const reconciliation=db.prepare("SELECT * FROM rental_payment_reconciliations WHERE identification=? AND rental_identification=?").get(reconciliationId,rentalId) as any;
+  if(!reconciliation) throw new Error("Confirmed payment was not found for this rental");
+  const existing=db.prepare("SELECT * FROM confirmed_receipt_clearings WHERE reconciliation_identification=?").get(reconciliationId) as any;
+  if(existing) {
+    if(Number(existing.rental_identification)!==rentalId||Number(existing.amount_cents)!==Number(reconciliation.amount_cents))
+      throw new Error("This confirmed payment already has a clearing entry for different rental or amount details");
+    return {reconciliation,clearing:existing,journal_entry_identification:Number(existing.journal_entry_identification),replayed:true};
+  }
+  if(!validDate(adjustmentDate)) throw new Error("Enter a valid accounting adjustment date");
+  if(reason.length<8||reason.length>1000) throw new Error("Enter an adjustment reason of 8 to 1000 characters");
+  if(reconciliation.status!=="confirmed_unreconciled"||reconciliation.confirmation_type!=="payment_amount"||!["rental_receipt","deposit_receipt"].includes(reconciliation.payment_type))
+    throw new Error("Only an unresolved confirmed rental receipt or refundable deposit can be posted to clearing");
+  const rental=db.prepare("SELECT * FROM rentals WHERE identification=? AND deleted_at IS NULL").get(rentalId) as any;
+  if(!rental?.entity_identification) throw new Error("A confirmed operating entity is required before posting the clearing adjustment");
+  const idempotencyKey=`confirmed-receipt-clearing:${reconciliationId}:v1`;
+  const amount=Number(reconciliation.amount_cents);
+  if(reconciliation.payment_type==="rental_receipt") {
+    const contractAmount=Number(rental.contract_amount_cents);
+    if(!Number.isSafeInteger(contractAmount)||contractAmount<=0) throw new Error("A verified contract amount is required before posting rental receipts to clearing");
+    const postedNet=Number((db.prepare(`SELECT COALESCE(SUM(CASE WHEN payment_type='rental_receipt' THEN amount_cents WHEN payment_type='rental_refund' THEN -amount_cents ELSE 0 END),0) AS amount
+      FROM rental_payments WHERE rental_identification=? AND status='posted'`).get(rentalId) as any).amount);
+    const activeConfirmed=Number((db.prepare(`SELECT COALESCE(SUM(amount_cents),0) AS amount FROM rental_payment_reconciliations
+      WHERE rental_identification=? AND status='confirmed_unreconciled' AND confirmation_type='payment_amount' AND payment_type='rental_receipt'`).get(rentalId) as any).amount);
+    if(postedNet+activeConfirmed>contractAmount)
+      throw new Error("Posted rental receipts plus confirmed unreconciled rent exceed the verified contract amount");
+  } else if(columnExists(db,"rentals","deposit_collected")) {
+    const legacyCapCents=Math.max(0,Math.round(Number(rental.deposit_collected||0)*100));
+    if(legacyCapCents>0) {
+      const postedNet=Number((db.prepare(`SELECT COALESCE(SUM(CASE WHEN payment_type='deposit_receipt' THEN amount_cents WHEN payment_type IN ('deposit_refund','deposit_retained') THEN -amount_cents ELSE 0 END),0) AS amount
+        FROM rental_payments WHERE rental_identification=? AND status='posted'`).get(rentalId) as any).amount);
+      const activeConfirmed=Number((db.prepare(`SELECT COALESCE(SUM(amount_cents),0) AS amount FROM rental_payment_reconciliations
+        WHERE rental_identification=? AND status='confirmed_unreconciled' AND confirmation_type='payment_amount' AND payment_type='deposit_receipt'`).get(rentalId) as any).amount);
+      if(postedNet+activeConfirmed>legacyCapCents)
+        throw new Error("Posted and confirmed refundable deposits exceed the rental's recorded deposit collected amount");
+    }
+  }
+  const duplicatePayment=db.prepare("SELECT identification FROM rental_payments WHERE rental_identification=? AND payment_type=? AND amount_cents=? AND status='posted'").get(rentalId,reconciliation.payment_type,reconciliation.amount_cents);
+  if(duplicatePayment) throw new Error("A posted payment already exists for this exact confirmation. Link the posted payment instead of creating a clearing entry.");
+  const lines:StoredJournalLine[]=[{accountCode:"1190",debitCents:amount,creditCents:0,vehicleId:rental.vehicle_identification,rentalId,memo:"Owner-confirmed receipt awaiting bank reconciliation"}];
+  if(reconciliation.payment_type==="rental_receipt") {
+    const receivable=Math.min(amount,Math.max(0,getLedgerAccountBalanceCents(db,"1100",Number(rental.entity_identification),rentalId)));
+    const deferred=amount-receivable;
+    if(receivable) lines.push({accountCode:"1100",debitCents:0,creditCents:receivable,vehicleId:rental.vehicle_identification,rentalId,memo:"Clear confirmed renter payment against earned rent receivable"});
+    if(deferred) lines.push({accountCode:"2100",debitCents:0,creditCents:deferred,vehicleId:rental.vehicle_identification,rentalId,memo:"Record confirmed prepaid rent as deferred revenue"});
+  } else {
+    lines.push({accountCode:"2200",debitCents:0,creditCents:amount,vehicleId:rental.vehicle_identification,rentalId,memo:"Record confirmed refundable security deposit liability"});
+  }
+  const journalId=postJournal(db,{entityId:Number(rental.entity_identification),date:adjustmentDate,
+    memo:`Owner-confirmed ${reconciliation.payment_type.replaceAll("_"," ")} held in clearing · rental #${rentalId}`,
+    sourceType:"confirmed_receipt_clearing",sourceId:reconciliationId,
+    idempotencyKey,lines});
+  const created=db.prepare(`INSERT INTO confirmed_receipt_clearings
+    (reconciliation_identification,rental_identification,journal_entry_identification,amount_cents,adjustment_date,reason,idempotency_key)
+    VALUES (?,?,?,?,?,?,?)`).run(reconciliationId,rentalId,journalId,amount,adjustmentDate,reason,idempotencyKey);
+  const clearing=db.prepare("SELECT * FROM confirmed_receipt_clearings WHERE identification=?").get(created.lastInsertRowid) as any;
+  db.prepare("INSERT INTO source_record_audit(source_type,source_identification,action,new_payload,reason) VALUES ('confirmed_receipt_clearing',?,'created',?,?)")
+    .run(Number(clearing.identification),JSON.stringify(clearing),`Noncash clearing adjustment for confirmed payment #${reconciliationId}: ${reason}`);
+  return {reconciliation,clearing,journal_entry_identification:journalId,replayed:false};
+}
+
+/** Match a previously cleared confirmation to its actual dated bank payment without posting rent twice. */
+export function recordClearedRentalPayment(db: Database.Database, input: any) {
+  const rentalId=Number(input.rental_identification),reconciliationId=Number(input.reconciliation_identification);
+  const transactionDate=String(input.transaction_date||""),method=String(input.payment_method||"").trim();
+  const transactionReference=String(input.transaction_reference||"").slice(0,120);
+  const financialAccountId=input.financial_account_identification?Number(input.financial_account_identification):null;
+  const idempotencyKey=String(input.idempotency_key||"");
+  const notes=String(input.notes||"").slice(0,1000);
+  if(!Number.isSafeInteger(rentalId)||rentalId<=0||!Number.isSafeInteger(reconciliationId)||reconciliationId<=0)
+    throw new Error("Choose a valid rental and clearing confirmation");
+  if(!validDate(transactionDate)) throw new Error("Enter the actual transaction date from bank or payment evidence");
+  if(!method||method.length>40) throw new Error("Enter the actual payment method");
+  if(!idempotencyKey||idempotencyKey.length>100) throw new Error("Payment request is missing an idempotency key");
+  const rental=db.prepare("SELECT * FROM rentals WHERE identification=? AND deleted_at IS NULL").get(rentalId) as any;
+  if(!rental?.entity_identification) throw new Error("A confirmed operating entity is required before recording the matched payment");
+  const reconciliation=db.prepare("SELECT * FROM rental_payment_reconciliations WHERE identification=? AND rental_identification=?").get(reconciliationId,rentalId) as any;
+  if(!reconciliation||reconciliation.confirmation_type!=="payment_amount"||!["rental_receipt","deposit_receipt"].includes(reconciliation.payment_type))
+    throw new Error("Choose a confirmed rental receipt or deposit record");
+  const clearing=db.prepare("SELECT * FROM confirmed_receipt_clearings WHERE reconciliation_identification=? AND rental_identification=?").get(reconciliationId,rentalId) as any;
+  if(!clearing) throw new Error("Post the confirmed payment to the clearing account before matching bank evidence");
+  const priorPayment=db.prepare("SELECT * FROM rental_payments WHERE idempotency_key=?").get(idempotencyKey) as any;
+  if(priorPayment) {
+    const same=Number(priorPayment.rental_identification)===rentalId&&priorPayment.payment_type===reconciliation.payment_type&&
+      Number(priorPayment.amount_cents)===Number(clearing.amount_cents)&&priorPayment.transaction_date===transactionDate&&
+      priorPayment.payment_method===method&&priorPayment.transaction_reference===transactionReference&&
+      (priorPayment.financial_account_identification==null?financialAccountId==null:Number(priorPayment.financial_account_identification)===financialAccountId)&&
+      priorPayment.status==="posted";
+    if(!same) throw new Error("This payment request key was already used for different payment details");
+    if(Number(clearing.payment_identification)!==Number(priorPayment.identification)) throw new Error("This payment key is not linked to the selected clearing entry");
+    const priorJournal=db.prepare("SELECT identification FROM journal_entries WHERE source_type='rental_payment_clearing_match' AND source_identification=?").get(priorPayment.identification) as any;
+    return {payment:priorPayment,reconciliation,clearing,journal_entry_identification:Number(priorJournal?.identification||0),replayed:true};
+  }
+  if(clearing.status!=="awaiting_bank"||reconciliation.status!=="confirmed_unreconciled") throw new Error("This clearing entry has already been matched");
+  if(reconciliation.confirmed_transaction_date&&reconciliation.confirmed_transaction_date!==transactionDate)
+    throw new Error("Actual transaction date does not match the confirmed date");
+  if(reconciliation.confirmed_payment_method&&reconciliation.confirmed_payment_method!==method)
+    throw new Error("Actual payment method does not match the confirmed method");
+  if(reconciliation.confirmed_reference&&reconciliation.confirmed_reference!==transactionReference)
+    throw new Error("Actual transaction reference does not match the confirmed reference");
+  const cashCode=accountCodeForFinancialAccount(db,Number(rental.entity_identification),financialAccountId);
+  const amount=Number(clearing.amount_cents);
+  const created=db.prepare(`INSERT INTO rental_payments
+    (rental_identification,entity_identification,payment_type,amount_cents,transaction_date,payment_method,transaction_reference,financial_account_identification,status,idempotency_key,notes)
+    VALUES (?,?,?,?,?,?,?,?, 'posted',?,?)`).run(rentalId,Number(rental.entity_identification),reconciliation.payment_type,amount,transactionDate,method,transactionReference,financialAccountId,idempotencyKey,notes);
+  const paymentId=Number(created.lastInsertRowid);
+  const journalId=postJournal(db,{entityId:Number(rental.entity_identification),date:transactionDate,
+    memo:`Matched confirmed ${reconciliation.payment_type.replaceAll("_"," ")} to bank evidence · rental #${rentalId}`,
+    sourceType:"rental_payment_clearing_match",sourceId:paymentId,
+    idempotencyKey:`confirmed-receipt-clearing-payment:${paymentId}:v1`,
+    lines:[
+      {accountCode:cashCode,debitCents:amount,creditCents:0,vehicleId:rental.vehicle_identification,rentalId,memo:"Actual matched bank receipt"},
+      {accountCode:"1190",debitCents:0,creditCents:amount,vehicleId:rental.vehicle_identification,rentalId,memo:"Clear confirmed receipt control asset"},
+    ]});
+  const beforeClearing=clearing;
+  db.prepare("UPDATE confirmed_receipt_clearings SET status='matched',payment_identification=?,matched_at=CURRENT_TIMESTAMP WHERE identification=? AND status='awaiting_bank'")
+    .run(paymentId,clearing.identification);
+  db.prepare("UPDATE rental_payment_reconciliations SET status='resolved',resolution_payment_identification=?,resolved_at=CURRENT_TIMESTAMP WHERE identification=? AND status='confirmed_unreconciled'")
+    .run(paymentId,reconciliationId);
+  const updatedReconciliation=db.prepare("SELECT * FROM rental_payment_reconciliations WHERE identification=?").get(reconciliationId) as any;
+  const updatedClearing=db.prepare("SELECT * FROM confirmed_receipt_clearings WHERE identification=?").get(clearing.identification) as any;
+  const payment=db.prepare("SELECT * FROM rental_payments WHERE identification=?").get(paymentId) as any;
+  db.prepare("INSERT INTO source_record_audit(source_type,source_identification,action,previous_payload,new_payload,reason) VALUES ('confirmed_receipt_clearing',?,'updated',?,?,?)")
+    .run(Number(clearing.identification),JSON.stringify(beforeClearing),JSON.stringify(updatedClearing),`Matched to actual posted payment #${paymentId}`);
+  db.prepare("INSERT INTO source_record_audit(source_type,source_identification,action,previous_payload,new_payload,reason) VALUES ('rental_payment_reconciliation',?,'updated',?,?,?)")
+    .run(reconciliationId,JSON.stringify(reconciliation),JSON.stringify(updatedReconciliation),`Resolved against actual bank payment #${paymentId}`);
+  return {payment,reconciliation:updatedReconciliation,clearing:updatedClearing,journal_entry_identification:journalId,replayed:false};
 }
 
 /** Keep renter-facing confirmations separate from posted accounting balances. */
