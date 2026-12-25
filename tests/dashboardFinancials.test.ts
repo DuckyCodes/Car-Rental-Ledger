@@ -112,6 +112,32 @@ test("a mid-rental vehicle switch allocates revenue to each vehicle by assigned 
   assert.equal(result.vehicleEconomics.find((row) => row.car.identification === 2)?.revenueCents, 42_000);
 });
 
+test("posted recognition remains separated by vehicle when a switch has multiple same-month rows", () => {
+  const switched = rental({ start_date: "2026-12-15", end_date: "2026-12-25", direct_total_income: 1800,
+    vehicle_assignments_json: JSON.stringify([
+      { vehicle_identification: 1, start_date: "2026-12-15", end_date: "2026-12-20" },
+      { vehicle_identification: 2, start_date: "2026-12-20", end_date: "2026-12-25" },
+    ]) });
+  const recognized = [
+    { rental_identification: 1, vehicle_identification: 1, month: "2026-12", revenue_cents: 60_000 },
+    { rental_identification: 1, vehicle_identification: 2, month: "2026-12", revenue_cents: 120_000 },
+  ];
+  const fleet = calc({ rentals: [switched], cars: [car(1), car(2)], recognized, period: "2026-12", today: "2026-12-24" });
+  const first = calc({ rentals: [switched], cars: [car(1), car(2)], recognized, period: "2026-12", today: "2026-12-24", vehicleFilter: "1" });
+  const second = calc({ rentals: [switched], cars: [car(1), car(2)], recognized, period: "2026-12", today: "2026-12-24", vehicleFilter: "2" });
+  assert.equal(fleet.earnedCents, 180_000);
+  assert.equal(first.earnedCents, 60_000);
+  assert.equal(second.earnedCents, 120_000);
+});
+
+test("vehicle cash includes receipts received during the period for future service", () => {
+  const future = rental({ identification: 71, start_date: "2027-01-10", end_date: "2027-01-20", direct_total_income: 600 });
+  const receipt = tx("rental_receipt", 60_000, "rental", 71, { transaction_date: "2026-12-24" });
+  const result = calc({ rentals: [future], transactions: [receipt], period: "2026-12", today: "2026-12-24", vehicleFilter: "1" });
+  assert.equal(result.rentalCount, 0);
+  assert.equal(result.rentalCollected, 60_000);
+});
+
 test("switched rental kilometres reconcile once across assignment segments", () => {
   const switched = rental({ start_date: "2026-12-01", end_date: "2026-12-11", start_km: 1000, end_km: 2000,
     vehicle_assignments_json: JSON.stringify([
@@ -152,7 +178,7 @@ test("fleet and vehicle economics reconcile across a swap and month boundary wit
     assert.equal(vehicleResults.reduce((sum, result) => sum + result.rentalKm, 0), fleet.rentalKm);
     assert.equal(vehicleResults.reduce((sum, result) => sum + result.depreciationCents, 0), fleet.depreciationCents);
     assert.equal(vehicleResults.reduce((sum, result) => sum + result.operatingExpenseCents, 0), fleet.operatingExpenseCents - (period === "2026-12" ? 5_000 : 0));
-    assert.ok(vehicleResults.every((result) => result.rentalCollectedCents === null && result.netCashFlowCents === null));
+    assert.ok(vehicleResults.every((result) => result.rentalCollectedCents === 0 && result.netCashFlowCents === null));
   }
 });
 
@@ -319,7 +345,22 @@ test("30-day forecast includes configured vehicle insurance once across a month 
   assert.equal(secondVehicle.forecastExpenseCents, 60_000, "vehicle 2 keeps its $600 forecast insurance");
   assert.equal(firstVehicle.forecastExpenseCents + secondVehicle.forecastExpenseCents, fleet.forecastExpenseCents);
   assert.equal(fleet.forecastOperatingProfitCents, -100_000, "forecast operating profit includes recurring costs and insurance");
-  assert.equal(fleet.forecastCashFlowCents, -200_000, "forecast cash flow includes recurring costs, insurance, and the scheduled loan payment");
+  assert.equal(fleet.forecastCashFlowCents, null, "earned service revenue is not presented as forecast cash receipts");
+});
+
+test("forecast operating expense excludes debt and capital records and respects recurring start/end dates", () => {
+  const expenses = [
+    expense({ identification: 31, category: "Finance payment — principal", treatment: "loan_principal", amount: 500, recurring_monthly: 1 }),
+    expense({ identification: 32, category: "Finance payment — interest", treatment: "operating", amount: 80, recurring_monthly: 1 }),
+    expense({ identification: 33, category: "Vehicle purchase", treatment: "capital", amount: 900, recurring_monthly: 1 }),
+    expense({ identification: 34, category: "Repairs", amount: 200, recurring_monthly: 1, date: "2026-04-01", recurring_start_date: null, recurring_end_date: null }),
+    expense({ identification: 35, category: "Repairs", amount: 300, recurring_monthly: 1, date: "2027-02-01", recurring_start_date: null, recurring_end_date: null }),
+    expense({ identification: 36, category: "Repairs", amount: 50, recurring_monthly: 1, date: "2026-03-01", recurring_start_date: "2026-03-01", recurring_end_date: "2026-03-31" }),
+  ];
+  const result = calc({ expenses, rentals: [], today: "2026-12-24" });
+  assert.equal(result.forecastExpenseCents, 20_000);
+  assert.equal(result.forecastLoanPaymentCents, 50_000);
+  assert.equal(result.forecastCashFlowCents, null);
 });
 
 test("switched rental cash and receivables are counted once at fleet level", () => {
@@ -332,8 +373,8 @@ test("switched rental cash and receivables are counted once at fleet level", () 
     transactions: [tx("rental_receipt", 50_000, "rental", switched.identification)] });
 
   assert.equal(result.outstandingCents, 130_000);
-  assert.equal(result.earnedUnpaidCents, 52_000);
-  assert.equal(result.futureCents, 78_000);
+  assert.equal(result.earnedUnpaidCents, 0);
+  assert.equal(result.futureCents, 130_000);
   assert.equal(result.activeCount, 1);
   assert.equal(result.activeRentalRows.length, 1);
   assert.equal(result.activeRentalRows[0].totalCents, 180_000);
@@ -342,7 +383,7 @@ test("switched rental cash and receivables are counted once at fleet level", () 
   assert.equal(result.activeRentalRows[0].vehicleLabel, "Car 1, Car 2");
 });
 
-test("vehicle-filtered switched rentals keep booking cash and receivables unallocated", () => {
+test("vehicle-filtered switched rentals show analytical segment cash and contract receivables", () => {
   const switched = rental({ identification: 45, start_date: "2026-12-15", end_date: "2027-01-14", direct_total_income: 1800,
     accounting_review_status: "confirmed", vehicle_assignments_json: JSON.stringify([
       { vehicle_identification: 1, start_date: "2026-12-15", end_date: "2026-12-25" },
@@ -354,12 +395,12 @@ test("vehicle-filtered switched rentals keep booking cash and receivables unallo
   assert.equal(result.activeCount, 1);
   assert.equal(result.activeRentalRows.length, 1);
   assert.equal(result.activeRentalRows[0].totalCents, 60_000);
-  assert.equal(result.activeRentalRows[0].collectedCents, null);
-  assert.equal(result.activeRentalRows[0].outstandingCents, null);
-  assert.equal(result.rentalCollected, null);
-  assert.equal(result.outstandingCents, null);
-  assert.equal(result.earnedUnpaidCents, null);
-  assert.equal(result.futureCents, null);
+  assert.equal(result.activeRentalRows[0].collectedCents, 16_667);
+  assert.equal(result.activeRentalRows[0].outstandingCents, 43_333);
+  assert.equal(result.rentalCollected, 16_667);
+  assert.equal(result.outstandingCents, 43_333);
+  assert.equal(result.earnedUnpaidCents, 0);
+  assert.equal(result.futureCents, 43_333);
   assert.equal(result.netCashFlowCents, null);
 });
 
