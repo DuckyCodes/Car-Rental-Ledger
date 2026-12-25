@@ -60,6 +60,13 @@ test("vehicle restore is manager-only, restores only the archived car, and retai
   cleanups.unshift(() => stopServer(staff.child));
   const staffResponse = await fetch(`${staff.base}/api/cars/recently-deleted`);
   assert.equal(staffResponse.status, 403);
+  const staffCarResponse = await fetch(`${staff.base}/api/cars`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: "Synthetic staff vehicle", make_model: "Test vehicle", year: 2026 }) });
+  assert.equal(staffCarResponse.status, 200);
+  const staffCar = await staffCarResponse.json() as { identification: number };
+  const staffFinancingResponse = await fetch(`${staff.base}/api/cars/${staffCar.identification}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ loan_lender: "Synthetic lender" }) });
+  assert.equal(staffFinancingResponse.status, 403);
+  const staffDisplayNameResponse = await fetch(`${staff.base}/api/cars/${staffCar.identification}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: "Updated synthetic vehicle" }) });
+  assert.equal(staffDisplayNameResponse.status, 200);
   const staffRestoreResponse = await fetch(`${staff.base}/api/cars/1/restore`, { method: "POST" });
   assert.equal(staffRestoreResponse.status, 403);
   await stopServer(staff.child);
@@ -78,6 +85,22 @@ test("vehicle restore is manager-only, restores only the archived car, and retai
   const createdCar = await send("/api/cars", "POST", { name: "Synthetic restore car", make_model: "Test vehicle", year: 2026, accounting_review_status: "confirmed" });
   assert.equal(createdCar.status, 200, JSON.stringify(createdCar.value));
   const vehicleId = Number(createdCar.value.identification);
+  const financingEdit = await send(`/api/cars/${vehicleId}`, "PUT", { loan_lender: "Synthetic lender", loan_original_amount: 10000,
+    loan_annual_interest_rate: 6, loan_term_months: 12, loan_start_date: "2026-12-18", loan_first_payment_date: "2027-01-18",
+    loan_monthly_payment: 860.66, loan_total_interest: 327.92 });
+  assert.equal(financingEdit.status, 200, JSON.stringify(financingEdit.value));
+  const financingLedger = await request(`/api/cars/${vehicleId}/financing-ledger`);
+  assert.equal(financingLedger.value.revisions.length, 1);
+  assert.equal(financingLedger.value.revisions[0].action, "manual_edit");
+  const oldBackup = await request("/api/backup");
+  const preFinancingBackup = structuredClone(oldBackup.value);
+  delete preFinancingBackup.tables.cars[0].loan_lender;
+  delete preFinancingBackup.tables.cars[0].loan_first_payment_date;
+  assert.equal((await send("/api/restore", "POST", preFinancingBackup)).status, 409);
+  const emptyVehicleBackup = structuredClone(oldBackup.value);
+  emptyVehicleBackup.tables.cars = [];
+  assert.equal((await send("/api/restore", "POST", emptyVehicleBackup)).status, 409);
+  assert.equal((await request("/api/cars")).value.find((row: any) => row.identification === vehicleId).loan_lender, "Synthetic lender");
   const rental = await send("/api/rentals", "POST", { rental_type: "short_term", vehicle_identification: vehicleId,
     vehicle_assignments_json: JSON.stringify([{ vehicle_identification: vehicleId, start_date: "2026-03-01", end_date: "2026-03-11" }]),
     renter: "Synthetic renter", booking_source: "Direct", start_date: "2026-03-01", end_date: "2026-03-11", start_km: 0, end_km: 0,
@@ -98,6 +121,7 @@ test("vehicle restore is manager-only, restores only the archived car, and retai
   assert.equal(restored.status, 200, JSON.stringify(restored.value));
   assert.equal(restored.value.deleted_at, null);
   assert.equal(restored.value.accounting_review_status, "confirmed");
+  assert.equal(restored.value.loan_lender, "Synthetic lender");
   assert.equal((await request("/api/cars")).value.some((row: any) => row.identification === vehicleId), true);
   assert.equal((await request("/api/cars/recently-deleted")).value.length, 0);
   const rentals = await request("/api/rentals");

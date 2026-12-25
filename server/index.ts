@@ -19,6 +19,9 @@ import { validateVehicleAssignments } from '../src/rentalAssignments';
 import { calculateRentalSwitchPrice, rentalSwitchPricingModes, type RentalSwitchPricing } from '../src/rentalSwitch';
 import { MAX_BACKUP_BYTES, MAX_RECEIPT_BYTES, parseBackupJson, validateBackupReceipts } from './backupValidation';
 import { dateInTimeZone } from '../src/businessDate';
+import { normalizeVehicleVin } from '../src/vehicleVin';
+import { installVehicleFinancingSchema, registerVehicleFinancingApi } from './vehicleFinancingApi';
+import { normalizeBankHolidayDates } from '../src/vehicleFinancingRules';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(__dirname, '..');
@@ -138,6 +141,31 @@ if (!carColumns.some(column => column.name === 'loan_total_interest')) db.exec('
 if (!carColumns.some(column => column.name === 'trim')) db.exec("ALTER TABLE cars ADD COLUMN trim TEXT NOT NULL DEFAULT ''");
 if (!carColumns.some(column => column.name === 'province')) db.exec("ALTER TABLE cars ADD COLUMN province TEXT NOT NULL DEFAULT ''");
 if (!carColumns.some(column => column.name === 'postal_code')) db.exec("ALTER TABLE cars ADD COLUMN postal_code TEXT NOT NULL DEFAULT ''");
+for (const [name, definition] of [
+  ['vin', 'TEXT'],
+  ['loan_lender', "TEXT NOT NULL DEFAULT ''"], ['loan_borrower', "TEXT NOT NULL DEFAULT ''"],
+  ['loan_co_borrower', "TEXT NOT NULL DEFAULT ''"], ['loan_agreement_reference', "TEXT NOT NULL DEFAULT ''"],
+  ['loan_rate_type', "TEXT NOT NULL DEFAULT ''"], ['loan_amortization_months', 'INTEGER NOT NULL DEFAULT 0'],
+  ['loan_payment_frequency', "TEXT NOT NULL DEFAULT ''"], ['loan_payment_day', 'INTEGER NOT NULL DEFAULT 0'],
+  ['loan_first_payment_date', 'TEXT'], ['loan_maturity_date', 'TEXT'], ['loan_balloon_payment', 'REAL NOT NULL DEFAULT 0'],
+  ['loan_contractual_total_interest', 'REAL NOT NULL DEFAULT 0'], ['loan_contractual_total_repayments', 'REAL NOT NULL DEFAULT 0'],
+  ['loan_payment_bank', "TEXT NOT NULL DEFAULT ''"], ['loan_interest_method', "TEXT NOT NULL DEFAULT ''"],
+  ['loan_rental_authorization_status', "TEXT NOT NULL DEFAULT 'unverified'"],
+  ['vehicle_sales_taxes', 'REAL NOT NULL DEFAULT 0'], ['vehicle_registration_fees', 'REAL NOT NULL DEFAULT 0'],
+  ['vehicle_administration_fees', 'REAL NOT NULL DEFAULT 0'], ['gross_acquisition_outlay', 'REAL NOT NULL DEFAULT 0'],
+  ['cash_down_payment', 'REAL NOT NULL DEFAULT 0'], ['manufacturer_rebate', 'REAL NOT NULL DEFAULT 0'],
+  ['net_acquisition_outlay', 'REAL NOT NULL DEFAULT 0']
+] as const) {
+  if (!(db.prepare('PRAGMA table_info(cars)').all() as {name:string}[]).some(column => column.name === name))
+    db.exec(`ALTER TABLE cars ADD COLUMN ${name} ${definition}`);
+}
+db.exec("CREATE UNIQUE INDEX IF NOT EXISTS cars_vin_unique_idx ON cars(vin) WHERE vin IS NOT NULL");
+db.exec(`CREATE TRIGGER IF NOT EXISTS cars_vin_valid_insert BEFORE INSERT ON cars
+  WHEN NEW.vin IS NOT NULL AND (length(NEW.vin)!=17 OR NEW.vin GLOB '*[^A-HJ-NPR-Z0-9]*')
+  BEGIN SELECT RAISE(ABORT,'VIN must be exactly 17 valid VIN characters'); END;
+  CREATE TRIGGER IF NOT EXISTS cars_vin_valid_update BEFORE UPDATE OF vin ON cars
+  WHEN NEW.vin IS NOT NULL AND (length(NEW.vin)!=17 OR NEW.vin GLOB '*[^A-HJ-NPR-Z0-9]*')
+  BEGIN SELECT RAISE(ABORT,'VIN must be exactly 17 valid VIN characters'); END;`);
 const legacyColumns:Record<string,string[]> = { cars: ['id'], rentals: ['id','car_id','vehicle_id'], expenses: ['id','car_id','vehicle_id','rental_id'], valuations: ['id','car_id','vehicle_id'] };
 for (const [table, columnsToRename] of Object.entries(legacyColumns)) {
   const columns = db.prepare(`PRAGMA table_info(${table})`).all() as {name:string}[];
@@ -148,6 +176,7 @@ for (const [table, columnsToRename] of Object.entries(legacyColumns)) {
 }
 installAccountingSchema(db);
 installInsuranceSchema(db);
+installVehicleFinancingSchema(db);
 if (!(db.prepare('PRAGMA table_info(valuations)').all() as {name:string}[]).some((column)=>column.name==='deleted_at'))
   db.exec('ALTER TABLE valuations ADD COLUMN deleted_at TEXT');
 // Do not reconcile or append rental journal entries merely because the server
@@ -165,6 +194,7 @@ const actorName=String(process.env.RENTAL_LEDGER_ACTOR||'Local operator').slice(
 const actorRole=String(process.env.RENTAL_LEDGER_ROLE||'administrator');
 const roleRank:Record<string,number>={ 'read-only':0, staff:1, manager:2, administrator:3 };
 const requireRole=(minimum:'staff'|'manager'|'administrator')=>{ if((roleRank[actorRole]??-1)<roleRank[minimum]) throw new Error(`This action requires ${minimum} access; server role is ${actorRole}`); };
+registerVehicleFinancingApi(app,db,requireRole,{name:actorName,role:actorRole});
 const autoTraderProvinceCode:Record<string,string> = { BC: 'bc', AB: 'ab', SK: 'sk', MB: 'mb', ON: 'on', QC: 'qc', NB: 'nb', NS: 'ns', PE: 'pe', NL: 'nl' };
 const publicMarketSources = {
   listings: 'https://www.autotrader.ca/valuations/',
@@ -1198,7 +1228,8 @@ app.put('/api/availability-blocks/:identification', (req,res) => {
     return res.json(saved);
   } catch(e:any) { return res.status(400).json({error:e.message}); }
 });
-const backupTables=['accounting_entities','accounts','financial_accounts','cars','fleet_availability_blocks','valuations','rentals','rental_assignment_reconciliation_actions','rental_switch_price_terms','expenses',...insuranceBackupTables,'rental_contract_terms','contract_adjustments','monthly_contract_terms','rental_billing_schedule','rental_mileage_ledger','rental_adjustments','rental_payments','rental_installments','rental_installment_adjustments','rental_payment_allocations','rental_insurance_charges','rental_contract_events','rental_authorization_audit','expense_payments','journal_entries','journal_lines','accounting_review_flags','source_record_audit'];
+const financingBackupTables=['vehicle_loan_transactions','vehicle_loan_reconciliations','vehicle_financing_documents','vehicle_financing_revisions'];
+const backupTables=['accounting_entities','accounts','financial_accounts','cars',...financingBackupTables,'fleet_availability_blocks','valuations','rentals','rental_assignment_reconciliation_actions','rental_switch_price_terms','expenses',...insuranceBackupTables,'rental_contract_terms','contract_adjustments','monthly_contract_terms','rental_billing_schedule','rental_mileage_ledger','rental_adjustments','rental_payments','rental_installments','rental_installment_adjustments','rental_payment_allocations','rental_insurance_charges','rental_contract_events','rental_authorization_audit','expense_payments','journal_entries','journal_lines','accounting_review_flags','source_record_audit'];
 app.get('/api/backup', (_req,res) => {
   try {
     const out:any={exportedAt:new Date().toISOString(),version:2,tables:{}};
@@ -1503,6 +1534,16 @@ app.patch('/api/cars/:identification/notes', (req,res) => {
     res.status(status).json({error:e.message||'Could not save vehicle notes'});
   }
 });
+const managerOnlyVehicleFields = new Set([
+  'vin','trim','purchase_price','vehicle_sales_taxes','vehicle_registration_fees','vehicle_administration_fees',
+  'gross_acquisition_outlay','cash_down_payment','manufacturer_rebate','net_acquisition_outlay',
+  'loan_lender','loan_borrower','loan_co_borrower','loan_agreement_reference','loan_rate_type',
+  'loan_original_amount','loan_annual_interest_rate','loan_term_months','loan_amortization_months','loan_start_date',
+  'loan_monthly_payment','loan_payment_frequency','loan_payment_day','loan_first_payment_date','loan_maturity_date',
+  'loan_balloon_payment','loan_total_interest','loan_contractual_total_interest','loan_contractual_total_repayments',
+  'loan_payment_bank','loan_interest_method','loan_rental_authorization_status','loan_processing_delay_rule',
+  'loan_bank_holidays_json','loan_current_balance','loan_balance_effective_date',
+]);
 app.put('/api/:table/:identification', (req,res) => {
   const t=req.params.table;
   if(!allowed.has(t)) return res.status(404).json({error:'Not found'});
@@ -1510,7 +1551,21 @@ app.put('/api/:table/:identification', (req,res) => {
   let body:any;
   try { const prepared=prepareSqliteUpdate(t,req.params.identification,req.body??{},db.prepare(`PRAGMA table_info(${t})`).all() as any[],`PUT /api/${t}/:identification`); identification=prepared.identification;body=prepared.body; }
   catch(e:any) { return res.status(400).json({error:e.message}); }
+  if(t==='cars'&&Object.prototype.hasOwnProperty.call(body,'vin')) {
+    try { body.vin=normalizeVehicleVin(body.vin); }
+    catch(e:any) { return res.status(400).json({error:e.message}); }
+  }
+  if(t==='cars'&&Object.prototype.hasOwnProperty.call(body,'loan_processing_delay_rule')&&body.loan_processing_delay_rule!=='unresolved'&&body.loan_processing_delay_rule!=='next_business_day')
+    return res.status(400).json({error:'Unsupported loan processing-delay rule'});
+  if(t==='cars'&&Object.prototype.hasOwnProperty.call(body,'loan_bank_holidays_json')) {
+    try { body.loan_bank_holidays_json=JSON.stringify(normalizeBankHolidayDates(body.loan_bank_holidays_json)); }
+    catch(e:any) { return res.status(400).json({error:e.message}); }
+  }
   const requestColumns=Object.keys(body);
+  if(t==='cars'&&requestColumns.some((column)=>managerOnlyVehicleFields.has(column))) {
+    try { requireRole('manager'); }
+    catch(e:any) { return res.status(403).json({error:e.message}); }
+  }
   try {
     if(t==='expenses') requireRole('manager'); else requireRole('staff');
     if(t==='cars'||t==='valuations') {
@@ -1573,6 +1628,16 @@ app.put('/api/:table/:identification', (req,res) => {
       }
       db.prepare(`UPDATE ${t} SET ${cols.map(c=>`${c}=@${c}`).join(',')} WHERE identification=@identification`).run({...body,identification});
       const row:any=db.prepare(`SELECT * FROM ${t} WHERE identification=?`).get(identification);
+      if(t==='cars') {
+        const changed=[...managerOnlyVehicleFields].filter((field)=>Object.prototype.hasOwnProperty.call(body,field)&&String(before[field]??'')!==String(row[field]??''));
+        if(changed.length) {
+          const prior=Object.fromEntries(changed.map((field)=>[field,before[field]??null]));
+          const next=Object.fromEntries(changed.map((field)=>[field,row[field]??null]));
+          const revision=Number((db.prepare('SELECT COALESCE(MAX(revision_number),0)+1 AS next FROM vehicle_financing_revisions WHERE vehicle_identification=?').get(identification) as any).next);
+          db.prepare("INSERT INTO vehicle_financing_revisions(vehicle_identification,revision_number,action,previous_payload,new_payload,actor_name,actor_role,reason) VALUES (?,?,'manual_edit',?,?,?,?,?)")
+            .run(identification,revision,JSON.stringify(prior),JSON.stringify(next),actorName,actorRole,'Vehicle financing terms edited through vehicle details');
+        }
+      }
       if(t==='rentals'&&body.availability_override_reason) db.prepare('INSERT INTO rental_authorization_audit(actor_name,actor_role,action,rental_identification,previous_payload,new_payload,reason) VALUES (?,?,\'availability_override\',?,?,?,?)').run(actorName,actorRole,identification,JSON.stringify(before),JSON.stringify(row),String(body.availability_override_reason));
       if(t==='rentals') db.prepare('INSERT INTO rental_authorization_audit(actor_name,actor_role,action,rental_identification,previous_payload,new_payload,reason) VALUES (?,?,\'rental_updated\',?,?,?,?)').run(actorName,actorRole,identification,JSON.stringify(before),JSON.stringify(row),'Rental record updated');
       if(t==='expenses') postExpenseAccrual(db,row,businessToday());
@@ -1638,7 +1703,20 @@ app.post('/api/restore', (req,res) => {
   if(input.version===2&&hasReconciliationActions&&!Array.isArray(inputTables.rental_assignment_reconciliation_actions)) return res.status(409).json({error:'This version 2 backup predates rental assignment reconciliation history. Export a current backup before restoring.'});
   const hasRentalSwitchTerms=Number((db.prepare('SELECT COUNT(*) AS count FROM rental_switch_price_terms').get() as any).count)>0;
   if(input.version===2&&hasRentalSwitchTerms&&!Array.isArray(inputTables.rental_switch_price_terms)) return res.status(409).json({error:'This version 2 backup predates rental vehicle-switch price history. Export a current backup before restoring.'});
-  const optionalBackupTables=['fleet_availability_blocks','rental_assignment_reconciliation_actions','rental_switch_price_terms','insurance_records','insurance_record_audit','insurance_reimbursements','insurance_reimbursement_audit','vehicle_insurance_premiums','rental_insurance_charges','monthly_contract_terms','rental_billing_schedule','rental_mileage_ledger','rental_adjustments','rental_installments','rental_installment_adjustments','rental_payment_allocations','rental_contract_events','rental_authorization_audit'];
+  const hasFinancingLedger=Number((db.prepare('SELECT (SELECT COUNT(*) FROM vehicle_loan_transactions)+(SELECT COUNT(*) FROM vehicle_loan_reconciliations)+(SELECT COUNT(*) FROM vehicle_financing_documents)+(SELECT COUNT(*) FROM vehicle_financing_revisions) AS count').get() as any).count)>0;
+  const financingCarFields=['vin','trim','purchase_price','vehicle_sales_taxes','vehicle_registration_fees','vehicle_administration_fees','gross_acquisition_outlay','cash_down_payment','manufacturer_rebate','net_acquisition_outlay','loan_lender','loan_borrower','loan_co_borrower','loan_agreement_reference','loan_rate_type','loan_original_amount','loan_annual_interest_rate','loan_term_months','loan_amortization_months','loan_start_date','loan_monthly_payment','loan_payment_frequency','loan_payment_day','loan_first_payment_date','loan_maturity_date','loan_balloon_payment','loan_total_interest','loan_contractual_total_interest','loan_contractual_total_repayments','loan_payment_bank','loan_interest_method','loan_rental_authorization_status','loan_processing_delay_rule','loan_bank_holidays_json','loan_current_balance','loan_balance_effective_date'];
+  const existingCars=db.prepare('SELECT * FROM cars').all() as Record<string,unknown>[];
+  const defaultFinancingValues=new Set(['','[]','unresolved','unverified']);
+  const hasVehicleFinancingTerms=existingCars.some((car)=>financingCarFields.some((field)=>{
+    const value=car[field];
+    if(value==null) return false;
+    if(typeof value==='number') return value!==0;
+    return !defaultFinancingValues.has(String(value).trim().toLowerCase());
+  }));
+  if(hasVehicleFinancingTerms&&input.version!==2) return res.status(409).json({error:'This backup does not preserve current vehicle financing terms. Export a current version 2 backup before restoring.'});
+  if(hasVehicleFinancingTerms&&(!Array.isArray(inputTables.cars)||inputTables.cars.length===0||inputTables.cars.some((row:any)=>financingCarFields.some((field)=>!Object.prototype.hasOwnProperty.call(row,field))))) return res.status(409).json({error:'This version 2 backup predates current vehicle financing fields or contains no vehicles. Export a current backup before restoring.'});
+  if(input.version===2&&hasFinancingLedger&&financingBackupTables.some((table)=>!Array.isArray(inputTables[table]))) return res.status(409).json({error:'This backup predates vehicle financing payment or revision history. Export a current backup before restoring.'});
+  const optionalBackupTables=['fleet_availability_blocks','rental_assignment_reconciliation_actions','rental_switch_price_terms','insurance_records','insurance_record_audit','insurance_reimbursements','insurance_reimbursement_audit','vehicle_insurance_premiums','rental_insurance_charges','monthly_contract_terms','rental_billing_schedule','rental_mileage_ledger','rental_adjustments','rental_installments','rental_installment_adjustments','rental_payment_allocations','rental_contract_events','rental_authorization_audit',...financingBackupTables];
   if(input.version===2&&backupTables.some((table)=>!Array.isArray(inputTables[table])&&!optionalBackupTables.includes(table))) return res.status(400).json({error:'Accounting backup is incomplete'});
   const backupDir=path.join(dataDir,'backups'); fs.mkdirSync(backupDir,{recursive:true});
   const before:any={exportedAt:new Date().toISOString(),version:2,tables:{}};
@@ -1665,11 +1743,11 @@ app.post('/api/restore', (req,res) => {
       }
     }
     const restore=db.transaction(()=>{
-    const tablesToClear=['rental_assignment_reconciliation_actions','rental_switch_price_terms','journal_lines','journal_entries','rental_insurance_charges','rental_payment_allocations','rental_installment_adjustments','rental_installments','rental_contract_events','rental_authorization_audit','rental_payments','expense_payments','rental_adjustments','rental_mileage_ledger','rental_billing_schedule','monthly_contract_terms','insurance_reimbursement_audit','insurance_reimbursements','contract_adjustments','rental_contract_terms','insurance_record_audit','insurance_records','vehicle_insurance_premiums','fleet_availability_blocks','source_record_audit','accounting_review_flags','financial_accounts','expenses','rentals','valuations','cars'];
+    const tablesToClear=['vehicle_financing_revisions','vehicle_financing_documents','vehicle_loan_reconciliations','vehicle_loan_transactions','rental_assignment_reconciliation_actions','rental_switch_price_terms','journal_lines','journal_entries','rental_insurance_charges','rental_payment_allocations','rental_installment_adjustments','rental_installments','rental_contract_events','rental_authorization_audit','rental_payments','expense_payments','rental_adjustments','rental_mileage_ledger','rental_billing_schedule','monthly_contract_terms','insurance_reimbursement_audit','insurance_reimbursements','contract_adjustments','rental_contract_terms','insurance_record_audit','insurance_records','vehicle_insurance_premiums','fleet_availability_blocks','source_record_audit','accounting_review_flags','financial_accounts','expenses','rentals','valuations','cars'];
       if(input.version===2) tablesToClear.push('accounts','accounting_entities');
       for(const table of tablesToClear) db.prepare(`DELETE FROM ${table}`).run();
       if(input.version===2) {
-        for(const table of ['accounting_entities','accounts','financial_accounts','cars','fleet_availability_blocks','valuations','rentals','rental_assignment_reconciliation_actions','rental_switch_price_terms','expenses','insurance_records','insurance_record_audit','insurance_reimbursements','insurance_reimbursement_audit','vehicle_insurance_premiums','rental_contract_terms','contract_adjustments','monthly_contract_terms','rental_billing_schedule','rental_mileage_ledger','rental_adjustments','rental_payments','rental_installments','rental_installment_adjustments','rental_payment_allocations','rental_insurance_charges','rental_contract_events','rental_authorization_audit','expense_payments','journal_entries','journal_lines','accounting_review_flags','source_record_audit']) {
+        for(const table of ['accounting_entities','accounts','financial_accounts','cars','vehicle_loan_reconciliations','vehicle_financing_documents','vehicle_financing_revisions','fleet_availability_blocks','valuations','rentals','rental_assignment_reconciliation_actions','rental_switch_price_terms','expenses','vehicle_loan_transactions','insurance_records','insurance_record_audit','insurance_reimbursements','insurance_reimbursement_audit','vehicle_insurance_premiums','rental_contract_terms','contract_adjustments','monthly_contract_terms','rental_billing_schedule','rental_mileage_ledger','rental_adjustments','rental_payments','rental_installments','rental_installment_adjustments','rental_payment_allocations','rental_insurance_charges','rental_contract_events','rental_authorization_audit','expense_payments','journal_entries','journal_lines','accounting_review_flags','source_record_audit']) {
           const rows=(inputTables[table]||[]) as Record<string,unknown>[];
           for(const row of rows) {
             if(table==='expenses') { insertExpenseBackupRow(db,row); continue; }

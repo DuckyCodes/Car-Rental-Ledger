@@ -26,6 +26,7 @@ export function OverviewMetrics({ context }: { context: PageContext }) {
   const cashData = context.dashboardCashData || { transactions: [], cancelledRentalIds: [] };
   const report = calculateDashboardFinancials({
     cars: context.cars, rentals: context.rentals, expenses: context.expenses,
+    vehicleLoanLedgers: context.vehicleFinancingLedgers || {},
     transactions: cashData.transactions, cancelledRentalIds: cashData.cancelledRentalIds,
     recognizedRentalRevenue: cashData.recognizedRentalRevenue,
     switchPriceTerms: cashData.switchPriceTerms,
@@ -123,9 +124,9 @@ export function OverviewMetrics({ context }: { context: PageContext }) {
     </section>
 
     <section className="panel financial-section">
-      <div className="panel-heading"><div><h3>Vehicle economics</h3><p>Current balance and lifetime-to-date principal reduction, with period depreciation above</p></div></div>
-      <div className="table-wrap"><table><thead><tr><th>Vehicle</th><th>Market value</th><th>Loan principal outstanding</th><th>Principal repaid</th><th>Monthly earned</th><th>Daily / weekly earned</th><th>Net result after interest and depreciation (estimate)</th></tr></thead><tbody>
-        {report.vehicleEconomics.map(({ car, vehicleValueCents, loanBalanceCents, principalRepaidCents, monthlyRevenueCents, shortTermRevenueCents, netOperatingResultCents }: any) => <tr key={car.identification}><td>{car.name || car.make_model}</td><td>{dollars(vehicleValueCents)}</td><td>{dollars(loanBalanceCents)}</td><td>{dollars(principalRepaidCents)}</td><td>{dollars(monthlyRevenueCents)}</td><td>{dollars(shortTermRevenueCents)}</td><td>{dollars(netOperatingResultCents)}</td></tr>)}
+      <div className="panel-heading"><div><h3>Vehicle economics</h3><p>Loan balances use the latest dated statement or an estimate from posted principal transactions. Scheduled dates do not count as payments. Operating results include recorded operating costs and posted or recorded interest; missing lender statements can make the estimate incomplete.</p></div></div>
+      <div className="table-wrap"><table><thead><tr><th>Vehicle</th><th>Market value</th><th>Loan principal outstanding</th><th>Balance source / date</th><th>Posted principal paid (lifetime to date)</th><th>Other balance reduction (inferred, lifetime to date)</th><th>Monthly earned</th><th>Daily / weekly earned</th><th>Net result after interest and depreciation (estimate)</th></tr></thead><tbody>
+        {report.vehicleEconomics.map(({ car, vehicleValueCents, loanBalanceCents, loanBalanceSource, postedPrincipalPaidCents, inferredPrincipalReductionCents, monthlyRevenueCents, shortTermRevenueCents, operatingProfitCents }: any) => <tr key={car.identification}><td>{car.name || car.make_model}</td><td>{dollars(vehicleValueCents)}</td><td>{loanBalanceCents == null ? "Unavailable" : dollars(loanBalanceCents)}</td><td>{loanBalanceSource}</td><td>{postedPrincipalPaidCents == null ? "Unavailable" : dollars(postedPrincipalPaidCents)}</td><td>{inferredPrincipalReductionCents == null ? "Unavailable" : dollars(inferredPrincipalReductionCents)}</td><td>{dollars(monthlyRevenueCents)}</td><td>{dollars(shortTermRevenueCents)}</td><td>{dollars(operatingProfitCents)}</td></tr>)}
       </tbody></table></div>
     </section>
 

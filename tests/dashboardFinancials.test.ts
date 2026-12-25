@@ -35,10 +35,18 @@ const expense = (overrides: Partial<Expense> = {}): Expense => ({
 const tx = (type: string, amount_cents: number, source_type: "rental" | "expense" | "insurance", source_id: number, extra: Partial<DashboardTransaction> = {}): DashboardTransaction => ({
   transaction_date: "2026-12-20", type, amount_cents, source_type, source_id, vehicle_identification: 1, status: "posted", ...extra,
 });
-const calc = (options: { rentals?: Rental[]; expenses?: Expense[]; transactions?: DashboardTransaction[]; recognized?: { rental_identification: number; vehicle_identification: number; month: string; revenue_cents: number; posted_through_date?: string }[]; switchPriceTerms?: RentalSwitchPriceTerm[]; otherCashFlows?: { transaction_date: string; vehicle_identification: number | null; amount_cents: number }[]; availabilityBlocks?: FleetAvailabilityBlock[]; period?: string; today?: string; cancelled?: number[]; cars?: Car[]; vehicleFilter?: string; rentalValue?: (r: Rental) => number; insuranceCostForMonth?: (car: Car, month: string) => number; insuranceBreakdownForDateRange?: (car: Car, startDate: string, endDate: string) => ReturnType<typeof insuranceBreakdownForDateRange>; insurancePremiums?: { vehicle_identification: number; effective_start: string; effective_end?: string | null; coverage_type?: "regular" | "pd_protect" }[] } = {}) => calculateDashboardFinancials({
+const calc = (options: { rentals?: Rental[]; expenses?: Expense[]; transactions?: DashboardTransaction[]; vehicleLoanLedgers?: any;
+  recognized?: { rental_identification: number; vehicle_identification: number; month: string; revenue_cents: number; posted_through_date?: string }[];
+  switchPriceTerms?: RentalSwitchPriceTerm[]; otherCashFlows?: { transaction_date: string; vehicle_identification: number | null; amount_cents: number }[];
+  availabilityBlocks?: FleetAvailabilityBlock[]; period?: string; today?: string; cancelled?: number[]; cars?: Car[]; vehicleFilter?: string;
+  rentalValue?: (r: Rental) => number; insuranceCostForMonth?: (car: Car, month: string) => number;
+  insuranceBreakdownForDateRange?: (car: Car, startDate: string, endDate: string) => ReturnType<typeof insuranceBreakdownForDateRange>;
+  insurancePremiums?: { vehicle_identification: number; effective_start: string; effective_end?: string | null; coverage_type?: "regular" | "pd_protect" }[];
+} = {}) => calculateDashboardFinancials({
   cars: options.cars || [car()], rentals: options.rentals || [rental()], expenses: options.expenses || [], transactions: options.transactions || [],
   recognizedRentalRevenue: options.recognized,
   switchPriceTerms: options.switchPriceTerms,
+  vehicleLoanLedgers: options.vehicleLoanLedgers,
   otherCashFlows: options.otherCashFlows,
   availabilityBlocks: options.availabilityBlocks,
   period: options.period || "2026-12", today: options.today || "2026-12-31", cancelledRentalIds: options.cancelled,
@@ -336,8 +344,8 @@ test("confirmed future revenue follows selected periods and assignment service d
 });
 
 test("30-day forecast includes configured vehicle insurance once across a month boundary and by owner vehicle", () => {
-  const firstCar = car(1);
-  const secondCar = car(2);
+  const firstCar = { ...car(1), loan_first_payment_date: "2026-12-25", loan_lender: "Test lender" };
+  const secondCar = { ...car(2), loan_first_payment_date: "2026-12-25", loan_lender: "Test lender" };
   const expenses = [
     expense({ identification: 1, vehicle_identification: 1, amount: 310, category: "Insurance", recurring_monthly: 1 }),
     expense({ identification: 2, vehicle_identification: 1, amount: 100, category: "Repairs", recurring_monthly: 1 }),
@@ -642,7 +650,7 @@ test("shareholder funding is not reported as business cash and insurance reimbur
   assert.equal(result.netCashFlowCents, 0);
 });
 
-test("finance expense records without a posted payment stay out of actual cash flow", () => {
+test("unpaid legacy finance expenses stay out of profit and posted cash flow", () => {
   const result = calc({ rentals: [], expenses: [expense({ category: "Finance payment — full payment", amount: 500, treatment: "operating" })] });
   assert.equal(result.unclassifiedFinanceCents, 50_000);
   assert.equal(result.operatingExpenseCents, 0);
@@ -684,6 +692,176 @@ test("insurance duplicate warning only applies to records overlapping the select
   const result = calc({ rentals: [], expenses: oldDuplicateRows, period: "2026-12" });
   assert.equal(result.expenseGroupsCents.insurance, 0);
   assert.equal(result.insurancePolicyReviewNotes.some((note) => /identical source details/i.test(note)), false);
+});
+
+test("vehicle economics uses statement balances or clearly labelled estimates and never counts schedule dates as payments", () => {
+  const financed = (id: number, balance: number, firstDate: string | null, lender: string) => ({
+    ...car(id), loan_original_amount: 50_000, loan_current_balance: balance,
+    loan_balance_effective_date: null, loan_first_payment_date: firstDate, loan_monthly_payment: 650, loan_lender: lender,
+  });
+  const id3 = financed(3, 0, "2027-01-16", "RBC");
+  const id4 = financed(4, 0, "2027-01-17", "TD Auto Finance");
+  const id1 = { ...financed(1, 49_000, null, "Scotiabank"), loan_balance_effective_date: "2026-11-30" };
+  const id2 = { ...financed(2, 0, null, ""), loan_start_date: "2026-12-18", loan_agreement_reference: "" };
+  const ledger = (id: number, transactions: any[] = [], reconciliations: any[] = []) => ({
+    transactions, reconciliations, legacy_expenses: [], documents: [], revisions: [],
+  });
+  const result = calc({ cars: [id1, id2, id3, id4], rentals: [], expenses: [], transactions: [], today: "2026-12-23", period: "2026-12",
+    vehicleLoanLedgers: {
+      1: ledger(1), 2: ledger(2, [
+        { identification: 20, vehicle_identification: 2, transaction_date: "2026-12-19", transaction_type: "scheduled_payment", principal_cents: 100, interest_cents: 0, fees_cents: 0, expense_identification: null, status: "pending" },
+        { identification: 21, vehicle_identification: 2, transaction_date: "2026-12-20", transaction_type: "scheduled_payment", principal_cents: 100, interest_cents: 0, fees_cents: 0, expense_identification: null, status: "void" },
+      ]), 3: ledger(3), 4: ledger(4),
+    } as any });
+  const row = (id: number) => result.vehicleEconomics.find((item) => item.car.identification === id)!;
+  assert.equal(row(3).loanBalanceCents, 5_000_000);
+  assert.equal(row(3).postedPrincipalPaidCents, 0);
+  assert.equal(row(3).inferredPrincipalReductionCents, 0);
+  assert.match(row(3).loanBalanceSource, /estimate/);
+  assert.match(row(3).loanBalanceSource, /no posted principal transactions or statement/);
+  assert.equal(row(4).loanBalanceCents, 5_000_000);
+  assert.equal(row(4).postedPrincipalPaidCents, 0);
+  assert.equal(row(1).loanBalanceCents, 4_900_000);
+  assert.match(row(1).loanBalanceSource, /unverified legacy balance as of 2026-11-30/);
+  assert.equal(row(1).postedPrincipalPaidCents, 0);
+  assert.equal(row(1).inferredPrincipalReductionCents, 100_000, "statement balance reduction is not proof of posted payments");
+  const reconciled = calc({ cars: [id1], rentals: [], expenses: [], transactions: [], today: "2026-12-23", period: "2026-12",
+    vehicleLoanLedgers: { 1: ledger(1, [], [{ identification: 1, vehicle_identification: 1, effective_date: "2026-11-30", balance_cents: 4_900_000, source_reference: "Statement 2026-11", notes: "" }]) } as any });
+  assert.match(reconciled.vehicleEconomics[0].loanBalanceSource, /statement-reconciled balance as of 2026-11-30/);
+  assert.equal(row(2).loanBalanceCents, null, "a lone legacy loan_start_date placeholder does not identify a loan or support a balance");
+  assert.equal(row(2).postedPrincipalPaidCents, null);
+  assert.equal(row(2).inferredPrincipalReductionCents, null);
+  assert.equal(result.principalPaidCents, 0);
+  assert.equal(result.forecastLoanPaymentCents, 260_000, "all four dated monthly installments in the forecast window are scheduled");
+});
+
+test("posted loan activity establishes loan identity, adjusts estimate and counts principal and interest once", () => {
+  const financed = { ...car(3), loan_original_amount: 50_000, loan_current_balance: 0, loan_lender: "", loan_agreement_reference: "", loan_first_payment_date: null, loan_start_date: "2026-01-01" };
+  const expenseRow = expense({ identification: 20, category: "Finance payment — interest", treatment: "operating", amount: 10 });
+  const result = calc({ cars: [financed], rentals: [], expenses: [expenseRow], transactions: [], today: "2026-12-23", period: "2026-12",
+    vehicleLoanLedgers: { 3: { transactions: [{ identification: 1, vehicle_identification: 3, transaction_date: "2026-12-20", transaction_type: "scheduled_payment", principal_cents: 20_000, interest_cents: 3_000, fees_cents: 0, expense_identification: 20, funding_source: "business_account", status: "posted" }], reconciliations: [], legacy_expenses: [], documents: [], revisions: [] } } as any });
+  assert.equal(result.vehicleEconomics[0].loanBalanceCents, 4_980_000);
+  assert.equal(result.vehicleEconomics[0].postedPrincipalPaidCents, 20_000);
+  assert.equal(result.vehicleEconomics[0].inferredPrincipalReductionCents, 0);
+  assert.match(result.vehicleEconomics[0].loanBalanceSource, /posted principal; no statement/);
+  assert.equal(result.principalPaidCents, 20_000);
+  assert.equal(result.interestPaidCents, 3_000);
+  assert.equal(result.interestExpenseCents, 3_000, "linked interest expense and posted ledger interest are not double-counted");
+  assert.equal(result.businessPrincipalPaidCents, 20_000);
+  assert.equal(result.businessInterestPaidCents, 3_000);
+  assert.equal(result.netCashFlowCents, -23_000);
+});
+
+test("shareholder and unknown loan funding do not reduce business cash and remain visible", () => {
+  const makeLedger = (funding_source: string) => ({ transactions: [{ identification: 1, vehicle_identification: 1,
+    transaction_date: "2026-12-20", transaction_type: "scheduled_payment", principal_cents: 20_000,
+    interest_cents: 3_000, fees_cents: 0, expense_identification: null, funding_source, status: "posted" }],
+    reconciliations: [], legacy_expenses: [], documents: [], revisions: [] });
+  const shareholder = calc({ cars: [{ ...car(), loan_lender: "Test" }], rentals: [], expenses: [], transactions: [], vehicleLoanLedgers: { 1: makeLedger("shareholder") } });
+  assert.equal(shareholder.shareholderFinancingPaidCents, 23_000);
+  assert.equal(shareholder.netCashFlowCents, 0);
+  const unknown = calc({ cars: [{ ...car(), loan_lender: "Test" }], rentals: [], expenses: [], transactions: [], vehicleLoanLedgers: { 1: makeLedger("unknown") } });
+  assert.equal(unknown.unclassifiedLoanFundingCents, 23_000);
+  assert.equal(unknown.netCashFlowCents, 0);
+});
+
+test("mixed funding across partial payments of a linked loan expense stays unclassified", () => {
+  const mixedPayments = [
+    tx("expense_payment", 5_000, "expense", 7, { expense_category: "Finance payment — full payment", expense_treatment: "review", funding_source: "business_account" }),
+    tx("expense_payment", 5_000, "expense", 7, { expense_category: "Finance payment — full payment", expense_treatment: "review", funding_source: "shareholder_loan" }),
+  ];
+  const result = calc({ cars: [{ ...car(), loan_lender: "Test" }], rentals: [], expenses: [], transactions: mixedPayments,
+    vehicleLoanLedgers: { 1: { transactions: [{ identification: 1, vehicle_identification: 1, transaction_date: "2026-12-20", transaction_type: "scheduled_payment", principal_cents: 8_000, interest_cents: 2_000, fees_cents: 0, expense_identification: 7, funding_source: "unknown", status: "posted" }], reconciliations: [], legacy_expenses: [], documents: [], revisions: [] } } as any });
+  assert.equal(result.businessPrincipalPaidCents, 0);
+  assert.equal(result.businessInterestPaidCents, 0);
+  assert.equal(result.shareholderFinancingPaidCents, 0);
+  assert.equal(result.unclassifiedLoanFundingCents, 10_000, "mixed funding is not assigned wholesale to either source");
+  assert.equal(result.businessOtherFinancingPaidCents, 5_000, "known business-funded cash remains included even while the loan split is unclassified");
+  assert.equal(result.netCashFlowCents, -5_000);
+});
+
+test("linked shareholder loan payment enum is normalized to shareholder funding", () => {
+  const result = calc({ cars: [{ ...car(), loan_lender: "Test" }], rentals: [], expenses: [],
+    transactions: [tx("expense_payment", 10_000, "expense", 9, { expense_category: "Finance payment — full payment", expense_treatment: "review", funding_source: "shareholder_contribution" })],
+    vehicleLoanLedgers: { 1: { transactions: [{ identification: 1, vehicle_identification: 1, transaction_date: "2026-12-20", transaction_type: "scheduled_payment", principal_cents: 8_000, interest_cents: 2_000, fees_cents: 0, expense_identification: 9, funding_source: "unknown", status: "posted" }], reconciliations: [], legacy_expenses: [], documents: [], revisions: [] } } as any });
+  assert.equal(result.shareholderFinancingPaidCents, 10_000);
+  assert.equal(result.unclassifiedLoanFundingCents, 0);
+  assert.equal(result.netCashFlowCents, 0);
+});
+
+test("a linked finance payment amount mismatch remains unclassified", () => {
+  const result = calc({ cars: [{ ...car(), loan_lender: "Test" }], rentals: [], expenses: [],
+    transactions: [tx("expense_payment", 5_000, "expense", 9, { expense_category: "Finance payment — full payment", expense_treatment: "review", funding_source: "business_account" })],
+    vehicleLoanLedgers: { 1: { transactions: [{ identification: 1, vehicle_identification: 1, transaction_date: "2026-12-20", transaction_type: "scheduled_payment", principal_cents: 8_000, interest_cents: 2_000, fees_cents: 0, expense_identification: 9, funding_source: "unknown", status: "posted" }], reconciliations: [], legacy_expenses: [], documents: [], revisions: [] } } as any });
+  assert.equal(result.businessPrincipalPaidCents, 0);
+  assert.equal(result.unclassifiedLoanFundingCents, 10_000);
+  assert.equal(result.businessOtherFinancingPaidCents, 5_000, "actual mismatched payment remains visible on its cash date as unclassified financing");
+  assert.equal(result.netCashFlowCents, -5_000, "cash follows the posted payment amount rather than the unreconciled loan split");
+});
+
+test("linked expense payments spanning periods are recognized on payment dates and are not forced into the loan transaction split", () => {
+  const expenseId = 17;
+  const txDec = tx("expense_payment", 5_000, "expense", expenseId, { transaction_date: "2026-12-31", expense_category: "Finance payment — full payment", expense_treatment: "review", funding_source: "business_account" });
+  const txJan = tx("expense_payment", 5_000, "expense", expenseId, { transaction_date: "2027-01-02", expense_category: "Finance payment — full payment", expense_treatment: "review", funding_source: "business_account" });
+  const loan = { identification: 1, vehicle_identification: 1, transaction_date: "2027-01-02", transaction_type: "scheduled_payment", principal_cents: 8_000, interest_cents: 2_000, fees_cents: 0, expense_identification: expenseId, funding_source: "unknown", status: "posted" };
+  const ledger = { transactions: [loan], reconciliations: [], legacy_expenses: [], documents: [], revisions: [] };
+  const december = calc({ cars: [{ ...car(), loan_lender: "Test" }], rentals: [], expenses: [], transactions: [txDec, txJan], period: "2026-12", today: "2027-01-31", vehicleLoanLedgers: { 1: ledger } as any });
+  const january = calc({ cars: [{ ...car(), loan_lender: "Test" }], rentals: [], expenses: [], transactions: [txDec, txJan], period: "2027-01", today: "2027-01-31", vehicleLoanLedgers: { 1: ledger } as any });
+  assert.equal(december.businessOtherFinancingPaidCents, 5_000, "December cash remains on its recorded payment date");
+  assert.equal(december.businessPrincipalPaidCents, 0);
+  assert.equal(december.interestExpenseCents, 0);
+  assert.equal(january.businessOtherFinancingPaidCents, 5_000, "the January payment is not pulled into December or double-counted");
+  assert.equal(january.businessPrincipalPaidCents, 0, "mismatched cross-period links do not assert a principal allocation");
+  assert.equal(january.businessInterestPaidCents, 0);
+  assert.equal(january.unclassifiedLoanFundingCents, 10_000, "the loan split remains explicitly unclassified when payment dates do not reconcile");
+  assert.equal(january.interestExpenseCents, 2_000, "loan ledger interest stays in its own posted transaction period");
+});
+
+test("forecast operating profit excludes financing while after-interest result and cash flow include interest once", () => {
+  const financed = { ...car(3), loan_original_amount: 50_000, loan_current_balance: 0,
+    loan_lender: "RBC", loan_first_payment_date: "2026-12-25", loan_monthly_payment: 650, loan_annual_interest_rate: 12 };
+  const result = calc({ cars: [financed], rentals: [], expenses: [], transactions: [], today: "2026-12-23", period: "2026-12" });
+  assert.equal(result.forecastLoanPaymentCents, 65_000);
+  assert.equal(result.forecastInterestCents, 50_000);
+  assert.equal(result.forecastOperatingProfitCents, 0, "operating profit is before financing costs");
+  assert.equal(result.forecastNetProfitAfterInterestCents, -50_000);
+  assert.equal(result.forecastCashFlowCents, null, "cash forecast remains unavailable without scheduled receipt dates");
+});
+
+test("nonzero posted interest reduces the after-interest result once while principal stays outside profit", () => {
+  const financed = { ...car(3), loan_original_amount: 50_000, loan_current_balance: 0, loan_lender: "RBC" };
+  const interestExpense = expense({ identification: 2, vehicle_identification: 3, category: "Finance payment — interest", treatment: "operating", amount: 30 });
+  const result = calc({ cars: [financed], rentals: [rental({ vehicle_identification: 3, start_date: "2026-12-20", end_date: "2026-12-21", direct_total_income: 1000 })],
+    expenses: [expense({ identification: 1, vehicle_identification: 3, amount: 100 }), interestExpense], transactions: [], today: "2026-12-20", period: "2026-12",
+    vehicleLoanLedgers: { 3: { transactions: [{ identification: 10, vehicle_identification: 3, transaction_date: "2026-12-20", transaction_type: "scheduled_payment", principal_cents: 20_000, interest_cents: 3_000, fees_cents: 0, expense_identification: 2, funding_source: "business_account", status: "posted" }], reconciliations: [], legacy_expenses: [], documents: [], revisions: [] } } as any });
+  assert.equal(result.operatingProfitBeforeInterestCents, 90_000);
+  assert.equal(result.interestExpenseCents, 3_000, "linked accrued interest and posted loan interest are included once");
+  assert.equal(result.operatingProfitCents, 90_000, "operating profit excludes financing interest");
+  assert.equal(result.netOperatingResultCents, 87_000);
+  assert.equal(result.principalPaidCents, 20_000);
+  assert.equal(result.businessPrincipalPaidCents, 20_000);
+  assert.equal(result.netOperatingResultCents, result.operatingProfitBeforeInterestCents - result.interestExpenseCents, "principal is not an accounting expense");
+});
+
+test("month-end contractual dates retain their anchor day when forecasting monthly due dates", () => {
+  const financed = { ...car(3), loan_original_amount: 50_000, loan_current_balance: 0,
+    loan_lender: "Test lender", loan_first_payment_date: "2026-01-31", loan_monthly_payment: 600 };
+  const result = calc({ cars: [financed], rentals: [], expenses: [], transactions: [], today: "2026-01-30", period: "2026-01" });
+  assert.equal(result.forecastLoanPaymentCents, 120_000, "the forecast includes Jan 31 and the clamped Feb 28 installment");
+});
+
+test("a split loan transaction clears its linked legacy full-payment warning", () => {
+  const legacy = expense({ identification: 7, category: "Finance payment — full payment", treatment: "review", amount: 100 });
+  const payment = tx("expense_payment", 10_000, "expense", 7, { expense_category: legacy.category, expense_treatment: "review" });
+  const result = calc({ cars: [{ ...car(1), loan_lender: "Test lender" }], rentals: [], expenses: [legacy], transactions: [payment], today: "2026-12-23", period: "2026-12",
+    vehicleLoanLedgers: { 1: { transactions: [{ identification: 10, vehicle_identification: 1, transaction_date: "2026-12-20", transaction_type: "scheduled_payment", principal_cents: 8_000, interest_cents: 2_000, fees_cents: 0, expense_identification: 7, status: "posted" }], reconciliations: [], legacy_expenses: [], documents: [], revisions: [] } } as any });
+  assert.equal(result.unclassifiedFinanceCents, 0);
+  assert.equal(result.principalPaidCents, 8_000);
+  assert.equal(result.interestExpenseCents, 2_000);
+  assert.equal(result.businessPrincipalPaidCents, 8_000, "linked expense payment uses the recorded loan split");
+  assert.equal(result.businessInterestPaidCents, 2_000);
+  assert.equal(result.businessOtherFinancingPaidCents, 0);
+  assert.equal(result.netCashFlowCents, -10_000, "linked full-payment expense is counted once, split by principal and interest");
 });
 
 test("other posted cash movements are included once as signed cash flow", () => {

@@ -1,4 +1,4 @@
-import type { Car, Expense, FleetAvailabilityBlock, Rental } from "./model";
+import type { Car, Expense, FleetAvailabilityBlock, Rental, VehicleFinancingLedger } from "./model";
 import { isInsuranceExpense, rentalAssignmentSegments } from "./financialCalculations";
 import { assignmentDays } from "./rentalAssignments";
 import { unavailableVehicleDays } from "./availabilityAccounting";
@@ -83,6 +83,8 @@ const monthlyPaymentDates = (car: Car, start: string, end: string) => {
   }
   return dates;
 };
+const normalizeFundingSource = (value: string | undefined) => value === "business_account" ? "business_account"
+  : value === "shareholder" || value === "shareholder_loan" || value === "shareholder_contribution" ? "shareholder" : "unknown";
 
 /**
  * The supplied rental revenue is already calculated from the booking terms,
@@ -99,6 +101,7 @@ export function calculateDashboardFinancials(input: {
   rentals: Rental[];
   expenses: Expense[];
   transactions: DashboardTransaction[];
+  vehicleLoanLedgers?: Record<number, VehicleFinancingLedger>;
   recognizedRentalRevenue?: RecognizedRentalRevenue[];
   switchPriceTerms?: RentalSwitchPriceTerm[];
   otherCashFlows?: { transaction_date: string; vehicle_identification: number | null; amount_cents: number }[];
@@ -119,6 +122,7 @@ export function calculateDashboardFinancials(input: {
     ? input.cars.filter((car) => String(car.identification) === input.vehicleId)
     : input.cars;
   const isSingleVehicleView = Boolean(input.vehicleId && input.vehicleId !== "all");
+  const loanLedgers = input.vehicleLoanLedgers || {};
   const carIds = new Set(selectedCars.map((car) => car.identification));
   const allVehicleIds = new Set(input.cars.map((car) => car.identification));
   const cancelled = new Set(input.cancelledRentalIds || []);
@@ -388,11 +392,63 @@ export function calculateDashboardFinancials(input: {
   const insuranceReceipts = txPeriod.filter((t) => t.source_type === "insurance")
     .reduce((sum, t) => sum + cents(t.amount_cents), 0);
   const actualExpensePayments = txPeriod.filter((t) => t.source_type === "expense" && (t.funding_source || "business_account") === "business_account");
-  const principalPaid = actualExpensePayments.filter((t) => t.expense_treatment === "loan_principal" || /principal/i.test(t.expense_category || ""))
-    .reduce((sum, t) => sum + cents(t.amount_cents), 0);
-  const interestPaid = actualExpensePayments.filter((t) => /interest/i.test(t.expense_category || "") && /finance|loan/i.test(t.expense_category || ""))
-    .reduce((sum, t) => sum + cents(t.amount_cents), 0);
-  const otherFinancingPaid = actualExpensePayments.filter(isUnsplitFinanceTransaction).reduce((sum, t) => sum + cents(t.amount_cents), 0);
+  const postedExpensePayments = txPeriod.filter((t) => t.source_type === "expense");
+  const allPostedExpensePayments = transactions.filter((t) => t.source_type === "expense" && t.transaction_date <= input.today);
+  const expenseIdsWithPostedPayments = new Set(transactions.filter((t) => t.source_type === "expense").map((t) => t.source_id));
+  const postedLoanTransactions = selectedCars.flatMap((car) => (loanLedgers[car.identification]?.transactions || [])
+    .filter((tx) => tx.status === "posted" && tx.transaction_date <= input.today));
+  const periodLoanTransactions = postedLoanTransactions.filter((tx) => inPeriod(tx.transaction_date));
+  const linkedLoanExpenseIds = new Set(postedLoanTransactions.map((tx) => tx.expense_identification).filter((id): id is number => id != null));
+  // Expense rows without a posted payment or posted loan transaction are not cash evidence.
+  const principalExpensePayment = (t: DashboardTransaction) => t.expense_treatment === "loan_principal" || /principal/i.test(t.expense_category || "");
+  const interestExpensePayment = (t: DashboardTransaction) => /interest/i.test(t.expense_category || "") && /finance|loan/i.test(t.expense_category || "");
+  const linkedExpensePaymentIds = new Set(allPostedExpensePayments.map((t) => t.source_id).filter((id) => linkedLoanExpenseIds.has(id)));
+  const linkedFundingSources = new Map<number, Set<string>>();
+  const linkedPaymentTotals = new Map<number, number>();
+  const linkedPaymentDates = new Map<number, Set<string>>();
+  for (const payment of allPostedExpensePayments.filter((t) => linkedLoanExpenseIds.has(t.source_id))) {
+    const sources = linkedFundingSources.get(payment.source_id) || new Set<string>();
+    sources.add(normalizeFundingSource(payment.funding_source || "business_account"));
+    linkedFundingSources.set(payment.source_id, sources);
+    linkedPaymentTotals.set(payment.source_id, (linkedPaymentTotals.get(payment.source_id) || 0) + cents(payment.amount_cents));
+    const dates = linkedPaymentDates.get(payment.source_id) || new Set<string>();
+    dates.add(payment.transaction_date);
+    linkedPaymentDates.set(payment.source_id, dates);
+  }
+  const linkedExpenseFunding = new Map([...linkedFundingSources].map(([expenseId, sources]) => [expenseId, sources.size === 1 ? [...sources][0] : "mixed"]));
+  const linkedLoanTotals = new Map(postedLoanTransactions.filter((tx) => tx.expense_identification != null).map((tx) => [tx.expense_identification!, cents(tx.principal_cents) + cents(tx.interest_cents) + cents(tx.fees_cents)]));
+  const fullyReconciledLinkedExpenseIds = new Set(postedLoanTransactions.filter((tx) => {
+    if (tx.expense_identification == null || !linkedExpensePaymentIds.has(tx.expense_identification)) return false;
+    const dates = linkedPaymentDates.get(tx.expense_identification) || new Set<string>();
+    return linkedPaymentTotals.get(tx.expense_identification) === linkedLoanTotals.get(tx.expense_identification)
+      && dates.size === 1 && dates.has(tx.transaction_date)
+      && linkedExpenseFunding.get(tx.expense_identification) !== "mixed";
+  }).map((tx) => tx.expense_identification!));
+  const reconciledLinkedFunding = (tx: VehicleFinancingLedger["transactions"][number]) => {
+    if (tx.expense_identification == null) return tx.funding_source || "unknown";
+    if (!linkedExpensePaymentIds.has(tx.expense_identification)) return tx.funding_source || "unknown";
+    if (linkedPaymentTotals.get(tx.expense_identification) !== linkedLoanTotals.get(tx.expense_identification)) return "unreconciled";
+    const paymentDates = linkedPaymentDates.get(tx.expense_identification) || new Set<string>();
+    if (paymentDates.size !== 1 || !paymentDates.has(tx.transaction_date)) return "unreconciled";
+    return linkedExpenseFunding.get(tx.expense_identification) || "unknown";
+  };
+  const principalPaid = postedExpensePayments.filter(principalExpensePayment).filter((t) => !fullyReconciledLinkedExpenseIds.has(t.source_id))
+    .reduce((sum, t) => sum + cents(t.amount_cents), 0) + periodLoanTransactions.reduce((sum, tx) => sum + Math.max(0, cents(tx.principal_cents)), 0);
+  const interestPaid = postedExpensePayments.filter(interestExpensePayment).filter((t) => !fullyReconciledLinkedExpenseIds.has(t.source_id))
+    .reduce((sum, t) => sum + cents(t.amount_cents), 0) + periodLoanTransactions.reduce((sum, tx) => sum + Math.max(0, cents(tx.interest_cents)), 0);
+  const otherFinancingPaid = postedExpensePayments.filter(isUnsplitFinanceTransaction).filter((t) => !fullyReconciledLinkedExpenseIds.has(t.source_id))
+    .reduce((sum, t) => sum + cents(t.amount_cents), 0) + periodLoanTransactions.reduce((sum, tx) => sum + Math.max(0, cents(tx.fees_cents)), 0);
+  const loanTransactionsWithBusinessFunding = periodLoanTransactions.filter((tx) => reconciledLinkedFunding(tx) === "business_account");
+  const businessPrincipalPaid = actualExpensePayments.filter((t) => principalExpensePayment(t) && !fullyReconciledLinkedExpenseIds.has(t.source_id)).reduce((sum, t) => sum + cents(t.amount_cents), 0)
+    + loanTransactionsWithBusinessFunding.reduce((sum, tx) => sum + Math.max(0, cents(tx.principal_cents)), 0);
+  const businessInterestPaid = actualExpensePayments.filter((t) => interestExpensePayment(t) && !fullyReconciledLinkedExpenseIds.has(t.source_id)).reduce((sum, t) => sum + cents(t.amount_cents), 0)
+    + loanTransactionsWithBusinessFunding.reduce((sum, tx) => sum + Math.max(0, cents(tx.interest_cents)), 0);
+  const businessOtherFinancingPaid = actualExpensePayments.filter((t) => isUnsplitFinanceTransaction(t) && !fullyReconciledLinkedExpenseIds.has(t.source_id)).reduce((sum, t) => sum + cents(t.amount_cents), 0)
+    + loanTransactionsWithBusinessFunding.reduce((sum, tx) => sum + Math.max(0, cents(tx.fees_cents)), 0);
+  const shareholderFinancingPaid = periodLoanTransactions.filter((tx) => reconciledLinkedFunding(tx) === "shareholder")
+    .reduce((sum, tx) => sum + Math.max(0, cents(tx.principal_cents) + cents(tx.interest_cents) + cents(tx.fees_cents)), 0);
+  const unclassifiedLoanFundingCents = periodLoanTransactions.filter((tx) => !["business_account", "shareholder"].includes(reconciledLinkedFunding(tx)))
+    .reduce((sum, tx) => sum + Math.max(0, cents(tx.principal_cents) + cents(tx.interest_cents) + cents(tx.fees_cents)), 0);
   const operatingPaid = actualExpensePayments.filter((t) => t.expense_treatment !== "loan_principal" && t.expense_treatment !== "insurance_reimbursement" && !/principal/i.test(t.expense_category || "") && t.expense_treatment !== "capital" && !(/finance|loan/i.test(t.expense_category || "")))
     .reduce((sum, t) => sum + cents(t.amount_cents), 0);
   const capitalPaid = actualExpensePayments.filter((t) => t.expense_treatment === "capital").reduce((sum, t) => sum + cents(t.amount_cents), 0);
@@ -470,10 +526,12 @@ export function calculateDashboardFinancials(input: {
   const policyCoveredCents = [...policyBackedInsurance.values()].reduce((sum, item) => sum + item.renterCoveredCents, 0);
   const policyFinancingCents = [...policyBackedInsurance.values()].reduce((sum, item) => sum + item.financingCents, 0);
   const operatingExpensesGrossCents = operatingAccrued.reduce((sum, e) => sum + expenseAmount(e), 0) + recurringInsuranceCents + policyGrossCents;
-  const unclassifiedFinanceCents = accrued.filter(isUnsplitFinance).reduce((sum, e) => sum + expenseAmount(e), 0);
+  const unclassifiedFinanceCents = accrued.filter((e) => isUnsplitFinance(e) && !linkedLoanExpenseIds.has(e.identification)).reduce((sum, e) => sum + expenseAmount(e), 0);
   const insuranceReimbursementsCents = accrued.filter(isReimbursement).reduce((sum, e) => sum + expenseAmount(e), 0) + policyCoveredCents;
   const operatingExpenseCents = operatingExpensesGrossCents - insuranceReimbursementsCents;
-  const interestExpenseCents = accrued.filter(isInterest).reduce((sum, e) => sum + expenseAmount(e), 0) + policyFinancingCents;
+  const interestExpenseCents = accrued.filter((e) => isInterest(e) && !linkedLoanExpenseIds.has(e.identification)).reduce((sum, e) => sum + expenseAmount(e), 0)
+    + policyFinancingCents
+    + periodLoanTransactions.reduce((sum, tx) => sum + Math.max(0, cents(tx.interest_cents)), 0);
   const retainedDepositIncomeCents = txPeriod.filter((t) => t.source_type === "rental" && t.type === "deposit_retained").reduce((sum, t) => sum + cents(t.amount_cents), 0);
   const otherRentalIncomeCents = retainedDepositIncomeCents;
   const expenseGroupsCents = {
@@ -581,39 +639,65 @@ export function calculateDashboardFinancials(input: {
       }
     }
   }
+  const loanBalanceForCar = (car: Car) => {
+    const ledger = loanLedgers[car.identification];
+    const reconciliation = [...(ledger?.reconciliations || [])].filter((row) => row.effective_date <= input.today).sort((a, b) => b.effective_date.localeCompare(a.effective_date))[0];
+    const carStatementDate = car.loan_balance_effective_date && car.loan_balance_effective_date <= input.today ? car.loan_balance_effective_date : null;
+    const legacyBalance = carStatementDate ? { date: carStatementDate, balance: dollarsToCents(car.loan_current_balance), source: "unverified legacy balance" } : null;
+    const reconciledBalance = reconciliation ? { date: reconciliation.effective_date, balance: Math.max(0, cents(reconciliation.balance_cents)), source: "statement-reconciled balance" } : null;
+    const balanceBasis = reconciledBalance && (!legacyBalance || reconciledBalance.date >= legacyBalance.date) ? reconciledBalance : legacyBalance;
+    const principalSinceBasis = postedLoanTransactions.filter((tx) => tx.vehicle_identification === car.identification && (!balanceBasis || tx.transaction_date > balanceBasis.date))
+      .reduce((sum, tx) => sum + Math.max(0, cents(tx.principal_cents)), 0);
+    const original = Math.max(0, dollarsToCents(car.loan_original_amount));
+    const unverifiedCurrentBalance = Math.max(0, dollarsToCents(car.loan_current_balance));
+    const hasPostedLoanTransaction = postedLoanTransactions.some((tx) => tx.vehicle_identification === car.identification);
+    const hasFinancingIdentity = Boolean(car.loan_lender?.trim() || car.loan_agreement_reference?.trim() || balanceBasis || unverifiedCurrentBalance > 0 || original > 0 && hasPostedLoanTransaction);
+    if (!balanceBasis && !hasFinancingIdentity) return { balance: null, postedPrincipalPaid: null, inferredPrincipalReduction: null, source: "no balance record or identified loan" };
+    const postedExpensePrincipal = transactions.filter((tx) => tx.source_type === "expense" && tx.transaction_date <= input.today
+      && (tx.expense_treatment === "loan_principal" || /principal/i.test(tx.expense_category || "")) && !linkedLoanExpenseIds.has(tx.source_id));
+    const expensePrincipalSinceStatement = postedExpensePrincipal.filter((tx) => tx.vehicle_identification === car.identification && (!balanceBasis || tx.transaction_date > balanceBasis.date))
+      .reduce((sum, tx) => sum + Math.max(0, cents(tx.amount_cents)), 0);
+    const balance = Math.max(0, (balanceBasis?.balance ?? (unverifiedCurrentBalance > 0 ? unverifiedCurrentBalance : original)) - principalSinceBasis - expensePrincipalSinceStatement);
+    const postedPrincipalPaid = postedLoanTransactions.filter((tx) => tx.vehicle_identification === car.identification).reduce((sum, tx) => sum + Math.max(0, cents(tx.principal_cents)), 0)
+      + postedExpensePrincipal.filter((tx) => tx.vehicle_identification === car.identification).reduce((sum, tx) => sum + Math.max(0, cents(tx.amount_cents)), 0);
+    const inferredPrincipalReduction = Math.max(0, original - balance - postedPrincipalPaid);
+    const hasPostedAfterBasis = Boolean(balanceBasis && postedLoanTransactions.some((tx) => tx.vehicle_identification === car.identification && tx.transaction_date > balanceBasis.date)
+      || balanceBasis && postedExpensePrincipal.some((tx) => tx.vehicle_identification === car.identification && tx.transaction_date > balanceBasis.date));
+    const source = balanceBasis ? `${hasPostedAfterBasis ? "Estimate based on" : ""} ${balanceBasis.source} as of ${balanceBasis.date}${hasPostedAfterBasis ? " less posted principal" : ""}`.trim() : unverifiedCurrentBalance > 0
+      ? "Unverified legacy balance without effective date"
+      : postedPrincipalPaid > 0
+      ? "Estimate from original principal less posted principal; no statement on file"
+      : "Original principal estimate; no posted principal transactions or statement on file";
+    return { balance, postedPrincipalPaid, inferredPrincipalReduction, source };
+  };
   const scheduledLoans = selectedCars.map((car) => {
     const amount = Math.max(0, Math.round(Number(car.loan_monthly_payment || 0) * 100));
-    const balance = Number(car.loan_current_balance || 0);
-    const balanceDate = String(car.loan_balance_effective_date || "");
-    if (!amount || balance === 0 && balanceDate && balanceDate < forecastStart) return { car, amountCents: 0, uncertainCents: 0, balanceUncertainCents: 0, dateUncertainCents: 0, schedule: [] as { vehicle_identification: number; date: string; amount_cents: number; balance_unverified: boolean; date_unverified: boolean }[] };
+    const balanceRecord = loanBalanceForCar(car);
+    const ledgerHasReconciliation = (loanLedgers[car.identification]?.reconciliations || []).some((row) => row.effective_date <= input.today);
+    const hasBalanceEvidence = Boolean(car.loan_balance_effective_date && car.loan_balance_effective_date <= input.today) || ledgerHasReconciliation || balanceRecord.postedPrincipalPaid != null;
+    const balanceUnknown = balanceRecord.balance == null;
+    const paidOff = hasBalanceEvidence && balanceRecord.balance === 0;
     const hasMonthlySchedule = Boolean(car.loan_first_payment_date) && String(car.loan_payment_frequency || "Monthly").toLowerCase() === "monthly";
     const dates = monthlyPaymentDates(car, forecastStart, forecastEnd);
     const count = dates.length || (hasMonthlySchedule ? 0 : 1);
-    const scheduledCents = amount * count;
-    const balanceUnknown = balance === 0 && !balanceDate;
-    const dateUnknown = count > 0 && dates.length === 0;
+    const scheduledCents = amount && !paidOff ? amount * count : 0;
+    const dateUnknown = scheduledCents > 0 && dates.length === 0;
     const schedule = dates.map((date) => ({ vehicle_identification: car.identification, date, amount_cents: amount, balance_unverified: balanceUnknown, date_unverified: false }));
     if (dateUnknown) schedule.push({ vehicle_identification: car.identification, date: "", amount_cents: amount, balance_unverified: balanceUnknown, date_unverified: true });
-    return {
-      car,
-      amountCents: scheduledCents,
-      uncertainCents: balanceUnknown || dateUnknown ? scheduledCents : 0,
-      balanceUncertainCents: balanceUnknown ? scheduledCents : 0,
-      dateUncertainCents: dateUnknown ? scheduledCents : 0,
-      schedule,
-    };
+    return { car, amountCents: scheduledCents, uncertainCents: balanceUnknown || dateUnknown ? scheduledCents : 0,
+      balanceUncertainCents: balanceUnknown ? scheduledCents : 0, dateUncertainCents: dateUnknown ? scheduledCents : 0,
+      balanceCents: balanceRecord.balance, schedule };
   });
   const scheduledLoanCents = scheduledLoans.reduce((sum, item) => sum + item.amountCents, 0);
   const forecastLoanPaymentUncertainCents = scheduledLoans.reduce((sum, item) => sum + item.uncertainCents, 0);
   const forecastLoanPaymentBalanceUncertainCents = scheduledLoans.reduce((sum, item) => sum + item.balanceUncertainCents, 0);
   const forecastLoanPaymentDateUncertainCents = scheduledLoans.reduce((sum, item) => sum + item.dateUncertainCents, 0);
-  const forecastInterestCents = selectedCars.reduce((sum, car) => {
-    const balance = Math.max(0, Number(car.loan_current_balance || 0));
-    const interest = Math.round(balance * Math.max(0, Number(car.loan_annual_interest_rate || 0)) / 1200 * 100);
-    return sum + (balance > 0 ? Math.min(Math.round(Number(car.loan_monthly_payment || 0) * 100), interest) : 0);
+  const forecastInterestCents = scheduledLoans.reduce((sum, item) => {
+    const balance = Math.max(0, item.balanceCents || 0) / 100;
+    const interest = Math.round(balance * Math.max(0, Number(item.car.loan_annual_interest_rate || 0)) / 1200 * 100);
+    return sum + (item.amountCents ? Math.min(Math.round(Number(item.car.loan_monthly_payment || 0) * 100), interest) : 0);
   }, 0);
-  const forecastInterestUncertainVehicleCount = selectedCars.filter((car) => Number(car.loan_monthly_payment || 0) > 0
-    && Number(car.loan_current_balance || 0) === 0 && !car.loan_balance_effective_date).length;
+  const forecastInterestUncertainVehicleCount = scheduledLoans.filter((item) => item.amountCents > 0 && item.uncertainCents > 0).length;
   const activeRevenueEarnedCents = activeRentals.reduce((sum, r) => sum + earnedForPeriod(r), 0);
   const rentalCollected = isSingleVehicleView
     ? [...periodCollectionsBySegment.entries()].reduce((sum, [key, amount]) => {
@@ -622,7 +706,7 @@ export function calculateDashboardFinancials(input: {
     }, 0)
     : rentalCollectedCents;
   const deposits = isSingleVehicleView ? null : depositsCents;
-  const netCashFlowCents = isSingleVehicleView ? null : rentalCollectedCents + insuranceReceipts + depositsCents + otherCashFlowCents - operatingPaid - interestPaid - principalPaid - otherFinancingPaid - capitalPaid;
+  const netCashFlowCents = isSingleVehicleView ? null : rentalCollectedCents + insuranceReceipts + depositsCents + otherCashFlowCents - operatingPaid - businessInterestPaid - businessPrincipalPaid - businessOtherFinancingPaid - capitalPaid;
 
   return {
     bounds, activeRows, activeCount: activeRentalIds.size, assignmentReviewRows, assignmentMileageReviewRows,
@@ -640,12 +724,15 @@ export function calculateDashboardFinancials(input: {
     insurancePolicyReviewNotes: [...insurancePolicyReviewNotes],
     // Operating profit excludes financing interest. The separate net result
     // below deducts interest and depreciation, matching forecast definitions.
+    operatingProfitBeforeInterestCents: earnedCents + otherRentalIncomeCents - operatingExpenseCents,
     operatingProfitCents: earnedCents + otherRentalIncomeCents - operatingExpenseCents,
     depreciationCents,
     netOperatingResultCents: earnedCents + otherRentalIncomeCents - operatingExpenseCents - interestExpenseCents - depreciationCents,
     rentalCollected, deposits, insuranceReceipts,
     operatingPaidCents: operatingPaid, interestPaidCents: interestPaid, principalPaidCents: principalPaid,
-    otherFinancingPaidCents: otherFinancingPaid,
+    otherFinancingPaidCents: otherFinancingPaid, businessInterestPaidCents: businessInterestPaid,
+    businessPrincipalPaidCents: businessPrincipalPaid, businessOtherFinancingPaidCents: businessOtherFinancingPaid,
+    shareholderFinancingPaidCents: shareholderFinancingPaid, unclassifiedLoanFundingCents,
     capitalPaidCents: capitalPaid,
     otherCashFlowCents,
     netCashFlowCents,
@@ -667,6 +754,7 @@ export function calculateDashboardFinancials(input: {
     forecastOperatingProfitCents: forecastRevenueCents - forecastRecurringCents - forecastInsuranceCents,
     forecastInterestUncertainVehicleCount,
     forecastProfitAfterInterestCents: forecastInterestUncertainVehicleCount ? null : forecastRevenueCents - forecastRecurringCents - forecastInsuranceCents - forecastInterestCents - forecastInsuranceFinancingCents,
+    forecastNetProfitAfterInterestCents: forecastInterestUncertainVehicleCount ? null : forecastRevenueCents - forecastRecurringCents - forecastInsuranceCents - forecastInterestCents - forecastInsuranceFinancingCents,
     // Contracted service revenue is not a cash receipt. Payment due/collection
     // dates and reliable actual expense/loan payment schedules are not available
     // on this calculation input, so a cash forecast would imply unsupported receipts.
@@ -681,11 +769,15 @@ export function calculateDashboardFinancials(input: {
       const expensesCents = carExpenses.filter((e) => !(Boolean(e.recurring_monthly) && isInsuranceExpense(e)) && !isPrincipal(e) && !isCapital(e) && !isReimbursement(e) && !isInterest(e) && !isUnsplitFinance(e)).reduce((s, e) => s + expenseAmount(e), 0)
         + (recurringInsuranceByVehicle.get(car.identification) || 0) + policyInsurance.grossCents - policyInsurance.renterCoveredCents;
       const reimbursementsCents = carExpenses.filter(isReimbursement).reduce((s, e) => s + expenseAmount(e), 0);
-      const interestCents = carExpenses.filter(isInterest).reduce((s, e) => s + expenseAmount(e), 0) + policyInsurance.financingCents;
+      const carPostedLoanTransactions = periodLoanTransactions.filter((tx) => tx.vehicle_identification === car.identification);
+      const interestCents = carExpenses.filter((e) => isInterest(e) && !linkedLoanExpenseIds.has(e.identification)).reduce((s, e) => s + expenseAmount(e), 0)
+        + carPostedLoanTransactions.reduce((sum, tx) => sum + Math.max(0, cents(tx.interest_cents)), 0) + policyInsurance.financingCents;
       const depreciation = depreciationForCar(car);
+      const loan = loanBalanceForCar(car);
+      const unreconciledLegacyFinanceCents = carExpenses.filter((e) => isFinance(e) && !expenseIdsWithPostedPayments.has(e.identification) && !linkedLoanExpenseIds.has(e.identification)).reduce((sum, e) => sum + expenseAmount(e), 0);
       return {
-        car, loanBalanceCents: dollarsToCents(car.loan_current_balance),
-        principalRepaidCents: Math.max(0, dollarsToCents(car.loan_original_amount) - dollarsToCents(car.loan_current_balance)),
+        car, loanBalanceCents: loan.balance, loanBalanceSource: loan.source,
+        postedPrincipalPaidCents: loan.postedPrincipalPaid, inferredPrincipalReductionCents: loan.inferredPrincipalReduction, unreconciledLegacyFinanceCents,
         vehicleValueCents: dollarsToCents(car.current_value), revenueCents, monthlyRevenueCents, shortTermRevenueCents,
         netOperatingResultCents: revenueCents - expensesCents + reimbursementsCents - interestCents - depreciation,
       };

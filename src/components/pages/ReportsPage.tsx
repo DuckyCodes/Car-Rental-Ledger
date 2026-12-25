@@ -34,6 +34,7 @@ import { cashFlowMetricDetails } from "../financialMetricDefinitions";
 import { vehicleProfitabilityAlerts } from "../../reportAlerts";
 import { completedRentalDaysInPeriod, monthRangeBounds, monthKeysInclusive } from "../../reportPeriodRange";
 import { VehicleEquityTable } from "../reports/VehicleEquityTable";
+import { VehicleFinancingSummaryTable } from "../reports/VehicleFinancingSummaryTable";
 import { ActualChannelComparison } from "../reports/ActualChannelComparison";
 import { allocateVehicleCostsToChannelRentals, channelFinancialsForSelectedMonths } from "../../channelReportAllocation";
 import { isEligibleCompletedChannelRental, summarizeRentalLinkedCashByChannel } from "../../channelProfitability";
@@ -414,25 +415,25 @@ export function ReportsPage({ context }: { context: PageContext }) {
         />
         <Metric
           label="Amount owed to bank (principal)"
-          value={money(totalLoanBalance)}
-          hint="Estimated principal still owed across financed vehicles"
+          value={totalLoanBalance == null ? "Unavailable" : money(totalLoanBalance)}
+          hint="Vehicle balances may use a statement reconciliation, an unverified legacy entry, or an original-principal estimate. Fleet total is unavailable when any vehicle balance cannot be established."
           icon={<Wallet />}
           tone="red"
           onInfo={() => setCalculationDetails({
-            title: "Loan balance remaining",
-            definition: "Estimated principal still owed across financed vehicles as of today.",
-            formula: "Original loan amount − scheduled principal paid",
+            title: "Loan balance remaining by recorded source",
+            definition: "Principal balance uses a formal statement reconciliation when available; a dated legacy balance remains unverified; otherwise the amount is estimated from original principal and posted principal.",
+            formula: "Reconciled statement or unverified legacy balance less later posted principal, or original principal less posted principal when no dated balance is recorded",
             items: [
               { label: "Original loan amount", value: money(totalOriginalLoan) },
-              { label: "Scheduled principal paid", value: money(principalPaid) },
-              { label: "Remaining balance", value: money(totalLoanBalance) },
+              { label: "Posted principal paid", value: money(principalPaid) },
+              { label: "Remaining balance", value: totalLoanBalance == null ? "Unavailable" : money(totalLoanBalance) },
             ],
           })}
         />
         <Metric
           label="Loan principal paid off"
           value={money(principalPaid)}
-          hint="Principal repaid so far; excludes interest"
+          hint="Principal from transactions explicitly marked posted; scheduled dates alone do not count as paid"
           icon={<Wallet />}
           tone="green"
         />
@@ -756,8 +757,8 @@ export function ReportsPage({ context }: { context: PageContext }) {
       {vehicleFilter === "all" && <ActualChannelComparison bookings={actualChannelBookings} availableVehicleDays={channelAvailableVehicleDays} periodLabel={calculationPeriod === "custom-range" ? `${reportMonthRange?.startMonth} through ${reportMonthRange?.endMonth}` : month === "all" ? "all time" : month} money={money} rentalCashByChannel={rentalCashByChannel} cashTransactionPeriodLabel={calculationPeriod === "custom-range" ? `${reportMonthRange?.startMonth} through ${reportMonthRange?.endMonth}` : month === "all" ? "all time" : month} />}
       <div className="panel report-panel">
         <h3>Current vehicle equity snapshot</h3>
-        <p>Uses the latest saved vehicle value and loan principal calculated through the current month. Equity is unavailable when either value or loan balance information is missing; negative equity is preserved.</p>
-        <VehicleEquityTable cars={performanceCars} loanBalanceFor={(car) => loanStateThroughMonth(car, new Date().toISOString().slice(0, 7)).balance} />
+        <p>Uses the latest saved vehicle value and a dated statement balance or posted-principal estimate. Vehicles without an identified loan or statement remain unavailable; negative equity is preserved.</p>
+        <VehicleEquityTable cars={performanceCars} loanBalanceFor={(car) => vehiclePerformanceFor(car).loanBalance} loanBalanceSourceFor={(car) => vehiclePerformanceFor(car).loanBalanceSource || "Balance source unavailable"} />
       </div>
       <div className="panel report-panel">
         <h3>Individual vehicle performance</h3>
@@ -776,6 +777,11 @@ export function ReportsPage({ context }: { context: PageContext }) {
           vehiclePerformanceFor={vehiclePerformanceFor}
           showCalculation={showCalculation}
         />
+      </div>
+      <div className="panel report-panel">
+        <h3>Per-vehicle financing and cash-flow summary</h3>
+        <p>Combines acquisition basis, financing balance and payments with rental revenue, operating expenses, cash flow and estimated accounting profit for the selected period.</p>
+        <VehicleFinancingSummaryTable cars={performanceCars} performanceFor={vehiclePerformanceFor} ledgers={context.vehicleFinancingLedgers || {}} />
       </div>
       <VehicleReportTable
         cars={performanceCars}

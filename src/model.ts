@@ -4,11 +4,11 @@ export type DepreciationModel = "mileage" | "declining_balance";
 export type Car = {
   identification: number;
   name: string;
-  vin?: string;
   make_model: string;
   trim: string;
   province: string;
   postal_code: string;
+  vin?: string | null;
   year: number;
   purchase_date: string;
   purchase_price: number;
@@ -30,10 +30,55 @@ export type Car = {
   loan_balance_effective_date: string | null;
   loan_monthly_payment: number;
   loan_total_interest: number;
+  loan_lender?: string;
+  loan_borrower?: string;
+  loan_co_borrower?: string;
+  loan_agreement_reference?: string;
+  loan_rate_type?: string;
+  loan_amortization_months?: number;
+  loan_payment_day?: number;
+  loan_maturity_date?: string | null;
+  loan_balloon_payment?: number;
+  loan_contractual_total_interest?: number;
+  loan_contractual_total_repayments?: number;
+  loan_payment_bank?: string;
+  loan_interest_method?: string;
+  loan_processing_delay_rule?: "unresolved" | "next_business_day";
+  loan_bank_holidays_json?: string;
+  loan_rental_authorization_status?: string;
+  vehicle_sales_taxes?: number;
+  vehicle_registration_fees?: number;
+  vehicle_administration_fees?: number;
+  gross_acquisition_outlay?: number;
+  cash_down_payment?: number;
+  manufacturer_rebate?: number;
+  net_acquisition_outlay?: number;
   notes: string;
   owner_entity_identification?: number | null;
   operating_entity_identification?: number | null;
   accounting_review_status?: string;
+};
+export type VehicleLoanTransaction = {
+  identification: number;
+  vehicle_identification: number;
+  transaction_date: string;
+  transaction_type: "scheduled_payment" | "extra_principal" | "payoff" | "adjustment";
+  principal_cents: number;
+  interest_cents: number;
+  fees_cents: number;
+  expense_identification: number | null;
+  funding_source?: "business_account" | "shareholder" | "unknown";
+  status: "pending" | "posted" | "void";
+  payment_reference: string;
+  notes: string;
+  idempotency_key: string;
+};
+export type VehicleFinancingLedger = {
+  transactions: VehicleLoanTransaction[];
+  legacy_expenses: { identification: number; date: string; category: string; description: string; amount: number; treatment: string }[];
+  reconciliations: { identification: number; vehicle_identification: number; effective_date: string; balance_cents: number; source_reference: string; notes: string }[];
+  documents: { identification: number; vin: string; lender: string; agreement_reference: string; document_sha256: string; filename: string; revision_number: number }[];
+  revisions: { identification: number; revision_number: number; action: string; previous_payload: string | null; new_payload: string; reason: string; created_at: string }[];
 };
 export type Rental = {
   identification: number;
@@ -111,7 +156,10 @@ export type VehiclePerformance = {
   insuranceReimbursements: number;
   principal: number;
   principalPaid: number;
-  loanBalance: number;
+  interestPaid: number;
+  feesPaid: number;
+  loanBalance: number | null;
+  loanBalanceSource?: string;
   remainingLoanPayments: number;
   cashFlow: number;
   cashFlowMargin: number;
@@ -249,6 +297,7 @@ export const blankCar = {
   trim: "Standard RWD",
   province: "BC",
   postal_code: "V6M 1N7",
+  vin: null,
   year: new Date().getFullYear(),
   purchase_date: today(),
   purchase_price: 0,
@@ -268,6 +317,31 @@ export const blankCar = {
   loan_balance_effective_date: "",
   loan_monthly_payment: 0,
   loan_total_interest: 0,
+  loan_lender: "",
+  loan_borrower: "",
+  loan_co_borrower: "",
+  loan_agreement_reference: "",
+  loan_rate_type: "",
+  loan_amortization_months: 0,
+  loan_payment_frequency: "",
+  loan_payment_day: 0,
+  loan_first_payment_date: "",
+  loan_maturity_date: "",
+  loan_balloon_payment: 0,
+  loan_contractual_total_interest: 0,
+  loan_contractual_total_repayments: 0,
+  loan_payment_bank: "",
+  loan_interest_method: "",
+  loan_processing_delay_rule: "unresolved" as const,
+  loan_bank_holidays_json: "[]",
+  loan_rental_authorization_status: "unverified",
+  vehicle_sales_taxes: 0,
+  vehicle_registration_fees: 0,
+  vehicle_administration_fees: 0,
+  gross_acquisition_outlay: 0,
+  cash_down_payment: 0,
+  manufacturer_rebate: 0,
+  net_acquisition_outlay: 0,
   notes: "",
 };
 export const blankRental = {

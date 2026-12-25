@@ -98,13 +98,13 @@ export function VehicleProfitabilityBreakdown({
 
             <div className="vehicle-detail-section">
               <div className="vehicle-detail-section-heading">
-                <strong>Cash flow costs</strong>
-                <span>Actual cash outflows and financing</span>
+                <strong>Costs and financing cash evidence</strong>
+                <span>Posted financing plus recorded operating costs</span>
               </div>
               <div className="vehicle-detail-grid">
-                <Detail label="Cash outflow" value={money(performance.cashExpenses)} hint="Includes loan principal" />
-                <Detail label="Amount owed to bank" value={money(performance.loanBalance)} hint="Estimated principal remaining" />
-                <Detail label="Loan principal paid off" value={money(performance.principalPaid)} hint="Principal repaid so far" />
+                <Detail label="Operating costs and posted financing (estimate)" value={money(performance.cashExpenses)} hint="Includes incurred operating costs and posted loan transactions; this is not a bank cash statement." />
+                <Detail label="Amount owed to bank" value={performance.loanBalance == null ? "Unavailable" : money(performance.loanBalance)} hint={performance.loanBalanceSource || "Balance source unavailable"} />
+                <Detail label="Loan principal paid off" value={money(performance.principalPaid)} hint="Posted actual principal transactions only" />
                 <Detail label="Remaining loan payments" value={money(performance.remainingLoanPayments)} hint="Future payments including interest" />
               </div>
             </div>

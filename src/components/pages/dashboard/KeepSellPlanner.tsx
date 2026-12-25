@@ -11,7 +11,7 @@ const initialDraft = (car: Car, defaults: { operatingCash: number; depreciation:
   replacementDownPayment: "", replacementOperatingCash: "", replacementDepreciation: "", replacementInterest: "", replacementPrincipal: "", replacementFutureValue: "", replacementLoanBalance: "",
 });
 
-export function KeepSellPlanner({ car, defaults, money }: { car: Car; defaults: { operatingCash: number; depreciation: number; interest: number; principal: number; monthlyDecline: number }; money: (amount: number) => string }) {
+export function KeepSellPlanner({ car, defaults, money, loanBalanceCents, loanBalanceSource }: { car: Car; defaults: { operatingCash: number; depreciation: number; interest: number; principal: number; monthlyDecline: number }; money: (amount: number) => string; loanBalanceCents: number | null; loanBalanceSource: string }) {
   const [draft, setDraft] = useState<Draft>(() => {
     try { const raw = window.localStorage.getItem(keyFor(car.identification)); return raw ? { ...initialDraft(car, defaults), ...JSON.parse(raw) } : initialDraft(car, defaults); }
     catch { return initialDraft(car, defaults); }
@@ -26,7 +26,7 @@ export function KeepSellPlanner({ car, defaults, money }: { car: Car; defaults: 
     return next;
   });
   const model = calculateKeepSellScenario({
-    currentMarketValueCents: Math.round(Number(car.current_value || 0) * 100), currentLoanBalanceCents: Math.round(Number(car.loan_current_balance || 0) * 100),
+    currentMarketValueCents: Math.round(Number(car.current_value || 0) * 100), currentLoanBalanceCents: loanBalanceCents,
     sellingCostPercent: Number(draft.saleCost), monthlyOperatingCashBeforeFinancingCents: cents(draft.operatingCash), monthlyDepreciationCents: cents(draft.depreciation),
     monthlyLoanInterestCents: cents(draft.interest), monthlyPrincipalPaydownCents: cents(draft.principal), horizonMonths: Number(draft.horizon), monthlyMarketValueDeclineCents: cents(draft.monthlyDecline),
     replacementDownPaymentCents: cents(draft.replacementDownPayment), replacementMonthlyOperatingCashBeforeFinancingCents: cents(draft.replacementOperatingCash),
@@ -40,7 +40,7 @@ export function KeepSellPlanner({ car, defaults, money }: { car: Car; defaults: 
   const replacementFields: [keyof Draft, string, string][] = [["replacementDownPayment", "Replacement down payment (CAD)", "0.01"], ["replacementOperatingCash", "Replacement monthly operating cash before financing (CAD)", "0.01"], ["replacementDepreciation", "Replacement monthly depreciation (CAD)", "0.01"], ["replacementInterest", "Replacement monthly loan interest (CAD)", "0.01"], ["replacementPrincipal", "Replacement monthly principal paid (CAD)", "0.01"], ["replacementFutureValue", "Replacement value at horizon (CAD)", "0.01"], ["replacementLoanBalance", "Replacement loan balance at horizon (CAD)", "0.01"]];
   const value = (amount: number | null) => amount == null ? "Unavailable" : money(amount / 100);
   return <details className="planning-reserve-details keep-sell-planner"><summary>Keep, sell, or replace · {car.name}</summary>
-    <p>Uses current vehicle value and loan balance plus the assumptions below. Profit, cash flow, sale proceeds, and terminal wealth stay separate; this is an estimate, not a booked transaction.</p>
+    <p>Uses current vehicle value and loan balance plus the assumptions below. Balance source: {loanBalanceSource}. Profit, cash flow, sale proceeds, and terminal wealth stay separate; this is an estimate, not a booked transaction.</p>
     <div className="form-grid">{fields.map(([key, label, step]) => <label className="field" key={key}><span>{label}</span><NumericInput min={key === "operatingCash" ? undefined : "0"} step={step} value={draft[key]} onChange={event => update(key, event.target.value)} /></label>)}</div>
     <div className="planning-scenario-results"><div><strong>Sell now</strong><span>Net proceeds after loan and selling costs</span><b>{value(model.sellNowNetProceedsCents)}</b><span>Return on current equity</span><b>{model.sellNowReturnOnCurrentEquityPercent == null ? "Unavailable" : `${model.sellNowReturnOnCurrentEquityPercent.toFixed(1)}%`}</b></div>
       <div><strong>Keep for {draft.horizon || "—"} months</strong><span>Operating profit</span><b>{value(model.keepHorizonOperatingProfitCents)}</b><span>Cash flow after interest and principal</span><b>{value(model.keepHorizonCashFlowCents)}</b><span>Net sale proceeds at horizon</span><b>{value(model.sellLaterNetProceedsCents)}</b><span>Total value at horizon</span><b>{value(model.keepTotalValueAtHorizonCents)}</b></div>

@@ -35,7 +35,7 @@ test("finance and depreciation inputs stay inside a disclosure without changing 
 
   for (const label of [
     "Original loan amount (CAD)", "Annual interest rate (%)", "Loan term (months)",
-    "Loan payment start date", "Current outstanding loan balance (CAD)", "Balance effective date",
+    "Loan payment start date", "Legacy balance entry (CAD)", "Legacy balance date",
     "Monthly loan payment (CAD)", "Total loan interest (CAD)", "Depreciation method",
     "Annual decline rate", "Residual value (CAD)", "Estimated depreciation / km (CAD)",
   ]) {

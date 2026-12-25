@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { NumericInput } from "../../NumericInput";
-import type { Car, Expense, FleetAvailabilityBlock, Rental } from "../../../model";
+import type { Car, Expense, FleetAvailabilityBlock, Rental, VehicleFinancingLedger } from "../../../model";
 import { calculateDashboardFinancials } from "../../../dashboardFinancials";
 import { calculateMaintenanceReserve, calculateTargetProgress } from "../../../planningModels";
 import { findVehiclesAvailableDuring } from "../../../fleetCalendar";
@@ -15,6 +15,7 @@ type Props = {
   expenses: Expense[];
   availabilityBlocks: FleetAvailabilityBlock[];
   dashboardCashData: { transactions?: any[]; cancelledRentalIds?: number[]; recognizedRentalRevenue?: any[]; switchPriceTerms?: any[]; otherCashFlows?: any[] };
+  vehicleLoanLedgers?: Record<number, VehicleFinancingLedger>;
   rentalRevenue: (rental: Rental) => number;
   today: string;
   money: (amount: number) => string;
@@ -61,7 +62,7 @@ function TargetFields({ title, values, onChange }: { title: string; values: Targ
 }
 
 export function BusinessPlanningPanel(props: Props) {
-  const { cars, rentals, expenses, availabilityBlocks, dashboardCashData, rentalRevenue, today, money, selectedVehicleId, breakEvenAssumptions } = props;
+  const { cars, rentals, expenses, availabilityBlocks, dashboardCashData, vehicleLoanLedgers = {}, rentalRevenue, today, money, selectedVehicleId, breakEvenAssumptions } = props;
   const [targetVehicleId, setTargetVehicleId] = useState<number | null>(selectedVehicleId);
   const [form, setForm] = useState<PersistedPlanning>(() => loadPlanning(selectedVehicleId));
   useEffect(() => setTargetVehicleId(selectedVehicleId), [selectedVehicleId]);
@@ -82,6 +83,7 @@ export function BusinessPlanningPanel(props: Props) {
       recognizedRentalRevenue: dashboardCashData.recognizedRentalRevenue || [],
       switchPriceTerms: dashboardCashData.switchPriceTerms || [],
       otherCashFlows: dashboardCashData.otherCashFlows || [], availabilityBlocks,
+      vehicleLoanLedgers,
       cancelledRentalIds: dashboardCashData.cancelledRentalIds || [], today, vehicleId, rentalValue: rentalRevenue,
     };
     const current = calculateDashboardFinancials({ ...common, period: month });
@@ -112,7 +114,7 @@ export function BusinessPlanningPanel(props: Props) {
         availableDays: current.availableVehicleDays + (current.bounds.end > today && monthRemaining !== null ? monthRemaining : 0), remainingDays: monthRemaining },
       year: { ...annual, availableDays: annual.availableDaysToDate + (today < `${year}-12-31` && yearRemaining !== null ? yearRemaining : 0), remainingDays: yearRemaining },
     };
-  }, [cars, rentals, expenses, availabilityBlocks, dashboardCashData, rentalRevenue, today, vehicleId, targetVehicleId, month, year, currentMonthNumber]);
+  }, [cars, rentals, expenses, availabilityBlocks, dashboardCashData, vehicleLoanLedgers, rentalRevenue, today, vehicleId, targetVehicleId, month, year, currentMonthNumber]);
 
   const progressFor = (period: "monthly" | "annual") => {
     const draft = form[period];
@@ -190,6 +192,7 @@ export function FleetMonthlyTargetSummary({ context }: { context: any }) {
   const dashboardCashData = context.dashboardCashData || {};
   const actuals = calculateDashboardFinancials({
     cars: context.cars || [], rentals: context.rentals || [], expenses: context.expenses || [],
+    vehicleLoanLedgers: context.vehicleFinancingLedgers || {},
     transactions: dashboardCashData.transactions || [], recognizedRentalRevenue: dashboardCashData.recognizedRentalRevenue || [], switchPriceTerms: dashboardCashData.switchPriceTerms || [],
     otherCashFlows: dashboardCashData.otherCashFlows || [], availabilityBlocks: context.availabilityBlocks || [],
     cancelledRentalIds: dashboardCashData.cancelledRentalIds || [], period: targetMonth, today: context.today(),

@@ -4,7 +4,7 @@ import { assignedRentalMileageTotals } from "../vehicleUnitEconomics";
 import { allocateAmountToMonthByServiceDays } from "../reportPeriodAllocation";
 import { monthKeysInclusive, monthRangeBounds, sumMonthlyLoanFlows, sumMonthlyValues, type MonthRange } from "../reportPeriodRange";
 import { today, money, num, dateDiff, monthKey } from "../model";
-import type { Car, Rental, Expense, Valuation } from "../model";
+import type { Car, Rental, Expense, Valuation, VehicleFinancingLedger } from "../model";
 import { calculateMonthlyContractTotal, calculateShortTermPrice } from "../rentalModels";
 import { insuranceBreakdownForDateRange as calculateInsuranceBreakdownForDateRange, type MonthlyInsuranceBreakdown, type VehicleInsurancePremium } from "../insurancePlanning";
 import {
@@ -19,6 +19,8 @@ import {
   loanBreakdownThroughMonth as calculateLoanThroughMonth,
   loanContractualSummary,
   loanMonthlyPayment,
+  contractualLoanPaymentSchedule,
+  principalEstimateFromTransactions,
   netInsuranceCost,
   rentalDaysWithinMonth,
   recurringExpenseAppliesToMonth,
@@ -28,6 +30,8 @@ import {
 
 type Inputs = {
   cars: Car[];
+  vehicleLoanLedgers: Record<number, VehicleFinancingLedger>;
+  dashboardTransactions?: { transaction_date: string; type: string; amount_cents: number; source_type: string; source_id: number; vehicle_identification: number | null; status: string; funding_source?: string; expense_category?: string; expense_treatment?: string }[];
   rentals: Rental[];
   expenses: Expense[];
   insuranceRecords: any[];
@@ -46,6 +50,8 @@ type Inputs = {
 
 export function useLedgerCalculations({
   cars,
+  vehicleLoanLedgers = {},
+  dashboardTransactions = [],
   rentals,
   expenses,
   insuranceRecords,
@@ -405,27 +411,84 @@ export function useLedgerCalculations({
       regularPaymentCount: contractual.regularPaymentCount,
     };
   };
-  const loanStateThroughMonth = (c: Car, endMonth: string) =>
-    calculateLoanThroughMonth(c, expenses, endMonth);
+  const loanStateThroughMonth = (c: Car, endMonth: string) => {
+    const latest = [...(vehicleLoanLedgers[c.identification]?.reconciliations || [])]
+      .filter((item) => item.effective_date.slice(0, 7) <= endMonth)
+      .sort((a, b) => b.effective_date.localeCompare(a.effective_date) || b.identification - a.identification)[0] || null;
+    return calculateLoanThroughMonth(c, expenses, endMonth, latest);
+  };
+  const postedLoanTransactionsFor = (c: Car, asOfDate = today()) =>
+    (vehicleLoanLedgers[c.identification]?.transactions || []).filter((tx) => tx.status === "posted" && tx.transaction_date <= asOfDate && tx.transaction_date <= today());
+  const actualLoanTransactionsFor = (c: Car) =>
+    (vehicleLoanLedgers[c.identification]?.transactions || []).map((tx) => ({ ...tx, type: tx.transaction_type }));
+  const actualLoanBalanceFor = (c: Car, asOfDate = today()) => {
+    const effectiveAsOfDate = asOfDate < today() ? asOfDate : today();
+    const latest = [...(vehicleLoanLedgers[c.identification]?.reconciliations || [])]
+      .filter((item) => item.effective_date <= effectiveAsOfDate)
+      .sort((a,b)=>b.effective_date.localeCompare(a.effective_date)||b.identification-a.identification)[0];
+    const legacyBalance = c.loan_balance_effective_date && c.loan_balance_effective_date <= effectiveAsOfDate
+      ? { effective_date: c.loan_balance_effective_date, balance_cents: Math.round(num(c.loan_current_balance) * 100) }
+      : null;
+    const reconciliation = latest && (!legacyBalance || latest.effective_date >= legacyBalance.effective_date) ? latest : legacyBalance;
+    const hasPostedLoanEvidence = postedLoanTransactionsFor(c, effectiveAsOfDate).length > 0;
+    const hasLoanIdentity = Boolean(c.loan_lender?.trim() || c.loan_agreement_reference?.trim() || c.loan_first_payment_date || reconciliation || num(c.loan_original_amount) > 0 && hasPostedLoanEvidence);
+    if (!hasLoanIdentity) return null;
+    return principalEstimateFromTransactions(c, actualLoanTransactionsFor(c), reconciliation, effectiveAsOfDate);
+  };
+  const actualLoanBalanceSourceFor = (c: Car, asOfDate = today()) => {
+    const effectiveAsOfDate = asOfDate < today() ? asOfDate : today();
+    const latest = [...(vehicleLoanLedgers[c.identification]?.reconciliations || [])].filter((item) => item.effective_date <= effectiveAsOfDate)
+      .sort((a,b)=>b.effective_date.localeCompare(a.effective_date)||b.identification-a.identification)[0];
+    const legacyDate = c.loan_balance_effective_date && c.loan_balance_effective_date <= effectiveAsOfDate ? c.loan_balance_effective_date : null;
+    if (latest && (!legacyDate || latest.effective_date >= legacyDate)) {
+      return postedLoanTransactionsFor(c, effectiveAsOfDate).some((tx) => tx.transaction_date > latest.effective_date)
+        ? `Estimate from statement reconciliation · ${latest.effective_date} · less posted principal`
+        : `Statement reconciled · ${latest.effective_date}`;
+    }
+    if (legacyDate) return postedLoanTransactionsFor(c, effectiveAsOfDate).some((tx) => tx.transaction_date > legacyDate)
+      || dashboardTransactions.some((tx) => tx.status === "posted" && tx.source_type === "expense" && tx.vehicle_identification === c.identification && tx.transaction_date > legacyDate && tx.transaction_date <= effectiveAsOfDate && (tx.expense_treatment === "loan_principal" || /principal/i.test(tx.expense_category || "")))
+      ? `Estimate from unverified legacy balance · ${legacyDate} · less posted principal`
+      : `Unverified legacy balance · ${legacyDate}`;
+    return c.loan_lender?.trim() || c.loan_agreement_reference?.trim() || c.loan_first_payment_date || num(c.loan_original_amount) > 0 && postedLoanTransactionsFor(c, effectiveAsOfDate).length
+      ? "Estimate from original principal and posted principal"
+      : "Unavailable · no identified loan or statement";
+  };
+  const postedExpensePrincipalThrough = (c: Car, asOfDate = today()) => {
+    const linked = new Set((vehicleLoanLedgers[c.identification]?.transactions || []).filter((tx) => tx.status === "posted" && tx.transaction_date <= asOfDate).map((tx) => tx.expense_identification).filter((id): id is number => id != null));
+    return dashboardTransactions.filter((tx) => tx.status === "posted" && tx.source_type === "expense" && tx.vehicle_identification === c.identification
+      && tx.transaction_date <= asOfDate && (tx.expense_treatment === "loan_principal" || /principal/i.test(tx.expense_category || "")) && !linked.has(tx.source_id))
+      .reduce((sum, tx) => sum + tx.amount_cents, 0) / 100;
+  };
+  const principalPaidFor = (c: Car, asOfDate = today()) => postedLoanTransactionsFor(c, asOfDate).reduce((sum, tx) => sum + tx.principal_cents, 0) / 100 + postedExpensePrincipalThrough(c, asOfDate);
   const loanBreakdownForMonth = (c: Car, monthKeyValue: string) =>
     loanStateThroughMonth(c, monthKeyValue).byMonth.get(monthKeyValue) ||
     { payment: 0, principal: 0, interest: 0 };
   const loanBreakdownThroughMonth = (c: Car, endMonth: string) =>
     loanStateThroughMonth(c, endMonth).total;
-  const loanBalance = (c: Car) => {
-    const original = num(c.loan_original_amount);
-    if (original <= 0) return 0;
-    return loanStateThroughMonth(c, monthKey(today())).balance;
+  const hasDatedBalanceRecord = (c: Car, asOfDate = today()) =>
+    Boolean(c.loan_balance_effective_date && c.loan_balance_effective_date <= asOfDate)
+    || (vehicleLoanLedgers[c.identification]?.reconciliations || []).some((row) => row.effective_date <= asOfDate);
+  const loanBalanceForCar = (c: Car) => {
+    if (num(c.loan_original_amount) <= 0 && !hasDatedBalanceRecord(c)) return 0;
+    return actualLoanBalanceFor(c);
   };
-  const totalLoanBalance = performanceCars.reduce((sum, car) => sum + (isCustomMonthRange ? loanStateThroughMonth(car, selectedPeriodEndMonth).balance : loanBalance(car)), 0);
+  const loanBalances = performanceCars.map((car) => isCustomMonthRange ? actualLoanBalanceFor(car, customRangeBounds!.endDate) : loanBalanceForCar(car));
+  const totalLoanBalance = loanBalances.some((balance) => balance == null) ? null : loanBalances.reduce<number>((sum, balance) => sum + (balance ?? 0), 0);
   const totalOriginalLoan = performanceCars.reduce((sum, car) => sum + Math.max(0, num(car.loan_original_amount)), 0);
-  const totalLoanPrincipalPaid = performanceCars.reduce(
-    (sum, car) => sum + loanStateThroughMonth(car, isCustomMonthRange ? selectedPeriodEndMonth : monthKey(today())).total.principal,
-    0,
-  );
-  const loanRemainingPayments = (c: Car) =>
-    loanStateThroughMonth(c, monthKey(today())).remainingPayments;
-  const totalLoanRemainingPayments = performanceCars.reduce((sum, car) => sum + (isCustomMonthRange ? loanStateThroughMonth(car, selectedPeriodEndMonth).remainingPayments : loanRemainingPayments(car)), 0);
+  const totalLoanPrincipalPaid = performanceCars.reduce((sum, car) => sum + principalPaidFor(car, isCustomMonthRange ? customRangeBounds!.endDate : today()), 0);
+  const loanRemainingPayments = (c: Car, asOfDate = today()) => {
+    const effectiveAsOfDate = asOfDate < today() ? asOfDate : today();
+    const latest = [...(vehicleLoanLedgers[c.identification]?.reconciliations || [])]
+      .filter((item) => item.effective_date <= effectiveAsOfDate)
+      .sort((a,b)=>b.effective_date.localeCompare(a.effective_date)||b.identification-a.identification)[0] || null;
+    const legacyBalance = c.loan_balance_effective_date && c.loan_balance_effective_date <= effectiveAsOfDate
+      ? { effective_date: c.loan_balance_effective_date, balance_cents: Math.round(num(c.loan_current_balance) * 100) }
+      : null;
+    const reconciliation = latest && (!legacyBalance || latest.effective_date >= legacyBalance.effective_date) ? latest : legacyBalance;
+    return contractualLoanPaymentSchedule(c, actualLoanTransactionsFor(c), asOfDate, 30, reconciliation)
+      .filter((row) => row.status !== "paid").reduce((sum, row) => sum + row.payment, 0);
+  };
+  const totalLoanRemainingPayments = performanceCars.reduce((sum, car) => sum + loanRemainingPayments(car, isCustomMonthRange ? customRangeBounds!.endDate : today()), 0);
   const isManualFinanceRecord = (expense: Expense) => {
     const c = cars.find(
       (vehicle) => vehicle.identification === expense.vehicle_identification,
@@ -487,16 +550,16 @@ export function useLedgerCalculations({
     );
   };
   const vehicleCostSummary = (c: Car, marketValueOverride?: number) => {
-    const automaticLoan = automaticLoanBreakdownThroughToday(c);
-    const financePaid = automaticLoan.payment;
-    const principalPaid = automaticLoan.principal;
-    const interestPaid = automaticLoan.interest;
+    const posted = postedLoanTransactionsFor(c);
+    const principalPaid = posted.reduce((sum, tx) => sum + tx.principal_cents, 0) / 100;
+    const interestPaid = posted.reduce((sum, tx) => sum + tx.interest_cents, 0) / 100;
+    const financePaid = posted.reduce((sum, tx) => sum + tx.principal_cents + tx.interest_cents + tx.fees_cents, 0) / 100;
     const originalLoan = Math.max(0, num(c.loan_original_amount));
     const initialCash =
       originalLoan > 0
         ? Math.max(0, num(c.purchase_price) - originalLoan)
         : Math.max(0, num(c.purchase_price));
-    const loanBalance = originalLoan > 0 ? loanStateThroughMonth(c, monthKey(today())).balance : 0;
+    const loanBalance = loanBalanceForCar(c);
     const otherExpenses = expenses
       .filter(
         (expense) =>
@@ -521,7 +584,7 @@ export function useLedgerCalculations({
       .reduce((sum, expense) => sum + Math.abs(expenseAmountForPeriod(expense, "all")), 0) +
       insuranceReimbursementTransactions.filter((payment)=>payment.status==='posted'&&Number(payment.vehicle_identification)===c.identification&&payment.transaction_date<=today()).reduce((sum,payment)=>sum+Number(payment.amount_cents||0)/100,0);
     const totalCashOutlay = cashPaidTowardVehicle + otherExpenses + insurance - insuranceReimbursements;
-    const equity = num(marketValueOverride ?? c.current_value) - loanBalance;
+    const equity = loanBalance == null ? null : num(marketValueOverride ?? c.current_value) - loanBalance;
     return {
       initialCash,
       financePaid,
@@ -533,7 +596,7 @@ export function useLedgerCalculations({
       otherExpenses: otherExpenses + insurance,
       cashPaidTowardVehicle,
       totalCashOutlay,
-      netCost: totalCashOutlay - equity,
+      netCost: equity == null ? null : totalCashOutlay - equity,
     };
   };
   const depreciationDescription = (c: Car) =>
@@ -801,6 +864,14 @@ export function useLedgerCalculations({
     const insuranceFinancingCost = insuranceFinancingCostForSelectedPeriod(car);
     const insuranceScheduledCash = insuranceScheduledCashForSelectedPeriod(car);
     const insurance = Math.max(0, insuranceGross - insuranceRenterCovered);
+    const vehicleLedger = vehicleLoanLedgers[car.identification];
+    const postedLedgerTransactions = (vehicleLedger?.transactions || []).filter((tx) => tx.status === "posted" && tx.transaction_date <= today() && expenseIncludedInPeriod({ date: tx.transaction_date, recurring_monthly: 0 } as Expense, month) && expenseAppliesToSelectedPeriod({ date: tx.transaction_date, recurring_monthly: 0 } as Expense));
+    const unlinkedLedgerTransactions = postedLedgerTransactions.filter((tx) => tx.expense_identification == null);
+    const ledgerPrincipal = postedLedgerTransactions.reduce((sum, tx) => sum + tx.principal_cents, 0) / 100;
+    const ledgerInterest = postedLedgerTransactions.reduce((sum, tx) => sum + tx.interest_cents, 0) / 100;
+    const ledgerFees = postedLedgerTransactions.reduce((sum, tx) => sum + tx.fees_cents, 0) / 100;
+    const hasFinanceExpenseForPeriod = carExpenses.some(isManualFinanceEntry);
+    const useActualLedger = postedLedgerTransactions.length > 0;
     const legacyInsuranceReimbursements = carExpenses
       .filter(isInsuranceReimbursement)
       .reduce(
@@ -841,27 +912,30 @@ export function useLedgerCalculations({
       (sum, rental) => sum + rentalRevenueForSelectedPeriod(rental),
       0,
     );
-    const operatingCosts =
-      otherOperatingCosts +
+    const operatingCosts = otherOperatingCosts +
       insuranceGross +
       carRentals.reduce(
         (sum, rental) => sum + rentalPlatformCosts(rental),
         0,
       );
     const netOperatingCosts = netInsuranceCost(operatingCosts, insuranceCoverageReimbursements);
-    const financingInterest = loan.interest + insuranceFinancingCost;
-    const principal = carExpenses
-      .filter(
-        (expense) =>
-          expense.treatment === "loan_principal" &&
-          !isManualFinanceEntry(expense) &&
-          !isInsuranceReimbursement(expense),
-      )
-      .reduce(
-        (sum, expense) =>
-          sum + expenseAmountForPeriod(expense, calculationPeriod),
-        loan.principal,
-      );
+    const linkedLoanExpenseIds = new Set((vehicleLedger?.transactions || []).filter((tx) => tx.status === "posted" && tx.transaction_date <= today()).map((tx) => tx.expense_identification).filter((id): id is number => id != null));
+    const postedPrincipalExpensePayments = dashboardTransactions.filter((tx) => tx.status === "posted" && tx.source_type === "expense"
+      && tx.vehicle_identification === car.identification && tx.transaction_date <= today()
+      && (tx.expense_treatment === "loan_principal" || /principal/i.test(tx.expense_category || ""))
+      && !linkedLoanExpenseIds.has(tx.source_id)
+      && (isCustomMonthRange ? selectedRangeHasDate(tx.transaction_date) : month === "all" || monthKey(tx.transaction_date) === month));
+    const nonLedgerPrincipal = postedPrincipalExpensePayments.reduce((sum, tx) => sum + tx.amount_cents, 0) / 100;
+    const postedInterestExpensePayments = dashboardTransactions.filter((tx) => tx.status === "posted" && tx.source_type === "expense"
+      && tx.vehicle_identification === car.identification && tx.transaction_date <= today()
+      && /interest/i.test(tx.expense_category || "") && /finance|loan/i.test(tx.expense_category || "")
+      && !linkedLoanExpenseIds.has(tx.source_id)
+      && (isCustomMonthRange ? selectedRangeHasDate(tx.transaction_date) : month === "all" || monthKey(tx.transaction_date) === month));
+    const nonLedgerInterestPaid = postedInterestExpensePayments.reduce((sum, tx) => sum + tx.amount_cents, 0) / 100;
+    const actualLoanInterestPaid = (useActualLedger ? ledgerInterest : 0) + nonLedgerInterestPaid;
+    const reportedLoanInterest = useActualLedger ? ledgerInterest + nonLedgerInterestPaid : nonLedgerInterestPaid || loan.interest;
+    const financingInterest = reportedLoanInterest + insuranceFinancingCost;
+    const principal = ledgerPrincipal + nonLedgerPrincipal;
     const rentalDays = carRentals.reduce((sum, rental) => sum + rentalDaysForSelectedPeriod(rental), 0);
     const mileageTotals = assignedRentalMileageTotals(carRentals.map((rental) => ({
       kilometres: rentalDistanceForSelectedPeriod(rental),
@@ -897,14 +971,18 @@ export function useLedgerCalculations({
       (sum, rental) => sum + rentalDepreciationForSelectedPeriod(rental),
       0,
     );
-    const operatingProfit = revenue - netOperatingCosts;
-    const completedOperatingProfit = completedRevenue - netOperatingCosts;
-    const cashInsurance=insuranceCashPaidForSelectedPeriod([car.identification]);
-    const cashExpenses = loan.interest + otherOperatingCosts + carRentals.reduce((sum,rental)=>sum+rentalPlatformCosts(rental),0) + cashInsurance + principal;
+    const operatingProfit = revenue - operatingCosts;
+    const completedOperatingProfit = completedRevenue - operatingCosts;
+    const periodKeys=isCustomMonthRange?customRangeMonths:month==='all'?monthKeysBetween(monthKey(car.purchase_date||allTimeEndMonth+'-01'),allTimeEndMonth):[month];
+    const fallbackInsuranceCash=periodKeys.filter(key=>!insuranceRecords.some(record=>Number(record.vehicle_identification)===car.identification&&String(record.period_start).slice(0,7)===key)).reduce((sum,key)=>sum+insuranceCostForMonth(car,key),0);
+    const cashInsurance=insuranceCashPaidForSelectedPeriod([car.identification])+fallbackInsuranceCash;
+    const cashExpenses = actualLoanInterestPaid + (useActualLedger ? ledgerFees : 0) + otherOperatingCosts
+      + carRentals.reduce((sum,rental)=>sum+rentalPlatformCosts(rental),0) + cashInsurance + principal;
     const completedCashFlow =
       completedRevenue + completedInsuranceReimbursements + insuranceReimbursementCashForSelectedPeriod([car.identification]) - cashExpenses;
     const estimatedProfit = operatingProfit - financingInterest - depreciation;
-    const currentLoanBalance = isCustomMonthRange ? loanStateThroughMonth(car, selectedPeriodEndMonth).balance : loanBalance(car);
+    const performanceEndDate = isCustomMonthRange ? customRangeBounds!.endDate : month === "all" ? today() : month === allTimeEndMonth ? today() : `${month}-31`;
+    const currentLoanBalance = actualLoanBalanceFor(car, performanceEndDate);
     return {
       car,
       bookings: carRentals.length,
@@ -926,9 +1004,12 @@ export function useLedgerCalculations({
       insuranceFinancingCost,
       insuranceScheduledCash,
       principal,
-      principalPaid: loanStateThroughMonth(car, isCustomMonthRange ? selectedPeriodEndMonth : monthKey(today())).total.principal,
+      principalPaid: principalPaidFor(car, performanceEndDate),
+      interestPaid: ledgerInterest + nonLedgerInterestPaid,
+      feesPaid: postedLedgerTransactions.reduce((sum,tx)=>sum+tx.fees_cents,0)/100,
       loanBalance: currentLoanBalance,
-      remainingLoanPayments: isCustomMonthRange ? loanStateThroughMonth(car, selectedPeriodEndMonth).remainingPayments : loanRemainingPayments(car),
+      loanBalanceSource: actualLoanBalanceSourceFor(car, performanceEndDate),
+      remainingLoanPayments: loanRemainingPayments(car, performanceEndDate),
       cashFlow: revenue + insuranceReimbursements - cashExpenses,
       cashFlowMargin:
         revenue > 0

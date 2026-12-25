@@ -70,6 +70,31 @@ function Probe() {
   return React.createElement("span", null, "rendered");
 }
 
+let probePerformance: ReturnType<typeof useLedgerCalculations>["vehiclePerformanceFor"] extends (car: Car) => infer Result ? Result : never;
+function FinanceProbe({ transactions }: { transactions: any[] }) {
+  const result = useLedgerCalculations({
+    cars: [car], rentals: [rental], expenses: [{ identification: 100, vehicle_identification: 1, rental_identification: null,
+      date: "2026-12-20", category: "Finance payment — principal", description: "legacy principal row", amount: 661,
+      treatment: "loan_principal", recurring_monthly: 0, receipt_path: "", notes: "" }], insuranceRecords: [],
+    insuranceReimbursementTransactions: [], insuranceCashPayments: [], valuations: [], dashboardTransactions: transactions,
+    month: "2026-12", allTimeBasis: "full-month", search: "", carFilter: "all", vehicleFilter: "all", depreciationCarIdentification: 0,
+  });
+  probePerformance = result.vehiclePerformanceFor(car);
+  return React.createElement("span", null, "finance probe");
+}
+
 test("short-term rental assignment expansion can calculate revenue without Turo income", () => {
   assert.equal(renderToStaticMarkup(React.createElement(Probe)), "<span>rendered</span>");
+});
+
+test("legacy principal expenses affect per-vehicle cash only after a posted payment exists", () => {
+  renderToStaticMarkup(React.createElement(FinanceProbe, { transactions: [] }));
+  assert.equal(probePerformance.principal, 0);
+  const cashExpensesWithoutPrincipalPayment = probePerformance.cashExpenses;
+  assert.ok(cashExpensesWithoutPrincipalPayment >= 0, "modeled insurance cash remains visible without a loan payment");
+  renderToStaticMarkup(React.createElement(FinanceProbe, { transactions: [{ transaction_date: "2026-12-20", type: "expense_payment",
+    amount_cents: 66_100, source_type: "expense", source_id: 100, vehicle_identification: 1, status: "posted", funding_source: "business_account",
+    expense_category: "Finance payment — principal", expense_treatment: "loan_principal" }] }));
+  assert.equal(probePerformance.principal, 661);
+  assert.equal(probePerformance.cashExpenses, cashExpensesWithoutPrincipalPayment + 661);
 });

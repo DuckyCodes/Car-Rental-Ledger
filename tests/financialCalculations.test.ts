@@ -220,44 +220,44 @@ test("multiple extra principal payments reduce balance in their own months", () 
   assert.ok(state.remainingPayments < loanBreakdownThroughMonth(car, [], "2025-05").remainingPayments);
 });
 
-test("a lender-confirmed balance above the app estimate becomes the future opening balance", () => {
+test("a statement reconciliation above the app estimate becomes the future opening balance", () => {
   const original = loanCar();
   const before = loanBreakdownThroughMonth(original, [], "2025-04");
   const reconciled = loanCar(1, {
     loan_current_balance: before.balance + 1000,
     loan_balance_effective_date: "2025-04-30",
   });
-  const state = loanBreakdownThroughMonth(reconciled, [], "2025-05");
+  const state = loanBreakdownThroughMonth(reconciled, [], "2025-05", { effective_date: "2025-04-30", balance_cents: Math.round((before.balance + 1000) * 100) });
   assert.equal(state.byMonth.get("2025-05")?.interest, Math.round((before.balance + 1000) * 0.005 * 100) / 100);
   assert.equal(state.balance, Math.round((before.balance + 1000 - state.byMonth.get("2025-05")!.principal) * 100) / 100);
   assert.equal(state.confirmedBalance, before.balance + 1000);
   assert.equal(state.balanceEffectiveDate, "2025-04-30");
 });
 
-test("a lender-confirmed balance below the app estimate lowers future interest and remaining payments", () => {
+test("a statement reconciliation below the app estimate lowers future interest and remaining payments", () => {
   const original = loanCar();
   const before = loanBreakdownThroughMonth(original, [], "2025-04");
   const reconciled = loanCar(1, {
     loan_current_balance: before.balance - 1000,
     loan_balance_effective_date: "2025-04-30",
   });
-  const state = loanBreakdownThroughMonth(reconciled, [], "2025-05");
+  const state = loanBreakdownThroughMonth(reconciled, [], "2025-05", { effective_date: "2025-04-30", balance_cents: Math.round((before.balance - 1000) * 100) });
   const appOnly = loanBreakdownThroughMonth(original, [], "2025-05");
   assert.equal(state.byMonth.get("2025-05")?.interest, Math.round((before.balance - 1000) * 0.005 * 100) / 100);
   assert.ok(state.remainingPayments < appOnly.remainingPayments);
   assert.ok(state.estimatedPayoffMonth);
 });
 
-test("updating a confirmed balance after several payments changes only later periods", () => {
+test("updating a reconciled balance after several payments changes only later periods", () => {
   const original = loanCar();
   const confirmed = loanCar(1, {
     loan_current_balance: 32000,
     loan_balance_effective_date: "2025-06-15",
   });
   const historyOriginal = loanBreakdownThroughMonth(original, [], "2025-06");
-  const historyConfirmed = loanBreakdownThroughMonth(confirmed, [], "2025-06");
+  const historyConfirmed = loanBreakdownThroughMonth(confirmed, [], "2025-06", { effective_date: "2025-06-15", balance_cents: 3_200_000 });
   assert.deepEqual([...historyConfirmed.byMonth], [...historyOriginal.byMonth]);
-  const future = loanBreakdownThroughMonth(confirmed, [], "2025-07");
+  const future = loanBreakdownThroughMonth(confirmed, [], "2025-07", { effective_date: "2025-06-15", balance_cents: 3_200_000 });
   assert.equal(future.byMonth.get("2025-07")?.interest, 160);
   assert.equal(future.confirmedBalance, 32000);
 });
@@ -268,8 +268,9 @@ test("extra principal after reconciliation reduces the confirmed balance and lat
     loan_balance_effective_date: "2025-04-30",
   });
   const extra = entry(1, 1, "2025-05-15", "Extra finance payment — principal", 2000, "loan_principal");
-  const state = loanBreakdownThroughMonth(car, [extra], "2025-06");
-  const noExtra = loanBreakdownThroughMonth(car, [], "2025-06");
+  const reconciliation = { effective_date: "2025-04-30", balance_cents: 3_200_000 };
+  const state = loanBreakdownThroughMonth(car, [extra], "2025-06", reconciliation);
+  const noExtra = loanBreakdownThroughMonth(car, [], "2025-06", reconciliation);
   assert.equal(state.byMonth.get("2025-05")?.payment, noExtra.byMonth.get("2025-05")!.payment + 2000);
   assert.equal(state.byMonth.get("2025-06")?.interest, Math.round((32000 - state.byMonth.get("2025-05")!.principal) * 0.005 * 100) / 100);
   assert.ok(state.balance < noExtra.balance);
@@ -309,7 +310,7 @@ test("remaining schedule uses an entered full payment instead of also adding the
   const payment=entry(1,1,"2025-02-25","Finance payment — full payment",800);
   const state=loanBreakdownThroughMonth(car,[payment],"2025-01");
   assert.deepEqual(state.remainingSchedule[0],{
-    month:"2025-02",paymentDate:"2025-02-15",payment:800,principal:600,interest:200,interestPaid:200,endingBalance:39400,kind:"recorded",
+    month:"2025-02",paymentDate:"2025-02-15",contractualDate:"2025-02-15",processingStatus:"configured",payment:800,principal:600,interest:200,interestPaid:200,endingBalance:39400,kind:"recorded",
   });
   assert.equal(state.remainingSchedule[1].payment,773.31);
 });
@@ -317,7 +318,7 @@ test("remaining schedule uses an entered full payment instead of also adding the
 test("extra principal entered after lender reconciliation changes the remaining schedule only once",()=>{
   const car=loanCar(1,{loan_current_balance:32000,loan_balance_effective_date:"2025-04-30"});
   const extra=entry(1,1,"2025-05-15","Extra finance payment — principal",2000,"loan_principal");
-  const state=loanBreakdownThroughMonth(car,[extra],"2025-04");
+  const state=loanBreakdownThroughMonth(car,[extra],"2025-04",{effective_date:"2025-04-30",balance_cents:3_200_000});
   assert.equal(state.remainingSchedule[0].payment,2773.31);
   assert.equal(state.remainingSchedule[0].principal,2613.31);
   assert.equal(state.remainingSchedule[0].endingBalance,29386.69);
@@ -380,6 +381,9 @@ test("current vehicle figures expose 88 regular payments and the 1684.89 balloon
     {...entry(2,1,"2026-04-05","Finance payment — principal",78.05),description:"pd protect first loan"},
   ];
   const state=loanBreakdownThroughMonth(car,preScheduleRecords,"2026-11");
+  assert.equal(state.confirmedBalance,null,"a legacy date alone is not explicit reconciliation evidence");
+  assert.equal(state.recordedBalance,50240);
+  assert.equal(state.recordedBalanceSource,"legacy");
   assert.equal(state.remainingPaymentCount,89);
   assert.equal(state.remainingRegularPaymentCount,88);
   assert.equal(state.regularPaymentAmount,661);
@@ -401,6 +405,21 @@ test("current vehicle figures expose 88 regular payments and the 1684.89 balloon
   assert.equal(Math.round((contractual.calculatedInterest-contractual.scheduledInterest)*100),52);
   assert.equal(contractual.finalPaymentAmount,661.52);
   assert.equal(contractual.totalPayments,63456.52);
+});
+
+test("legacy balance entries remain usable but are not reported as statement reconciliations",()=>{
+  const car=loanCar(1,{loan_current_balance:50240,loan_balance_effective_date:"2026-11-30"});
+  const legacy=loanBreakdownThroughMonth(car,[],"2026-11");
+  assert.equal(legacy.balance,50240);
+  assert.equal(legacy.recordedBalance,50240);
+  assert.equal(legacy.recordedBalanceEffectiveDate,"2026-11-30");
+  assert.equal(legacy.recordedBalanceSource,"legacy");
+  assert.equal(legacy.confirmedBalance,null);
+  assert.equal(legacy.balanceEffectiveDate,null);
+  const formal=loanBreakdownThroughMonth(car,[],"2026-11",{effective_date:"2026-11-30",balance_cents:5_024_000});
+  assert.equal(formal.confirmedBalance,50240);
+  assert.equal(formal.balanceEffectiveDate,"2026-11-30");
+  assert.equal(formal.recordedBalanceSource,"reconciled");
 });
 
 test("insurance reimbursements offset cost but remain separate from rental revenue", () => {

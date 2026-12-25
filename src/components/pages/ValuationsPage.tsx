@@ -353,7 +353,7 @@ export function ValuationsPage({ context }: { context: PageContext }) {
               <div className="valuation-bottom">
                 <span>Equity after loan</span>
                 <b className={(displayCosts?.equity ?? 0) < 0 ? "negative" : "positive"}>
-                  {displayCosts ? money(displayCosts.equity) : "—"}
+                  {displayCosts?.equity == null ? "Unavailable" : money(displayCosts.equity)}
                 </b>
               </div>
             </div>

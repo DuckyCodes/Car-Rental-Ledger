@@ -31,7 +31,7 @@ import {
   monthKey,
   API,
 } from "./model";
-import type { Car, Rental, Expense, Valuation, PublicMarketEstimate, AccountingEntity, FleetAvailabilityBlock, Tab } from "./model";
+import type { Car, Rental, Expense, Valuation, PublicMarketEstimate, AccountingEntity, FleetAvailabilityBlock, VehicleFinancingLedger, Tab } from "./model";
 import { useLedgerCalculations } from "./hooks/useLedgerCalculations";
 import type { VehicleInsurancePremium } from "./insurancePlanning";
 import { ExpensePaymentSelector } from "./components/pages/ExpensePaymentSelector";
@@ -60,6 +60,7 @@ function App() {
   const [depreciationCarIdentification, setDepreciationCarIdentification] =
     useState(0);
   const [cars, setCars] = useState<Car[]>([]);
+  const [vehicleFinancingLedgers, setVehicleFinancingLedgers] = useState<Record<number, VehicleFinancingLedger>>({});
   const [rentals, setRentals] = useState<Rental[]>([]);
   const [expenses, setExpenses] = useState<Expense[]>([]);
   const [insuranceRecords, setInsuranceRecords] = useState<any[]>([]);
@@ -192,6 +193,8 @@ function App() {
     depreciationChartData,
   } = useLedgerCalculations({
     cars,
+    vehicleLoanLedgers: vehicleFinancingLedgers,
+    dashboardTransactions: dashboardCashData.transactions || [],
     rentals,
     expenses,
     insuranceRecords,
@@ -234,6 +237,11 @@ function App() {
       setInsuranceCashPayments(insurancePayments);
       setDashboardCashData(dashboardTransactions);
       setAvailabilityBlocks(Array.isArray(availabilityRows) ? availabilityRows : []);
+      const ledgers = await Promise.all(c.map(async (car) => {
+        try { return [car.identification, await api<VehicleFinancingLedger>(`/cars/${car.identification}/financing-ledger`)] as const; }
+        catch { return [car.identification, { transactions: [], reconciliations: [], documents: [], revisions: [] }] as const; }
+      }));
+      setVehicleFinancingLedgers(Object.fromEntries(ledgers));
       const estimates = await Promise.all(
         c.map(async (car) => {
           try {
@@ -402,6 +410,8 @@ function App() {
     chartData,
     setCalculationDetails,
     cars,
+    vehicleFinancingLedgers,
+    refreshData: refresh,
     rentals,
     expenses,
     insuranceRecords,

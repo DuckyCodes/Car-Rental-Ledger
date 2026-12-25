@@ -57,6 +57,23 @@ export function CarForm({
           loan_balance_effective_date: d.loan_balance_effective_date || null,
           loan_monthly_payment: num(d.loan_monthly_payment),
           loan_total_interest: num(d.loan_total_interest),
+          loan_amortization_months: num(d.loan_amortization_months),
+          loan_payment_day: num(d.loan_payment_day),
+          loan_balloon_payment: num(d.loan_balloon_payment),
+          loan_contractual_total_interest: num(d.loan_contractual_total_interest),
+          loan_contractual_total_repayments: num(d.loan_contractual_total_repayments),
+          vehicle_sales_taxes: num(d.vehicle_sales_taxes),
+          vehicle_registration_fees: num(d.vehicle_registration_fees),
+          vehicle_administration_fees: num(d.vehicle_administration_fees),
+          gross_acquisition_outlay: num(d.gross_acquisition_outlay),
+          cash_down_payment: num(d.cash_down_payment),
+          manufacturer_rebate: num(d.manufacturer_rebate),
+          net_acquisition_outlay: num(d.net_acquisition_outlay),
+          vin: String(d.vin || "").trim().toUpperCase() || null,
+          loan_first_payment_date: d.loan_first_payment_date || null,
+          loan_maturity_date: d.loan_maturity_date || null,
+          loan_processing_delay_rule: d.loan_processing_delay_rule || "unresolved",
+          loan_bank_holidays_json: JSON.stringify(String(d.loan_bank_holidays_json || "[]").split(/[\s,]+/).filter(Boolean).sort()),
           owner_entity_identification: d.owner_entity_identification ? num(d.owner_entity_identification) : null,
           operating_entity_identification: d.operating_entity_identification ? num(d.operating_entity_identification) : null,
           accounting_review_status: d.owner_entity_identification && d.operating_entity_identification ? "confirmed" : "unassigned",
@@ -75,6 +92,16 @@ export function CarForm({
         <input
           value={d.make_model}
           onChange={(e) => set("make_model", e.target.value)}
+        />
+      </Field>
+      <Field label="VIN">
+        <input
+          value={d.vin || ""}
+          maxLength={17}
+          pattern="[A-HJ-NPR-Z0-9]{17}"
+          title="Enter all 17 VIN characters; I, O and Q are not valid VIN characters."
+          placeholder="17 character VIN"
+          onChange={(e) => set("vin", e.target.value.toUpperCase())}
         />
       </Field>
       <Field label="Trim">
@@ -119,6 +146,13 @@ export function CarForm({
           onChange={(e) => set("purchase_price", e.target.value)}
         />
       </Field>
+      <Field label="Sales taxes (CAD)"><NumericInput min="0" step="0.01" value={d.vehicle_sales_taxes || ""} onChange={(e) => set("vehicle_sales_taxes", e.target.value)} /></Field>
+      <Field label="Registration fees (CAD)"><NumericInput min="0" step="0.01" value={d.vehicle_registration_fees || ""} onChange={(e) => set("vehicle_registration_fees", e.target.value)} /></Field>
+      <Field label="Administration fees (CAD)"><NumericInput min="0" step="0.01" value={d.vehicle_administration_fees || ""} onChange={(e) => set("vehicle_administration_fees", e.target.value)} /></Field>
+      <Field label="Gross acquisition outlay (CAD)"><NumericInput min="0" step="0.01" value={d.gross_acquisition_outlay || ""} onChange={(e) => set("gross_acquisition_outlay", e.target.value)} /></Field>
+      <Field label="Cash down payment (CAD)"><NumericInput min="0" step="0.01" value={d.cash_down_payment || ""} onChange={(e) => set("cash_down_payment", e.target.value)} /></Field>
+      <Field label="Manufacturer rebate (CAD)"><NumericInput min="0" step="0.01" value={d.manufacturer_rebate || ""} onChange={(e) => set("manufacturer_rebate", e.target.value)} /></Field>
+      <Field label="Net acquisition outlay (CAD)"><NumericInput min="0" step="0.01" value={d.net_acquisition_outlay || ""} onChange={(e) => set("net_acquisition_outlay", e.target.value)} /></Field>
       <Field label="Legal vehicle owner">
         <select value={d.owner_entity_identification || ""} onChange={(e) => set("owner_entity_identification", e.target.value)}>
           <option value="">Unassigned / needs review</option>
@@ -199,7 +233,7 @@ export function CarForm({
           onChange={(e) => set("loan_start_date", e.target.value)}
         />
       </Field>
-      <Field label="Current outstanding loan balance (CAD)">
+      <Field label="Legacy balance entry (CAD)">
         <NumericInput
           min="0"
           step="0.01"
@@ -207,7 +241,7 @@ export function CarForm({
           onChange={(e) => set("loan_current_balance", e.target.value)}
         />
       </Field>
-      <Field label="Balance effective date">
+      <Field label="Legacy balance date">
         <input
           type="date"
           value={d.loan_balance_effective_date || ""}
@@ -216,10 +250,9 @@ export function CarForm({
       </Field>
       <div className="field wide">
         <div className="hint-box">
-          Enter the balance shown by your lender (for example, Scotiabank) and
-          the date it was accurate. The confirmed balance becomes the opening
-          balance for amortization after that date. Earlier periods keep their
-          original schedule and recorded payment splits.
+          This saves a dated legacy balance entry. It remains unverified until
+          you record a statement through the financing ledger's reconciliation
+          form. Use that form to retain the statement reference and audit record.
         </div>
       </div>
       <Field label="Monthly loan payment (CAD)">
@@ -238,6 +271,24 @@ export function CarForm({
           onChange={(e) => set("loan_total_interest", e.target.value)}
         />
       </Field>
+      <Field label="Lender"><input value={d.loan_lender || ""} onChange={(e) => set("loan_lender", e.target.value)} /></Field>
+      <Field label="Borrower"><input value={d.loan_borrower || ""} onChange={(e) => set("loan_borrower", e.target.value)} /></Field>
+      <Field label="Co-borrower"><input value={d.loan_co_borrower || ""} onChange={(e) => set("loan_co_borrower", e.target.value)} /></Field>
+      <Field label="Agreement reference"><input value={d.loan_agreement_reference || ""} onChange={(e) => set("loan_agreement_reference", e.target.value)} /></Field>
+      <Field label="Rate type"><input value={d.loan_rate_type || ""} onChange={(e) => set("loan_rate_type", e.target.value)} /></Field>
+      <Field label="Amortization (months)"><NumericInput min="0" step="1" value={d.loan_amortization_months || ""} onChange={(e) => set("loan_amortization_months", e.target.value)} /></Field>
+      <Field label="Payment frequency"><input value={d.loan_payment_frequency || ""} onChange={(e) => set("loan_payment_frequency", e.target.value)} /></Field>
+      <Field label="Payment day"><NumericInput min="1" max="31" step="1" value={d.loan_payment_day || ""} onChange={(e) => set("loan_payment_day", e.target.value)} /></Field>
+      <Field label="First payment date"><input type="date" value={d.loan_first_payment_date || ""} onChange={(e) => set("loan_first_payment_date", e.target.value)} /></Field>
+      <Field label="Maturity date"><input type="date" value={d.loan_maturity_date || ""} onChange={(e) => set("loan_maturity_date", e.target.value)} /></Field>
+      <Field label="Balloon payment (CAD)"><NumericInput min="0" step="0.01" value={d.loan_balloon_payment || ""} onChange={(e) => set("loan_balloon_payment", e.target.value)} /></Field>
+      <Field label="Contractual total interest (CAD)"><NumericInput min="0" step="0.01" value={d.loan_contractual_total_interest || ""} onChange={(e) => set("loan_contractual_total_interest", e.target.value)} /></Field>
+      <Field label="Contractual total repayments (CAD)"><NumericInput min="0" step="0.01" value={d.loan_contractual_total_repayments || ""} onChange={(e) => set("loan_contractual_total_repayments", e.target.value)} /></Field>
+      <Field label="Payment bank"><input value={d.loan_payment_bank || ""} onChange={(e) => set("loan_payment_bank", e.target.value)} /></Field>
+      <Field label="Interest method"><input value={d.loan_interest_method || ""} onChange={(e) => set("loan_interest_method", e.target.value)} /></Field>
+      <Field label="Weekend processing rule"><select value={d.loan_processing_delay_rule || "unresolved"} onChange={(e) => set("loan_processing_delay_rule", e.target.value)}><option value="unresolved">Unresolved (show contractual date)</option><option value="next_business_day">Next configured business day</option></select></Field>
+      <Field label="Bank holidays (one YYYY-MM-DD per line)"><textarea value={String(d.loan_bank_holidays_json || "[]").replace(/[\[\]\"]+/g, "").replace(/,/g, "\n")} onChange={(e) => set("loan_bank_holidays_json", e.target.value)} placeholder="Add only lender-applicable dates" /></Field>
+      <Field label="Rental use authorization"><input value={d.loan_rental_authorization_status || "unverified"} readOnly /></Field>
       <div className="field wide">
         <div className="hint-box">
           When the loan amount, term, and start date are entered, principal and

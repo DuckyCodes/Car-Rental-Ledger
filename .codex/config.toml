@@ -1,6 +1,8 @@
 [agents]
 enabled = true
 max_concurrent_threads_per_session = 6
+# Mode and agent-selection rules live in the project AGENTS.md. Individual
+# specialist profiles, including the read-only Advisor, live in .codex/agents/.
 
 [features.multi_agent_v2]
 enabled = true
