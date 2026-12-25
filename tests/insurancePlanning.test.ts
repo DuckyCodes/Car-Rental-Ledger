@@ -42,9 +42,11 @@ test("effective-dated PD Protect installment replaces the default only for its p
   const active = monthlyInsuranceBreakdown({ car: car({ identification: 4 }), month: "2027-01", premiums: [policy] });
   const after = monthlyInsuranceBreakdown({ car: car({ identification: 4 }), month: "2030-12", premiums: [policy] });
   assert.equal(before.pdProtectGross, 78.05);
-  assert.equal(active.pdProtectGross, 75.21);
-  assert.equal(active.gross, 413.03);
-  assert.equal(after.pdProtectGross, 76.49);
+  assert.equal(active.pdProtectGross, 59.63);
+  assert.equal(active.pdProtectFinancingCost, 15.06);
+  assert.equal(active.pdProtectScheduledCash, 75.21);
+  assert.equal(active.gross, 397.45);
+  assert.equal(after.pdProtectGross, 67.95);
 });
 
 test("Keemper direct ICBC coverage reduces only regular insurance during the assigned period", () => {
@@ -54,10 +56,10 @@ test("Keemper direct ICBC coverage reduces only regular insurance during the ass
     records: [{ vehicle_identification: 4, period_start: "2026-12-18", period_end: "2027-02-28", responsibility: "renter", amount_cents: cents(4284 * 73 / 365) }],
   });
   assert.equal(result.gross, 1066.58);
-  assert.equal(result.renterCovered, 856.8);
-  assert.equal(result.netBusiness, 209.78);
+  assert.equal(result.renterCovered, 875.23);
+  assert.equal(result.netBusiness, 191.35);
   assert.ok(result.renterCovered > 0);
-  assert.ok(result.renterCovered < result.regularGross);
+  assert.equal(result.renterCovered, result.regularGross);
   assert.equal(result.netBusiness, Math.round((result.gross - result.renterCovered) * 100) / 100);
 });
 
@@ -87,4 +89,14 @@ test("duplicate insurance expenses are deduplicated and financing-like or travel
   assert.equal(result.regularGross, 353.09);
   assert.equal(result.pdProtectGross, 78.05);
   assert.ok(result.reviewNotes.some((note) => /loan installment/i.test(note)));
+});
+
+test("one-time monthly insurance duplicate is excluded while recurring premium remains", () => {
+  const expenses: Expense[] = [
+    { identification: 10, vehicle_identification: 2, date: "2026-11-21", category: "Insurance — fixed", description: "Monthly insurance", amount: 353.09, recurring_monthly: 0 } as Expense,
+    { identification: 11, vehicle_identification: 2, date: "2026-11-19", category: "Insurance — fixed", description: "", amount: 353.09, recurring_monthly: 1, recurring_start_date: "2026-11-19", recurring_end_date: null } as Expense,
+  ];
+  const result = monthlyInsuranceBreakdown({ car: car({ identification: 2 }), month: "2026-11", expenses });
+  assert.equal(result.regularGross, 343.93);
+  assert.ok(result.reviewNotes.some((note) => /duplicates a same-amount recurring/i.test(note)));
 });

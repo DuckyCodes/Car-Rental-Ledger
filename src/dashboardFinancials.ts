@@ -109,7 +109,7 @@ export function calculateDashboardFinancials(input: {
   vehicleId?: string;
   rentalValue: (rental: Rental) => number;
   insuranceCostForMonth?: (car: Car, month: string) => number;
-  insuranceBreakdownForDateRange?: (car: Car, startDate: string, endDate: string) => { gross: number; renterCovered: number; netBusiness: number };
+  insuranceBreakdownForDateRange?: (car: Car, startDate: string, endDate: string) => { gross: number; renterCovered: number; netBusiness: number; pdProtectFinancingCost?: number; pdProtectScheduledCash?: number };
 }) {
   const bounds = periodFor(input.period, input.today, Boolean(input.allThroughToday));
   const todayExclusive = dateAt(utc(input.today) + dayMs);
@@ -488,12 +488,16 @@ export function calculateDashboardFinancials(input: {
   let forecastInsuranceCents = 0;
   let forecastInsuranceGrossCents = 0;
   let forecastInsuranceRenterCoveredCents = 0;
+  let forecastInsuranceFinancingCents = 0;
+  let forecastInsuranceScheduledCashCents = 0;
   if (input.insuranceBreakdownForDateRange) {
     const windowEndInclusive = dateAt(utc(forecastEnd) - dayMs);
     for (const car of selectedCars) {
       const breakdown = input.insuranceBreakdownForDateRange(car, forecastStart, windowEndInclusive);
       forecastInsuranceGrossCents += dollarsToCents(breakdown.gross);
       forecastInsuranceRenterCoveredCents += dollarsToCents(breakdown.renterCovered);
+      forecastInsuranceFinancingCents += dollarsToCents(breakdown.pdProtectFinancingCost || 0);
+      forecastInsuranceScheduledCashCents += dollarsToCents(breakdown.pdProtectScheduledCash || 0);
       forecastInsuranceCents += dollarsToCents(breakdown.netBusiness);
     }
   } else if (input.insuranceCostForMonth) {
@@ -584,6 +588,8 @@ export function calculateDashboardFinancials(input: {
     forecastInsuranceGrossCents,
     forecastInsuranceRenterCoveredCents,
     forecastInsuranceNetCents: forecastInsuranceCents,
+    forecastInsuranceFinancingCents,
+    forecastInsuranceScheduledCashCents,
     confirmedFutureRevenueCents,
     forecastLoanPaymentCents: scheduledLoanCents, forecastInterestCents,
     forecastLoanPaymentUncertainCents,
@@ -592,7 +598,7 @@ export function calculateDashboardFinancials(input: {
     forecastLoanPaymentSchedule: scheduledLoans.flatMap((item) => item.schedule),
     forecastOperatingProfitCents: forecastRevenueCents - forecastRecurringCents - forecastInsuranceCents,
     forecastInterestUncertainVehicleCount,
-    forecastProfitAfterInterestCents: forecastInterestUncertainVehicleCount ? null : forecastRevenueCents - forecastRecurringCents - forecastInsuranceCents - forecastInterestCents,
+    forecastProfitAfterInterestCents: forecastInterestUncertainVehicleCount ? null : forecastRevenueCents - forecastRecurringCents - forecastInsuranceCents - forecastInterestCents - forecastInsuranceFinancingCents,
     // Contracted service revenue is not a cash receipt. Payment due/collection
     // dates and reliable actual expense/loan payment schedules are not available
     // on this calculation input, so a cash forecast would imply unsupported receipts.

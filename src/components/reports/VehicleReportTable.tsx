@@ -54,6 +54,8 @@ type Props = {
   insuranceCostForSelectedPeriod: (car: Car) => number;
   insuranceGrossCostForSelectedPeriod?: (car: Car) => number;
   renterCoveredInsuranceForSelectedPeriod?: (car: Car) => number;
+  insuranceFinancingCostForSelectedPeriod?: (car: Car) => number;
+  insuranceScheduledCashForSelectedPeriod?: (car: Car) => number;
   automaticLoanBreakdownForSelectedPeriod: (car: Car) => { payment: number; principal: number; interest: number };
   assignmentMileageReviewRows?: VehicleReportMileageReview[];
   showCalculation: (details: CalculationDetails) => void;
@@ -78,6 +80,8 @@ export function VehicleReportTable({
   insuranceCostForSelectedPeriod,
   insuranceGrossCostForSelectedPeriod,
   renterCoveredInsuranceForSelectedPeriod,
+  insuranceFinancingCostForSelectedPeriod,
+  insuranceScheduledCashForSelectedPeriod,
   automaticLoanBreakdownForSelectedPeriod,
   assignmentMileageReviewRows = [],
   showCalculation,
@@ -124,6 +128,8 @@ export function VehicleReportTable({
             );
             const insuranceGross = insuranceGrossCostForSelectedPeriod?.(car) ?? insuranceCostForSelectedPeriod(car);
             const renterCovered = renterCoveredInsuranceForSelectedPeriod?.(car) ?? 0;
+            const insuranceFinancingCost = insuranceFinancingCostForSelectedPeriod?.(car) ?? 0;
+            const insuranceScheduledCash = insuranceScheduledCashForSelectedPeriod?.(car) ?? 0;
             const insurance = Math.max(0, insuranceGross - renterCovered);
             const reimbursements = carExpenses
               .filter(isInsuranceReimbursement)
@@ -188,7 +194,7 @@ export function VehicleReportTable({
               <tr key={car.identification}>
                 <td><strong>{car.name}</strong></td>
                 <td>{money(revenue)}</td>
-                <td>{money(operatingCosts)}<small className="cell-sub">Insurance gross {money(insuranceGross)} · renter-covered {money(renterCovered)} · net business {money(insurance)}</small></td>
+                <td>{money(operatingCosts)}<small className="cell-sub">Insurance gross {money(insuranceGross)} · renter-covered {money(renterCovered)} · net premium cost {money(insurance)} · policy finance interest {money(insuranceFinancingCost)} · scheduled PD Protect cash {money(insuranceScheduledCash)} (not paid)</small></td>
                 <td>{money(principal)}</td>
                 <td>
                   <strong>{rentalKm.toLocaleString()} km</strong>

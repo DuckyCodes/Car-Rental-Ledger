@@ -70,7 +70,7 @@ export function installInsuranceSchema(db: Database.Database) {
       ['financing_provider', "TEXT NOT NULL DEFAULT ''"], ['policy_expiry', 'TEXT'],
       ['policy_purchase_odometer_km', 'REAL'],
       ['base_premium_cents', 'INTEGER'], ['referral_fee_cents', 'INTEGER'], ['policy_fee_cents', 'INTEGER'], ['total_policy_cost_cents', 'INTEGER'],
-      ['financed_principal_cents', 'INTEGER'], ['financing_term_months', 'INTEGER'],
+      ['financed_principal_cents', 'INTEGER'], ['financed_fees_cents', 'INTEGER'], ['financing_term_months', 'INTEGER'],
       ['annual_interest_rate_bps', 'INTEGER'], ['apr_bps', 'INTEGER'],
       ['total_cost_of_credit_cents', 'INTEGER'], ['total_scheduled_payments_cents', 'INTEGER'],
       ['financing_effective_date', 'TEXT'], ['monthly_installment_cents', 'INTEGER'],
