@@ -294,6 +294,36 @@ export function installAccountingSchema(db: Database.Database) {
         .run("expense recurring dates and tax detail fields");
     })();
   }
+  // Some installations recorded v1 before switch pricing was introduced. Keep
+  // this repair outside the v1 gate so those databases gain the table before
+  // export, restore, and switch endpoints are registered.
+  db.transaction(() => {
+    db.exec(`CREATE TABLE IF NOT EXISTS rental_switch_price_terms (
+      identification INTEGER PRIMARY KEY,
+      rental_identification INTEGER NOT NULL REFERENCES rentals(identification),
+      contract_version INTEGER NOT NULL,
+      switch_date TEXT NOT NULL,
+      original_vehicle_identification INTEGER NOT NULL,
+      replacement_vehicle_identification INTEGER NOT NULL,
+      service_end_date TEXT NOT NULL,
+      pricing_mode TEXT NOT NULL CHECK(pricing_mode IN ('keep_original','daily','weekly','monthly','custom_adjustment','complimentary_upgrade','discount_credit')),
+      rate_cents INTEGER,
+      adjustment_cents INTEGER,
+      original_segment_subtotal_cents INTEGER NOT NULL,
+      replacement_segment_subtotal_cents INTEGER NOT NULL,
+      contract_delta_cents INTEGER NOT NULL,
+      reason TEXT NOT NULL,
+      preview_hash TEXT NOT NULL,
+      actor_name TEXT NOT NULL DEFAULT '',
+      actor_role TEXT NOT NULL DEFAULT '',
+      result_payload TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE(rental_identification,preview_hash)
+    )`);
+    addColumn(db, "rental_switch_price_terms", "result_payload", "TEXT NOT NULL DEFAULT ''");
+    db.prepare("INSERT OR IGNORE INTO schema_migrations(version,name) VALUES (103,?)")
+      .run("repair rental vehicle-switch price term schema");
+  })();
   db.exec(`CREATE TABLE IF NOT EXISTS rental_assignment_reconciliation_actions (
     identification INTEGER PRIMARY KEY,
     rental_identification INTEGER NOT NULL REFERENCES rentals(identification),
