@@ -1,6 +1,6 @@
 import type Database from "better-sqlite3";
 import { createHash } from "node:crypto";
-import { validateJournalLines, reverseJournalLines, recognizeRentalRevenueByMonth, type JournalLine } from "../src/accountingCore";
+import { validateJournalLines, reverseJournalLines, recognizeRentalRevenueByMonth, allocateFixedRentalContractByMonth, type JournalLine } from "../src/accountingCore";
 import { validateVehicleAssignments, type VehicleAssignment } from "../src/rentalAssignments";
 import { isValidIsoDate as validDate } from "./dateValidation";
 
@@ -367,6 +367,80 @@ export function installAccountingSchema(db: Database.Database) {
     addColumn(db,"rental_payment_reconciliations","confirmation_type","TEXT NOT NULL DEFAULT 'payment_amount' CHECK(confirmation_type IN ('payment_amount','balance_due'))");
     db.prepare("INSERT OR IGNORE INTO schema_migrations(version,name) VALUES (105,?)")
       .run("separate confirmed payment amounts from confirmed balance due");
+    db.exec(`CREATE TABLE IF NOT EXISTS rental_schedule_reconciliations (
+      identification INTEGER PRIMARY KEY,
+      rental_identification INTEGER NOT NULL REFERENCES rentals(identification) ON DELETE RESTRICT,
+      idempotency_key TEXT NOT NULL UNIQUE,
+      request_hash TEXT NOT NULL,
+      previous_payload TEXT NOT NULL,
+      new_payload TEXT NOT NULL,
+      reason TEXT NOT NULL,
+      actor_name TEXT NOT NULL DEFAULT '',
+      actor_role TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );`);
+    db.prepare("INSERT OR IGNORE INTO schema_migrations(version,name) VALUES (106,?)")
+      .run("audited installment schedule correction without changing confirmed contract total");
+    db.exec(`CREATE TABLE IF NOT EXISTS rental_receipt_split_actions (
+      identification INTEGER PRIMARY KEY,
+      rental_identification INTEGER NOT NULL REFERENCES rentals(identification) ON DELETE RESTRICT,
+      original_payment_identification INTEGER NOT NULL REFERENCES rental_payments(identification) ON DELETE RESTRICT,
+      rental_payment_identification INTEGER NOT NULL REFERENCES rental_payments(identification) ON DELETE RESTRICT,
+      deposit_payment_identification INTEGER NOT NULL REFERENCES rental_payments(identification) ON DELETE RESTRICT,
+      idempotency_key TEXT NOT NULL UNIQUE,
+      request_hash TEXT NOT NULL,
+      previous_payload TEXT NOT NULL,
+      new_payload TEXT NOT NULL,
+      reason TEXT NOT NULL,
+      actor_name TEXT NOT NULL DEFAULT '',
+      actor_role TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );`);
+    db.prepare("INSERT OR IGNORE INTO schema_migrations(version,name) VALUES (107,?)")
+      .run("atomic auditable rental receipt and deposit split");
+    db.exec(`CREATE TABLE IF NOT EXISTS rental_assignment_balance_reconciliation_actions (
+      identification INTEGER PRIMARY KEY,
+      rental_identification INTEGER NOT NULL REFERENCES rentals(identification) ON DELETE RESTRICT,
+      idempotency_key TEXT NOT NULL UNIQUE,
+      request_hash TEXT NOT NULL,
+      previous_payload TEXT NOT NULL,
+      new_payload TEXT NOT NULL,
+      reason TEXT NOT NULL,
+      actor_name TEXT NOT NULL DEFAULT '',
+      actor_role TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );`);
+    db.prepare("INSERT OR IGNORE INTO schema_migrations(version,name) VALUES (108,?)")
+      .run("audited vehicle-level accounts receivable and deferred revenue reclassification");
+    // Older databases can carry schema version 1 without the contract-term
+    // table because that table was introduced after the original accounting
+    // migration. Ensure the table exists before applying the additive column.
+    db.exec(`CREATE TABLE IF NOT EXISTS rental_contract_terms (
+      identification INTEGER PRIMARY KEY,
+      rental_identification INTEGER NOT NULL REFERENCES rentals(identification),
+      effective_date TEXT NOT NULL,
+      service_start_date TEXT NOT NULL,
+      service_end_date TEXT NOT NULL,
+      amount_cents INTEGER NOT NULL,
+      adjustment_reason TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )`);
+    addColumn(db,"rental_contract_terms","revenue_allocation_method","TEXT NOT NULL DEFAULT 'calendar_month' CHECK(revenue_allocation_method IN ('calendar_month','service_days'))");
+    db.exec(`CREATE TABLE IF NOT EXISTS rental_revenue_allocation_actions (
+      identification INTEGER PRIMARY KEY,
+      rental_identification INTEGER NOT NULL REFERENCES rentals(identification) ON DELETE RESTRICT,
+      contract_term_identification INTEGER NOT NULL REFERENCES rental_contract_terms(identification) ON DELETE RESTRICT,
+      idempotency_key TEXT NOT NULL UNIQUE,
+      request_hash TEXT NOT NULL,
+      previous_payload TEXT NOT NULL,
+      new_payload TEXT NOT NULL,
+      reason TEXT NOT NULL,
+      actor_name TEXT NOT NULL DEFAULT '',
+      actor_role TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );`);
+    db.prepare("INSERT OR IGNORE INTO schema_migrations(version,name) VALUES (109,?)")
+      .run("effective revenue allocation method for fixed rental contract terms");
   })();
 }
 
@@ -577,7 +651,11 @@ function rentalRevenueTargetsByMonthVehicle(
     const amount = Number(term.amount_cents);
     if (!Number.isSafeInteger(amount) || amount === 0) continue;
     let parts: Map<string, number>;
-    try { parts = recognizeRentalRevenueByMonth(Math.abs(amount), String(term.service_start_date), String(term.service_end_date), throughDate); }
+    try {
+      parts = term.revenue_allocation_method === "service_days"
+        ? allocateFixedRentalContractByMonth(Math.abs(amount),String(term.service_start_date),String(term.service_end_date),throughDate)
+        : recognizeRentalRevenueByMonth(Math.abs(amount), String(term.service_start_date), String(term.service_end_date), throughDate);
+    }
     catch { continue; }
     const serviceStart = String(term.service_start_date), serviceEnd = String(term.service_end_date);
     const overlaps = assignments.map((assignment) => {

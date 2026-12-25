@@ -61,6 +61,10 @@ test("read-only server role cannot upload receipt files", async (t) => {
     method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({confirmation_type:"payment_amount",payment_type:"rental_receipt",amount_cents:10000,idempotency_key:"readonly-confirmation"}),
   });
   assert.equal(confirmedPaymentResponse.status,403);
+  const scheduleCorrectionResponse=await fetch(`${base}/api/rentals/1/installment-schedule-reconciliation`,{
+    method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({idempotency_key:"read-only-schedule-check",reason:"Read-only authorization check",allocation_method:"synthetic test allocation",items:[{installment_identification:1,expected_amount_cents:100,corrected_amount_cents:100,schedule_identification:1,expected_schedule_amount_cents:100}]}),
+  });
+  assert.equal(scheduleCorrectionResponse.status,403);
   const resolvePaymentResponse=await fetch(`${base}/api/rentals/1/payment-reconciliations/1/resolve`,{
     method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({payment_identification:1,reason:"Read-only authorization check"}),
   });

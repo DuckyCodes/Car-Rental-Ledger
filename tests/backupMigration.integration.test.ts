@@ -75,6 +75,10 @@ test("v1 database missing switch terms upgrades, exports valid JSON, restores, a
   const backupText = await response.text();
   const backup = JSON.parse(backupText);
   assert.equal(backup.version, 2);
+  assert.ok(Array.isArray(backup.tables.rental_schedule_reconciliations));
+  assert.ok(Array.isArray(backup.tables.rental_receipt_split_actions));
+  assert.ok(Array.isArray(backup.tables.rental_assignment_balance_reconciliation_actions));
+  assert.ok(Array.isArray(backup.tables.rental_revenue_allocation_actions));
   assert.equal(backup.tables.rental_switch_price_terms.length, 0);
   assert.equal(backup.tables.cars.find((car: any) => car.identification === 31)?.name, "Synthetic preserved vehicle");
   assert.equal(backup.tables.rentals.find((rental: any) => rental.identification === 41)?.renter, "Synthetic preserved renter");
@@ -86,6 +90,10 @@ test("v1 database missing switch terms upgrades, exports valid JSON, restores, a
 
   const legacyV2Backup={...backup,tables:{...backup.tables}};
   delete legacyV2Backup.tables.rental_payment_reconciliations;
+  delete legacyV2Backup.tables.rental_schedule_reconciliations;
+  delete legacyV2Backup.tables.rental_receipt_split_actions;
+  delete legacyV2Backup.tables.rental_assignment_balance_reconciliation_actions;
+  delete legacyV2Backup.tables.rental_revenue_allocation_actions;
   const restoredResponse = await fetch(`${base}/api/restore`, {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(legacyV2Backup),
   });

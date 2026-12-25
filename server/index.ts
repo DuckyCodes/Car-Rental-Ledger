@@ -193,7 +193,7 @@ app.use(express.json({ limit: '18mb' }));
 const actorName=String(process.env.RENTAL_LEDGER_ACTOR||'Local operator').slice(0,120);
 const actorRole=String(process.env.RENTAL_LEDGER_ROLE||'administrator');
 const roleRank:Record<string,number>={ 'read-only':0, staff:1, manager:2, administrator:3 };
-const requireRole=(minimum:'staff'|'manager'|'administrator')=>{ if((roleRank[actorRole]??-1)<roleRank[minimum]) throw new Error(`This action requires ${minimum} access; server role is ${actorRole}`); };
+const requireRole=(minimum:'staff'|'manager'|'administrator')=>{ if((roleRank[actorRole]??-1)<roleRank[minimum]) { const error:any=new Error(`This action requires ${minimum} access; server role is ${actorRole}`); error.statusCode=403; throw error; } };
 registerVehicleFinancingApi(app,db,requireRole,{name:actorName,role:actorRole});
 const autoTraderProvinceCode:Record<string,string> = { BC: 'bc', AB: 'ab', SK: 'sk', MB: 'mb', ON: 'on', QC: 'qc', NB: 'nb', NS: 'ns', PE: 'pe', NL: 'nl' };
 const publicMarketSources = {
@@ -622,6 +622,103 @@ app.post('/api/rentals/:identification/installments/:installmentId/adjustments',
   const rentalId=Number(req.params.identification),installmentId=Number(req.params.installmentId),b=req.body||{};
   try {const result=db.transaction(()=>{requireRole('manager');const current=installmentsForRental(rentalId).find((row:any)=>row.identification===installmentId);if(!current)throw new Error('Installment not found');const delta=Number(b.amount_cents),reason=String(b.reason||'').trim(),date=String(b.effective_date||'');if(!Number.isSafeInteger(delta)||delta===0||reason.length<5||!/^\d{4}-\d{2}-\d{2}$/.test(date))throw new Error('Enter a non-zero cent adjustment, effective date and reason');if(Number(current.amount_cents)+delta<0)throw new Error('Adjustment cannot reduce the installment below zero');adjustRentalContract(db,{rental_identification:rentalId,effective_date:date,delta_cents:delta,reason:`Installment #${current.installment_number}: ${reason}`});db.prepare('INSERT INTO rental_installment_adjustments(installment_identification,effective_date,amount_cents,reason) VALUES (?,?,?,?)').run(installmentId,date,delta,reason);db.prepare('INSERT INTO rental_adjustments(rental_identification,effective_date,adjustment_type,amount_cents,details,actor_name,actor_role) VALUES (?,? ,\'installment_adjustment\',?,?,?,?)').run(rentalId,date,delta,JSON.stringify({installmentId,reason}),actorName,actorRole);db.prepare('INSERT INTO rental_authorization_audit(actor_name,actor_role,action,rental_identification,previous_payload,new_payload,reason) VALUES (?,?,\'installment_adjustment\',?,?,?,?)').run(actorName,actorRole,rentalId,JSON.stringify(current),JSON.stringify({delta,date}),reason);return installmentsForRental(rentalId);})();res.json({installments:result,summary:rentalPaymentSummary(rentalId)});}catch(e:any){res.status(400).json({error:e.message});}
 });
+app.post('/api/rentals/:identification/installment-schedule-reconciliation', (req,res) => {
+  const rentalId=Number(req.params.identification),body=req.body||{};
+  const idempotencyKey=String(body.idempotency_key||'').trim(),reason=String(body.reason||'').trim(),items=body.items;
+  if(!Number.isSafeInteger(rentalId)||rentalId<=0||!idempotencyKey||idempotencyKey.length>120||reason.length<8||reason.length>1000||!Array.isArray(items)||items.length<1||items.length>60)
+    return res.status(400).json({error:'Provide a rental, idempotency key, reason, and complete schedule correction items.'});
+  const allocationMethod=String(body.allocation_method||'').trim().slice(0,120);
+  if(!allocationMethod) return res.status(400).json({error:'Describe how corrected installment amounts were allocated.'});
+  const requestHash=createHash('sha256').update(JSON.stringify({rentalId,items,reason,allocationMethod})).digest('hex');
+  try {
+    const result=db.transaction(()=>{
+      requireRole('manager');
+      const replay:any=db.prepare('SELECT request_hash,new_payload FROM rental_schedule_reconciliations WHERE idempotency_key=?').get(idempotencyKey);
+      if(replay) {
+        if(replay.request_hash!==requestHash) { const error:any=new Error('This schedule key was already used for different correction details.');error.statusCode=409;throw error; }
+        return {...JSON.parse(replay.new_payload),replayed:true};
+      }
+      const rental:any=db.prepare("SELECT * FROM rentals WHERE identification=? AND deleted_at IS NULL").get(rentalId);
+      if(!rental||rental.contract_amount_cents==null||!Number.isSafeInteger(Number(rental.contract_amount_cents))) throw new Error('A confirmed rental contract total is required before correcting its installment schedule.');
+      const current=installmentsForRental(rentalId),seen=new Set<number>(),seenSchedules=new Set<number>();
+      if(items.length!==current.length) throw new Error('Include every installment so the full schedule can be reconciled.');
+      const scheduleRows=db.prepare('SELECT * FROM rental_billing_schedule WHERE rental_identification=? ORDER BY service_start,identification').all(rentalId) as any[];
+      if(scheduleRows.length!==current.length) throw new Error('The installment and billing schedule rows do not match one-to-one. Resolve the schedule discrepancy before correction.');
+      const previous:any[]=[];
+      let targetTotal=0;
+      const normalized=items.map((item:any)=>{
+        const installmentId=Number(item.installment_identification),expected=Number(item.expected_amount_cents),target=Number(item.corrected_amount_cents),scheduleId=Number(item.schedule_identification),expectedSchedule=Number(item.expected_schedule_amount_cents);
+        if(!Number.isSafeInteger(installmentId)||!Number.isSafeInteger(expected)||!Number.isSafeInteger(target)||target<=0||!Number.isSafeInteger(scheduleId)||!Number.isSafeInteger(expectedSchedule)||seen.has(installmentId)||seenSchedules.has(scheduleId)) throw new Error('Each schedule correction must contain unique valid installment and billing row amounts.');
+        seen.add(installmentId);
+        seenSchedules.add(scheduleId);
+        const inst=current.find((row:any)=>Number(row.identification)===installmentId);
+        const schedule=scheduleRows.find(row=>Number(row.identification)===scheduleId);
+        if(!inst||!schedule||Number(inst.amount_cents)!==expected||Number(schedule.amount_cents)!==expectedSchedule||inst.service_start!==schedule.service_start||inst.service_end!==schedule.service_end)
+          { const error:any=new Error('Installment or billing forecast changed after review. Refresh the schedule and retry.');error.statusCode=409;throw error; }
+        const paid=Number(inst.paid_cents||0);
+        if(target<paid) throw new Error('A corrected installment cannot be lower than posted allocations.');
+        targetTotal+=target;
+        previous.push({installment:inst, schedule});
+        return {installment_identification:installmentId,schedule_identification:scheduleId,expected_amount_cents:expected,corrected_amount_cents:target,expected_schedule_amount_cents:expectedSchedule,delta_cents:target-expected};
+      });
+      if(targetTotal!==Number(rental.contract_amount_cents)) throw new Error('The reviewed correction must preserve the confirmed contract total exactly.');
+      const priorPayload=JSON.stringify({rental_identification:rentalId,contract_amount_cents:rental.contract_amount_cents,installments:previous});
+      for(const item of normalized) {
+        if(item.delta_cents) db.prepare('INSERT INTO rental_installment_adjustments(installment_identification,effective_date,amount_cents,reason) VALUES (?,?,?,?)').run(item.installment_identification,businessToday(),item.delta_cents,reason);
+        const schedule=scheduleRows.find(row=>Number(row.identification)===item.schedule_identification);
+        if(item.expected_schedule_amount_cents!==item.corrected_amount_cents) {
+          const updated=db.prepare('UPDATE rental_billing_schedule SET amount_cents=? WHERE identification=? AND amount_cents=?').run(item.corrected_amount_cents,item.schedule_identification,item.expected_schedule_amount_cents);
+          if(!updated.changes) { const error:any=new Error('A billing schedule row changed during correction.');error.statusCode=409;throw error; }
+          const next={...schedule,amount_cents:item.corrected_amount_cents};
+          db.prepare('INSERT INTO source_record_audit(source_type,source_identification,action,previous_payload,new_payload,reason) VALUES (\'rental_billing_schedule\',?,\'updated\',?,?,?)').run(item.schedule_identification,JSON.stringify(schedule),JSON.stringify(next),reason);
+        }
+      }
+      const nextPayload={rental_identification:rentalId,contract_amount_cents:rental.contract_amount_cents,allocation_method:allocationMethod,items:normalized};
+      const action=db.prepare(`INSERT INTO rental_schedule_reconciliations(rental_identification,idempotency_key,request_hash,previous_payload,new_payload,reason,actor_name,actor_role) VALUES (?,?,?,?,?,?,?,?)`)
+        .run(rentalId,idempotencyKey,requestHash,priorPayload,JSON.stringify(nextPayload),reason,actorName,actorRole);
+      db.prepare('INSERT INTO rental_authorization_audit(actor_name,actor_role,action,rental_identification,previous_payload,new_payload,reason) VALUES (?,?,\'installment_schedule_reconciled\',?,?,?,?)').run(actorName,actorRole,rentalId,priorPayload,JSON.stringify(nextPayload),reason);
+      db.prepare('INSERT INTO source_record_audit(source_type,source_identification,action,previous_payload,new_payload,reason) VALUES (\'rental_schedule_reconciliation\',?,\'created\',?,?,?)').run(Number(action.lastInsertRowid),priorPayload,JSON.stringify(nextPayload),reason);
+      return {reconciliation_identification:Number(action.lastInsertRowid),...nextPayload,installments:installmentsForRental(rentalId),replayed:false};
+    })();
+    res.json(result);
+  } catch(e:any) { res.status(Number(e?.statusCode)||400).json({error:e.message}); }
+});
+app.post('/api/rentals/:identification/revenue-allocation-method', (req,res) => {
+  const rentalId=Number(req.params.identification),body=req.body||{};
+  const termId=Number(body.contract_term_identification),expected=String(body.expected_method||''),method=String(body.revenue_allocation_method||''),reason=String(body.reason||'').trim(),idempotencyKey=String(body.idempotency_key||'').trim();
+  if(!Number.isSafeInteger(rentalId)||rentalId<=0||!Number.isSafeInteger(termId)||termId<=0||!['calendar_month','service_days'].includes(expected)||!['calendar_month','service_days'].includes(method)||expected===method||reason.length<8||reason.length>1000||!idempotencyKey||idempotencyKey.length>120)
+    return res.status(400).json({error:'Provide a contract term, a different supported allocation method, an idempotency key, and a reason.'});
+  const requestHash=createHash('sha256').update(JSON.stringify({rentalId,termId,expected,method,reason})).digest('hex');
+  try {
+    const result=db.transaction(()=>{
+      requireRole('manager');
+      const replay:any=db.prepare('SELECT request_hash,new_payload FROM rental_revenue_allocation_actions WHERE idempotency_key=?').get(idempotencyKey);
+      if(replay) {
+        if(replay.request_hash!==requestHash) { const error:any=new Error('This revenue allocation key was already used for different details.');error.statusCode=409;throw error; }
+        return {...JSON.parse(replay.new_payload),replayed:true};
+      }
+      const rental:any=db.prepare("SELECT * FROM rentals WHERE identification=? AND deleted_at IS NULL").get(rentalId);
+      if(!rental||rental.accounting_review_status!=='confirmed'||!rental.entity_identification||rental.contract_amount_cents==null) throw new Error('A confirmed rental contract and accounting entity are required before changing revenue allocation.');
+      const term:any=db.prepare('SELECT * FROM rental_contract_terms WHERE identification=? AND rental_identification=?').get(termId,rentalId);
+      if(!term) throw new Error('The selected contract term does not belong to this rental.');
+      if(String(term.revenue_allocation_method||'calendar_month')!==expected) { const error:any=new Error('The contract allocation method changed after review. Refresh before retrying.');error.statusCode=409;throw error; }
+      const termTotal=Number((db.prepare('SELECT COALESCE(SUM(amount_cents),0) AS amount FROM rental_contract_terms WHERE rental_identification=?').get(rentalId) as any).amount);
+      if(termTotal!==Number(rental.contract_amount_cents)) throw new Error('Contract terms do not sum to the confirmed contract total. Reconcile contract adjustments first.');
+      const before={rental_identification:rentalId,contract_term_identification:termId,contract_amount_cents:rental.contract_amount_cents,previous_method:expected,previous_term:term};
+      db.prepare('UPDATE rental_contract_terms SET revenue_allocation_method=? WHERE identification=?').run(method,termId);
+      const updatedRental=db.prepare('SELECT * FROM rentals WHERE identification=?').get(rentalId);
+      postRentalRecognitionThrough(db,updatedRental,businessToday());
+      const afterTerm=db.prepare('SELECT * FROM rental_contract_terms WHERE identification=?').get(termId);
+      const after={rental_identification:rentalId,contract_term_identification:termId,contract_amount_cents:rental.contract_amount_cents,previous_method:expected,revenue_allocation_method:method,term:afterTerm,through_date:businessToday()};
+      const action=db.prepare('INSERT INTO rental_revenue_allocation_actions(rental_identification,contract_term_identification,idempotency_key,request_hash,previous_payload,new_payload,reason,actor_name,actor_role) VALUES (?,?,?,?,?,?,?,?,?)').run(rentalId,termId,idempotencyKey,requestHash,JSON.stringify(before),JSON.stringify(after),reason,actorName,actorRole);
+      const payload={...after,reconciliation_identification:Number(action.lastInsertRowid),replayed:false};
+      db.prepare('INSERT INTO rental_authorization_audit(actor_name,actor_role,action,rental_identification,previous_payload,new_payload,reason) VALUES (?,?,\'revenue_allocation_method_changed\',?,?,?,?)').run(actorName,actorRole,rentalId,JSON.stringify(before),JSON.stringify(payload),reason);
+      db.prepare('INSERT INTO source_record_audit(source_type,source_identification,action,previous_payload,new_payload,reason) VALUES (\'rental_revenue_allocation\',?,\'updated\',?,?,?)').run(termId,JSON.stringify(before),JSON.stringify(payload),reason);
+      return payload;
+    })();
+    res.json(result);
+  } catch(e:any) { res.status(Number(e?.statusCode)||400).json({error:e.message}); }
+});
 app.post('/api/rentals/:identification/contract-adjustments', (req,res) => {
   const rentalId=Number(req.params.identification);
   try {
@@ -1042,6 +1139,97 @@ app.post('/api/rentals/:rentalId/payments/:paymentId/void', (req,res) => {
     res.json({ok:true,summary:rentalPaymentSummary(rentalId)});
   } catch(e:any) { res.status(400).json({error:e.message}); }
 });
+app.post('/api/rentals/:rentalId/payments/:paymentId/split-rental-and-deposit', (req,res) => {
+  const rentalId=Number(req.params.rentalId),paymentId=Number(req.params.paymentId),body=req.body||{};
+  const rentalAmount=Number(body.rental_amount_cents),depositAmount=Number(body.deposit_amount_cents);
+  const idempotencyKey=String(body.idempotency_key||'').trim(),reason=String(body.reason||'').trim();
+  if(!Number.isSafeInteger(rentalId)||!Number.isSafeInteger(paymentId)||rentalId<=0||paymentId<=0||
+      !Number.isSafeInteger(rentalAmount)||rentalAmount<=0||!Number.isSafeInteger(depositAmount)||depositAmount<=0||
+      !idempotencyKey||idempotencyKey.length>100||reason.length<8||reason.length>1000)
+    return res.status(400).json({error:'Provide positive rental and deposit amounts, an idempotency key, and a correction reason.'});
+  const requestHash=createHash('sha256').update(JSON.stringify({rentalId,paymentId,rentalAmount,depositAmount,reason})).digest('hex');
+  try {
+    const result=db.transaction(()=>{
+      requireRole('manager');
+      const replay:any=db.prepare('SELECT request_hash,new_payload FROM rental_receipt_split_actions WHERE idempotency_key=?').get(idempotencyKey);
+      if(replay) {
+        if(replay.request_hash!==requestHash) { const error:any=new Error('This split key was already used for different correction details.');error.statusCode=409;throw error; }
+        const saved=JSON.parse(replay.new_payload),currentRental:any=db.prepare('SELECT * FROM rentals WHERE identification=?').get(rentalId);
+        return {...saved,rental:currentRental,deposit_fields_after:{deposit_collected:Number(currentRental?.deposit_collected||0),deposit_returned:Number(currentRental?.deposit_returned||0)},replayed:true};
+      }
+      const original:any=db.prepare('SELECT * FROM rental_payments WHERE identification=? AND rental_identification=?').get(paymentId,rentalId);
+      if(!original||original.status!=='posted'||original.payment_type!=='rental_receipt') { const error:any=new Error('Choose the existing posted rental receipt being split.');error.statusCode=409;throw error; }
+      if(rentalAmount+depositAmount!==Number(original.amount_cents)) { const error:any=new Error('Rental and deposit portions must equal the original receipt exactly.');error.statusCode=409;throw error; }
+      if(db.prepare("SELECT 1 FROM rental_payments WHERE rental_identification=? AND payment_type IN ('deposit_receipt','deposit_refund','deposit_retained') AND status!='void' LIMIT 1").get(rentalId)) { const error:any=new Error('Existing active deposit transactions exist. Reconcile deposit history before splitting this receipt.');error.statusCode=409;throw error; }
+      const rental:any=db.prepare('SELECT * FROM rentals WHERE identification=? AND deleted_at IS NULL').get(rentalId);
+      if(!rental) throw new Error('Rental was not found');
+      const before=JSON.stringify({rental,original_payment:original});
+      reverseActiveSourceJournals(db,'rental_payment',paymentId,businessToday(),reason);
+      db.prepare("UPDATE rental_payments SET status='void',void_reason=? WHERE identification=? AND status='posted'").run(`Split into rental and deposit receipts: ${reason}`,paymentId);
+      const common={rental_identification:rentalId,entity_identification:original.entity_identification,transaction_date:original.transaction_date,payment_method:original.payment_method,transaction_reference:original.transaction_reference,financial_account_identification:original.financial_account_identification,status:'posted'};
+      const rentalPayment=recordRentalPayment(db,{...common,payment_type:'rental_receipt',amount_cents:rentalAmount,idempotency_key:`${idempotencyKey}:rental`,notes:`Rental portion of original payment #${paymentId}; classification correction, no additional cash. ${reason}`});
+      allocateReceipt(Number(rentalPayment.identification),rentalId);
+      const depositPayment=recordRentalPayment(db,{...common,payment_type:'deposit_receipt',amount_cents:depositAmount,idempotency_key:`${idempotencyKey}:deposit`,notes:`Refundable deposit portion of original payment #${paymentId}; classification correction, no additional cash. ${reason}`});
+      const depositBefore={deposit_collected:rental.deposit_collected,deposit_returned:rental.deposit_returned};
+      db.prepare('UPDATE rentals SET deposit_collected=?,deposit_returned=0 WHERE identification=?').run(depositAmount/100,rentalId);
+      const updatedRental=db.prepare('SELECT * FROM rentals WHERE identification=?').get(rentalId);
+      const next={rental_payment:rentalPayment,deposit_payment:depositPayment,original_payment_identification:paymentId,net_cash_change_cents:0,deposit_fields_before:depositBefore,deposit_fields_after:{deposit_collected:depositAmount/100,deposit_returned:0},rental:updatedRental};
+      const action=db.prepare(`INSERT INTO rental_receipt_split_actions(rental_identification,original_payment_identification,rental_payment_identification,deposit_payment_identification,idempotency_key,request_hash,previous_payload,new_payload,reason,actor_name,actor_role)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?)`).run(rentalId,paymentId,Number(rentalPayment.identification),Number(depositPayment.identification),idempotencyKey,requestHash,before,JSON.stringify(next),reason,actorName,actorRole);
+      db.prepare('INSERT INTO rental_authorization_audit(actor_name,actor_role,action,rental_identification,previous_payload,new_payload,reason) VALUES (?,?,\'payment_split\',?,?,?,?)').run(actorName,actorRole,rentalId,before,JSON.stringify(next),reason);
+      db.prepare('INSERT INTO source_record_audit(source_type,source_identification,action,previous_payload,new_payload,reason) VALUES (\'rental_receipt_split\',?,\'created\',?,?,?)').run(Number(action.lastInsertRowid),before,JSON.stringify(next),reason);
+      return {...next,replayed:false};
+    })();
+    res.json(result);
+  } catch(e:any) { res.status(Number(e?.statusCode)||400).json({error:e.message}); }
+});
+app.post('/api/rentals/:rentalId/assignment-balance-reconciliation', (req,res) => {
+  const rentalId=Number(req.params.rentalId),body=req.body||{};
+  const fromVehicle=Number(body.from_vehicle_identification),toVehicle=Number(body.to_vehicle_identification);
+  const expectedDeferred=Number(body.expected_from_deferred_cents),expectedReceivable=Number(body.expected_to_receivable_cents),expectedTargetDeferred=Number(body.expected_to_deferred_cents);
+  const idempotencyKey=String(body.idempotency_key||'').trim(),reason=String(body.reason||'').trim();
+  if(!Number.isSafeInteger(rentalId)||rentalId<=0||!Number.isSafeInteger(fromVehicle)||!Number.isSafeInteger(toVehicle)||fromVehicle<=0||toVehicle<=0||fromVehicle===toVehicle||
+    ![expectedDeferred,expectedReceivable,expectedTargetDeferred].every(value=>Number.isSafeInteger(value)&&value>=0)||!idempotencyKey||idempotencyKey.length>120||reason.length<8||reason.length>1000)
+    return res.status(400).json({error:'Provide distinct vehicles, exact expected whole-cent balances, an idempotency key, and a correction reason.'});
+  const requestHash=createHash('sha256').update(JSON.stringify({rentalId,fromVehicle,toVehicle,expectedDeferred,expectedReceivable,expectedTargetDeferred,reason})).digest('hex');
+  try {
+    const result=db.transaction(()=>{
+      requireRole('manager');
+      const replay:any=db.prepare('SELECT request_hash,new_payload FROM rental_assignment_balance_reconciliation_actions WHERE idempotency_key=?').get(idempotencyKey);
+      if(replay) {
+        if(replay.request_hash!==requestHash) { const error:any=new Error('This assignment balance key was already used for different correction details.');error.statusCode=409;throw error; }
+        return {...JSON.parse(replay.new_payload),replayed:true};
+      }
+      const rental:any=db.prepare('SELECT * FROM rentals WHERE identification=? AND deleted_at IS NULL').get(rentalId);
+      if(!rental||rental.accounting_review_status!=='confirmed'||!rental.entity_identification) throw new Error('A confirmed rental entity and assignment are required before reclassifying receivables or deferred revenue.');
+      const vehicleExists=(id:number)=>!!db.prepare('SELECT 1 FROM cars WHERE identification=? AND deleted_at IS NULL').get(id);
+      if(!vehicleExists(fromVehicle)||!vehicleExists(toVehicle)) throw new Error('Both assigned vehicles must exist and be active.');
+      const assignmentValidation=validateVehicleAssignments(rental,rental.vehicle_assignments_json||'[]',new Set((db.prepare('SELECT identification FROM cars WHERE deleted_at IS NULL').all() as any[]).map(row=>Number(row.identification))));
+      if(!assignmentValidation.valid||!assignmentValidation.assignments.some((item:any)=>Number(item.vehicle_identification)===fromVehicle)||!assignmentValidation.assignments.some((item:any)=>Number(item.vehicle_identification)===toVehicle)) throw new Error('The source and replacement vehicles must both appear in the validated rental assignment timeline.');
+      const vehicleBalance=(code:string,vehicleId:number)=>Number((db.prepare(`SELECT COALESCE(SUM(jl.debit_cents-jl.credit_cents),0) AS balance FROM journal_lines jl JOIN journal_entries je ON je.identification=jl.journal_entry_identification JOIN accounts a ON a.identification=jl.account_identification WHERE a.code=? AND je.entity_identification=? AND jl.rental_identification=? AND jl.vehicle_identification=?`).get(code,Number(rental.entity_identification),rentalId,vehicleId) as any).balance);
+      const fromDeferred=Math.max(0,-vehicleBalance('2100',fromVehicle)),toReceivable=Math.max(0,vehicleBalance('1100',toVehicle)),toDeferred=Math.max(0,-vehicleBalance('2100',toVehicle));
+      if(fromDeferred!==expectedDeferred||toReceivable!==expectedReceivable||toDeferred!==expectedTargetDeferred) { const error:any=new Error('Vehicle-level receivable or deferred balances changed after review. Refresh the reconciliation and retry.');error.statusCode=409;throw error; }
+      if(fromDeferred===0&&toReceivable===0) throw new Error('There is no source deferred revenue or replacement-vehicle receivable to reclassify.');
+      if(fromDeferred<toReceivable) throw new Error('Source deferred revenue is lower than the replacement receivable. A different balanced correction is required.');
+      const deferredToMove=fromDeferred-toReceivable;
+      const throughDate=businessToday();
+      const lines=[
+        {accountCode:'2100',debitCents:fromDeferred,creditCents:0,vehicleId:fromVehicle,rentalId,memo:'Release deferred rent from original vehicle assignment'},
+        ...(deferredToMove?[{accountCode:'2100',debitCents:0,creditCents:deferredToMove,vehicleId:toVehicle,rentalId,memo:'Carry remaining deferred rent on replacement vehicle'}]:[]),
+        ...(toReceivable?[{accountCode:'1100',debitCents:0,creditCents:toReceivable,vehicleId:toVehicle,rentalId,memo:'Clear receivable covered by confirmed rental receipt'}]:[]),
+      ];
+      const previous={rental_identification:rentalId,entity_identification:rental.entity_identification,from_vehicle_identification:fromVehicle,to_vehicle_identification:toVehicle,from_deferred_cents:fromDeferred,to_receivable_cents:toReceivable,to_deferred_cents:toDeferred};
+      const next={...previous,from_deferred_cents:0,to_receivable_cents:0,to_deferred_cents:toDeferred+deferredToMove,amount_reclassified_cents:fromDeferred,receivable_cleared_cents:toReceivable,deferred_carried_cents:deferredToMove,effective_date:throughDate};
+      const journalId=postJournal(db,{entityId:Number(rental.entity_identification),date:throughDate,memo:`Reconcile paid rental balances across vehicle switch for rental #${rentalId}`,sourceType:'rental_assignment_balance_reconciliation',sourceId:rentalId,idempotencyKey:`rental-assignment-balance:${idempotencyKey}`,lines});
+      const action=db.prepare(`INSERT INTO rental_assignment_balance_reconciliation_actions(rental_identification,idempotency_key,request_hash,previous_payload,new_payload,reason,actor_name,actor_role) VALUES (?,?,?,?,?,?,?,?)`).run(rentalId,idempotencyKey,requestHash,JSON.stringify(previous),JSON.stringify({...next,journal_identification:journalId}),reason,actorName,actorRole);
+      const payload={...next,journal_identification:journalId,reconciliation_identification:Number(action.lastInsertRowid),replayed:false};
+      db.prepare('INSERT INTO rental_authorization_audit(actor_name,actor_role,action,rental_identification,previous_payload,new_payload,reason) VALUES (?,?,\'assignment_balance_reconciled\',?,?,?,?)').run(actorName,actorRole,rentalId,JSON.stringify(previous),JSON.stringify(payload),reason);
+      db.prepare('INSERT INTO source_record_audit(source_type,source_identification,action,previous_payload,new_payload,reason) VALUES (\'rental_assignment_balance_reconciliation\',?,\'created\',?,?,?)').run(Number(action.lastInsertRowid),JSON.stringify(previous),JSON.stringify(payload),reason);
+      return payload;
+    })();
+    res.json(result);
+  } catch(e:any) { res.status(Number(e?.statusCode)||400).json({error:e.message}); }
+});
 const expensePaymentSummary = (expenseId:number) => {
   const expense=db.prepare('SELECT amount,treatment,category FROM expenses WHERE identification=?').get(expenseId) as any;
   const result=db.prepare(`SELECT COALESCE(SUM(CASE WHEN status='posted' THEN amount_cents ELSE 0 END),0) AS paid_cents,
@@ -1248,7 +1436,7 @@ app.put('/api/availability-blocks/:identification', (req,res) => {
   } catch(e:any) { return res.status(400).json({error:e.message}); }
 });
 const financingBackupTables=['vehicle_loan_transactions','vehicle_loan_reconciliations','vehicle_financing_documents','vehicle_financing_revisions'];
-const backupTables=['accounting_entities','accounts','financial_accounts','cars',...financingBackupTables,'fleet_availability_blocks','valuations','rentals','rental_assignment_reconciliation_actions','rental_switch_price_terms','expenses',...insuranceBackupTables,'rental_contract_terms','contract_adjustments','monthly_contract_terms','rental_billing_schedule','rental_mileage_ledger','rental_adjustments','rental_payments','rental_payment_reconciliations','rental_installments','rental_installment_adjustments','rental_payment_allocations','rental_insurance_charges','rental_contract_events','rental_authorization_audit','expense_payments','journal_entries','journal_lines','accounting_review_flags','source_record_audit'];
+const backupTables=['accounting_entities','accounts','financial_accounts','cars',...financingBackupTables,'fleet_availability_blocks','valuations','rentals','rental_assignment_reconciliation_actions','rental_assignment_balance_reconciliation_actions','rental_revenue_allocation_actions','rental_schedule_reconciliations','rental_receipt_split_actions','rental_switch_price_terms','expenses',...insuranceBackupTables,'rental_contract_terms','contract_adjustments','monthly_contract_terms','rental_billing_schedule','rental_mileage_ledger','rental_adjustments','rental_payments','rental_payment_reconciliations','rental_installments','rental_installment_adjustments','rental_payment_allocations','rental_insurance_charges','rental_contract_events','rental_authorization_audit','expense_payments','journal_entries','journal_lines','accounting_review_flags','source_record_audit'];
 app.get('/api/backup', (_req,res) => {
   try {
     const out:any={exportedAt:new Date().toISOString(),version:2,tables:{}};
@@ -1735,7 +1923,7 @@ app.post('/api/restore', (req,res) => {
   if(hasVehicleFinancingTerms&&input.version!==2) return res.status(409).json({error:'This backup does not preserve current vehicle financing terms. Export a current version 2 backup before restoring.'});
   if(hasVehicleFinancingTerms&&(!Array.isArray(inputTables.cars)||inputTables.cars.length===0||inputTables.cars.some((row:any)=>financingCarFields.some((field)=>!Object.prototype.hasOwnProperty.call(row,field))))) return res.status(409).json({error:'This version 2 backup predates current vehicle financing fields or contains no vehicles. Export a current backup before restoring.'});
   if(input.version===2&&hasFinancingLedger&&financingBackupTables.some((table)=>!Array.isArray(inputTables[table]))) return res.status(409).json({error:'This backup predates vehicle financing payment or revision history. Export a current backup before restoring.'});
-  const optionalBackupTables=['fleet_availability_blocks','rental_assignment_reconciliation_actions','rental_switch_price_terms','insurance_records','insurance_record_audit','insurance_reimbursements','insurance_reimbursement_audit','vehicle_insurance_premiums','rental_insurance_charges','monthly_contract_terms','rental_billing_schedule','rental_mileage_ledger','rental_adjustments','rental_payment_reconciliations','rental_installments','rental_installment_adjustments','rental_payment_allocations','rental_contract_events','rental_authorization_audit',...financingBackupTables];
+  const optionalBackupTables=['fleet_availability_blocks','rental_assignment_reconciliation_actions','rental_assignment_balance_reconciliation_actions','rental_revenue_allocation_actions','rental_schedule_reconciliations','rental_receipt_split_actions','rental_switch_price_terms','insurance_records','insurance_record_audit','insurance_reimbursements','insurance_reimbursement_audit','vehicle_insurance_premiums','rental_insurance_charges','monthly_contract_terms','rental_billing_schedule','rental_mileage_ledger','rental_adjustments','rental_payment_reconciliations','rental_installments','rental_installment_adjustments','rental_payment_allocations','rental_contract_events','rental_authorization_audit',...financingBackupTables];
   if(input.version===2&&backupTables.some((table)=>!Array.isArray(inputTables[table])&&!optionalBackupTables.includes(table))) return res.status(400).json({error:'Accounting backup is incomplete'});
   const backupDir=path.join(dataDir,'backups'); fs.mkdirSync(backupDir,{recursive:true});
   const before:any={exportedAt:new Date().toISOString(),version:2,tables:{}};
@@ -1762,11 +1950,11 @@ app.post('/api/restore', (req,res) => {
       }
     }
     const restore=db.transaction(()=>{
-    const tablesToClear=['vehicle_financing_revisions','vehicle_financing_documents','vehicle_loan_reconciliations','vehicle_loan_transactions','rental_assignment_reconciliation_actions','rental_switch_price_terms','journal_lines','journal_entries','rental_insurance_charges','rental_payment_allocations','rental_installment_adjustments','rental_installments','rental_contract_events','rental_authorization_audit','rental_payment_reconciliations','rental_payments','expense_payments','rental_adjustments','rental_mileage_ledger','rental_billing_schedule','monthly_contract_terms','insurance_reimbursement_audit','insurance_reimbursements','contract_adjustments','rental_contract_terms','insurance_record_audit','insurance_records','vehicle_insurance_premiums','fleet_availability_blocks','source_record_audit','accounting_review_flags','financial_accounts','expenses','rentals','valuations','cars'];
+    const tablesToClear=['vehicle_financing_revisions','vehicle_financing_documents','vehicle_loan_reconciliations','vehicle_loan_transactions','rental_assignment_reconciliation_actions','rental_assignment_balance_reconciliation_actions','rental_revenue_allocation_actions','rental_receipt_split_actions','rental_schedule_reconciliations','rental_switch_price_terms','journal_lines','journal_entries','rental_insurance_charges','rental_payment_allocations','rental_installment_adjustments','rental_installments','rental_contract_events','rental_authorization_audit','rental_payment_reconciliations','rental_payments','expense_payments','rental_adjustments','rental_mileage_ledger','rental_billing_schedule','monthly_contract_terms','insurance_reimbursement_audit','insurance_reimbursements','contract_adjustments','rental_contract_terms','insurance_record_audit','insurance_records','vehicle_insurance_premiums','fleet_availability_blocks','source_record_audit','accounting_review_flags','financial_accounts','expenses','rentals','valuations','cars'];
       if(input.version===2) tablesToClear.push('accounts','accounting_entities');
       for(const table of tablesToClear) db.prepare(`DELETE FROM ${table}`).run();
       if(input.version===2) {
-        for(const table of ['accounting_entities','accounts','financial_accounts','cars','vehicle_loan_reconciliations','vehicle_financing_documents','vehicle_financing_revisions','fleet_availability_blocks','valuations','rentals','rental_assignment_reconciliation_actions','rental_switch_price_terms','expenses','vehicle_loan_transactions','insurance_records','insurance_record_audit','insurance_reimbursements','insurance_reimbursement_audit','vehicle_insurance_premiums','rental_contract_terms','contract_adjustments','monthly_contract_terms','rental_billing_schedule','rental_mileage_ledger','rental_adjustments','rental_payments','rental_payment_reconciliations','rental_installments','rental_installment_adjustments','rental_payment_allocations','rental_insurance_charges','rental_contract_events','rental_authorization_audit','expense_payments','journal_entries','journal_lines','accounting_review_flags','source_record_audit']) {
+        for(const table of ['accounting_entities','accounts','financial_accounts','cars','vehicle_loan_reconciliations','vehicle_financing_documents','vehicle_financing_revisions','fleet_availability_blocks','valuations','rentals','rental_assignment_reconciliation_actions','rental_assignment_balance_reconciliation_actions','rental_schedule_reconciliations','rental_switch_price_terms','expenses','vehicle_loan_transactions','insurance_records','insurance_record_audit','insurance_reimbursements','insurance_reimbursement_audit','vehicle_insurance_premiums','rental_contract_terms','rental_revenue_allocation_actions','contract_adjustments','monthly_contract_terms','rental_billing_schedule','rental_mileage_ledger','rental_adjustments','rental_payments','rental_payment_reconciliations','rental_receipt_split_actions','rental_installments','rental_installment_adjustments','rental_payment_allocations','rental_insurance_charges','rental_contract_events','rental_authorization_audit','expense_payments','journal_entries','journal_lines','accounting_review_flags','source_record_audit']) {
           const rows=(inputTables[table]||[]) as Record<string,unknown>[];
           for(const row of rows) {
             if(table==='expenses') { insertExpenseBackupRow(db,row); continue; }

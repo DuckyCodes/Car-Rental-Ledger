@@ -65,3 +65,23 @@ test("expense field migration upgrades an existing v1 database and is repeat-saf
   assert.equal((db.prepare("SELECT COUNT(*) AS count FROM schema_migrations WHERE version=103").get() as any).count,1,"switch price schema repair is idempotent");
   db.close();
 });
+
+test("revenue allocation migration restores a missing contract-term table on an upgraded database", () => {
+  const db = new Database(":memory:");
+  db.exec(`
+    CREATE TABLE cars (identification INTEGER PRIMARY KEY, name TEXT NOT NULL);
+    CREATE TABLE rentals (identification INTEGER PRIMARY KEY, renter TEXT NOT NULL);
+    CREATE TABLE expenses (identification INTEGER PRIMARY KEY, amount REAL NOT NULL);
+    CREATE TABLE valuations (identification INTEGER PRIMARY KEY, market_value REAL NOT NULL);
+  `);
+  installAccountingSchema(db);
+  db.exec("DROP TABLE rental_contract_terms; DELETE FROM schema_migrations WHERE version=109");
+
+  installAccountingSchema(db);
+  installAccountingSchema(db);
+
+  const columns = (db.prepare("PRAGMA table_info(rental_contract_terms)").all() as any[]).map((column) => column.name);
+  assert.ok(["identification", "rental_identification", "effective_date", "service_start_date", "service_end_date", "amount_cents", "revenue_allocation_method"].every((column) => columns.includes(column)));
+  assert.equal((db.prepare("SELECT COUNT(*) AS count FROM schema_migrations WHERE version=109").get() as any).count, 1);
+  db.close();
+});

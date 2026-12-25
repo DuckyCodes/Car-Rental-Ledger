@@ -94,6 +94,47 @@ const monthKeyFromDay = (day: number) => {
   return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, "0")}`;
 };
 
+/** Allocate a fixed contract evenly across service days, rounding cumulative cents by month. */
+export const allocateFixedRentalContractByMonth = (
+  totalCents: number,
+  startDate: string,
+  endDate: string,
+  throughDate?: string,
+) => {
+  if (!Number.isSafeInteger(totalCents) || totalCents < 0)
+    throw new Error("Contract total must be non-negative whole cents");
+  const validDay = (value: string) => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return Number.NaN;
+    const milliseconds = utcDay(value);
+    return Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 10) === value
+      ? milliseconds / 86400000 : Number.NaN;
+  };
+  const startDay = validDay(startDate);
+  const rawEndDay = validDay(endDate);
+  const endDay = Math.max(startDay + 1, rawEndDay);
+  const throughDay = throughDate == null ? endDay : validDay(throughDate) + 1;
+  if (!Number.isFinite(startDay) || !Number.isFinite(rawEndDay) || throughDate != null && !Number.isFinite(throughDay))
+    throw new Error("Rental service dates must be valid calendar dates");
+
+  const totalServiceDays = endDay - startDay;
+  const earnedEndDay = Math.min(endDay, throughDay);
+  const allocations = new Map<string, number>();
+  let cursor = startDay;
+  let cumulativeServiceDays = 0;
+  let cumulativeAllocatedCents = 0;
+  while (cursor < earnedEndDay) {
+    const date = new Date(cursor * 86400000);
+    const monthEndDay = Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 1) / 86400000;
+    const segmentEnd = Math.min(earnedEndDay, monthEndDay);
+    cumulativeServiceDays += segmentEnd - cursor;
+    const cumulativeTargetCents = Math.round(totalCents * cumulativeServiceDays / totalServiceDays);
+    allocations.set(monthKeyFromDay(cursor), cumulativeTargetCents - cumulativeAllocatedCents);
+    cumulativeAllocatedCents = cumulativeTargetCents;
+    cursor = segmentEnd;
+  }
+  return allocations;
+};
+
 /** Allocate the total across service-month fractions; residual cents go earliest. */
 export const recognizeRentalRevenueByMonth = (
   totalCents: number,
