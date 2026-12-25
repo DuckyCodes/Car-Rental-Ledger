@@ -733,6 +733,11 @@ test("vehicle economics uses statement balances or clearly labelled estimates an
   assert.equal(row(2).inferredPrincipalReductionCents, null);
   assert.equal(result.principalPaidCents, 0);
   assert.equal(result.forecastLoanPaymentCents, 260_000, "all four dated monthly installments in the forecast window are scheduled");
+  const identifiedWithoutBalance = { ...car(7), loan_original_amount: 0, loan_current_balance: 0, loan_balance_effective_date: null,
+    loan_lender: "Synthetic lender", loan_first_payment_date: "2026-12-18" } as Car;
+  const unknown = calc({ cars: [identifiedWithoutBalance], rentals: [], expenses: [], transactions: [], period: "2026-12", today: "2026-12-23" });
+  assert.equal(unknown.vehicleEconomics[0].loanBalanceCents, null,
+    "a loan identity without original principal or dated statement is not treated as a zero balance");
 });
 
 test("posted loan activity establishes loan identity, adjusts estimate and counts principal and interest once", () => {
@@ -817,14 +822,14 @@ test("linked expense payments spanning periods are recognized on payment dates a
   assert.equal(january.interestExpenseCents, 2_000, "loan ledger interest stays in its own posted transaction period");
 });
 
-test("forecast operating profit excludes financing while after-interest result and cash flow include interest once", () => {
+test("forecast operating profit excludes financing while uncertain after-interest result stays unavailable", () => {
   const financed = { ...car(3), loan_original_amount: 50_000, loan_current_balance: 0,
     loan_lender: "RBC", loan_first_payment_date: "2026-12-25", loan_monthly_payment: 650, loan_annual_interest_rate: 12 };
   const result = calc({ cars: [financed], rentals: [], expenses: [], transactions: [], today: "2026-12-23", period: "2026-12" });
   assert.equal(result.forecastLoanPaymentCents, 65_000);
   assert.equal(result.forecastInterestCents, 50_000);
   assert.equal(result.forecastOperatingProfitCents, 0, "operating profit is before financing costs");
-  assert.equal(result.forecastNetProfitAfterInterestCents, -50_000);
+  assert.equal(result.forecastNetProfitAfterInterestCents, null, "unverified principal balance makes forecast interest uncertain");
   assert.equal(result.forecastCashFlowCents, null, "cash forecast remains unavailable without scheduled receipt dates");
 });
 

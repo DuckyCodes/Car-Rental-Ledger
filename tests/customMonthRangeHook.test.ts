@@ -19,6 +19,7 @@ const car = {
 } as unknown as Car;
 const switchedCar = { ...car, identification: 2, name: "Second assignment car", personal_insurance_monthly: 0,
   loan_original_amount: 0, loan_annual_interest_rate: 0, loan_term_months: 0, loan_start_date: null,
+  loan_lender: "", loan_agreement_reference: "", loan_first_payment_date: null,
   loan_monthly_payment: 0, loan_total_interest: 0 } as unknown as Car;
 
 const rental = {
@@ -194,6 +195,16 @@ test("formal and dated balance evidence remain visible when original principal i
   assert.equal(legacyReport.vehiclePerformanceFor(legacy).loanBalance, 3800);
   assert.match(legacyReport.vehiclePerformanceFor(legacy).loanBalanceSource || "", /Unverified legacy balance/);
   assert.equal(legacyReport.vehicleCostSummary(legacy).loanBalance, 3800);
+
+  const undatedLegacy = { ...incomplete, loan_current_balance: 3800 } as Car;
+  const undatedReport = calculate("2026-12", undefined, {}, [undatedLegacy]);
+  assert.equal(undatedReport.vehiclePerformanceFor(undatedLegacy).loanBalance, 3800);
+  assert.match(undatedReport.vehiclePerformanceFor(undatedLegacy).loanBalanceSource || "", /without effective date/);
+
+  const identifiedWithoutBalance = { ...incomplete, loan_lender: "Synthetic lender", loan_first_payment_date: "2026-12-18" } as Car;
+  const unknownReport = calculate("2026-12", undefined, {}, [identifiedWithoutBalance]);
+  assert.equal(unknownReport.vehiclePerformanceFor(identifiedWithoutBalance).loanBalance, null,
+    "a lender and payment date identify a loan but do not prove a zero balance without principal or dated statement");
 });
 
 test("posted actual loan transactions reduce balance and drive paid principal without double counting forecasts", () => {

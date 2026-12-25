@@ -430,9 +430,11 @@ export function useLedgerCalculations({
       ? { effective_date: c.loan_balance_effective_date, balance_cents: Math.round(num(c.loan_current_balance) * 100) }
       : null;
     const reconciliation = latest && (!legacyBalance || latest.effective_date >= legacyBalance.effective_date) ? latest : legacyBalance;
+    if (!reconciliation && num(c.loan_original_amount) <= 0 && num(c.loan_current_balance) > 0) return num(c.loan_current_balance);
     const hasPostedLoanEvidence = postedLoanTransactionsFor(c, effectiveAsOfDate).length > 0;
     const hasLoanIdentity = Boolean(c.loan_lender?.trim() || c.loan_agreement_reference?.trim() || c.loan_first_payment_date || reconciliation || num(c.loan_original_amount) > 0 && hasPostedLoanEvidence);
-    if (!hasLoanIdentity) return null;
+    if (!hasLoanIdentity) return c.loan_start_date || (vehicleLoanLedgers[c.identification]?.transactions || []).length ? null : 0;
+    if (!reconciliation && num(c.loan_original_amount) <= 0) return null;
     return principalEstimateFromTransactions(c, actualLoanTransactionsFor(c), reconciliation, effectiveAsOfDate);
   };
   const actualLoanBalanceSourceFor = (c: Car, asOfDate = today()) => {
@@ -449,6 +451,7 @@ export function useLedgerCalculations({
       || dashboardTransactions.some((tx) => tx.status === "posted" && tx.source_type === "expense" && tx.vehicle_identification === c.identification && tx.transaction_date > legacyDate && tx.transaction_date <= effectiveAsOfDate && (tx.expense_treatment === "loan_principal" || /principal/i.test(tx.expense_category || "")))
       ? `Estimate from unverified legacy balance · ${legacyDate} · less posted principal`
       : `Unverified legacy balance · ${legacyDate}`;
+    if (num(c.loan_original_amount) <= 0 && num(c.loan_current_balance) > 0) return "Unverified legacy balance without effective date";
     return c.loan_lender?.trim() || c.loan_agreement_reference?.trim() || c.loan_first_payment_date || num(c.loan_original_amount) > 0 && postedLoanTransactionsFor(c, effectiveAsOfDate).length
       ? "Estimate from original principal and posted principal"
       : "Unavailable · no identified loan or statement";
@@ -469,7 +472,13 @@ export function useLedgerCalculations({
     Boolean(c.loan_balance_effective_date && c.loan_balance_effective_date <= asOfDate)
     || (vehicleLoanLedgers[c.identification]?.reconciliations || []).some((row) => row.effective_date <= asOfDate);
   const loanBalanceForCar = (c: Car) => {
-    if (num(c.loan_original_amount) <= 0 && !hasDatedBalanceRecord(c)) return 0;
+    if (num(c.loan_original_amount) <= 0 && !hasDatedBalanceRecord(c)) {
+      if (num(c.loan_current_balance) > 0) return num(c.loan_current_balance);
+      const hasLoanIdentity = Boolean(c.loan_lender?.trim() || c.loan_agreement_reference?.trim() || c.loan_first_payment_date
+        || postedLoanTransactionsFor(c).length);
+      const hasUnverifiedLoanRecord = Boolean(c.loan_start_date || (vehicleLoanLedgers[c.identification]?.transactions || []).length);
+      return hasLoanIdentity || hasUnverifiedLoanRecord ? null : 0;
+    }
     return actualLoanBalanceFor(c);
   };
   const loanBalances = performanceCars.map((car) => isCustomMonthRange ? actualLoanBalanceFor(car, customRangeBounds!.endDate) : loanBalanceForCar(car));

@@ -651,15 +651,17 @@ export function calculateDashboardFinancials(input: {
     const original = Math.max(0, dollarsToCents(car.loan_original_amount));
     const unverifiedCurrentBalance = Math.max(0, dollarsToCents(car.loan_current_balance));
     const hasPostedLoanTransaction = postedLoanTransactions.some((tx) => tx.vehicle_identification === car.identification);
-    const hasFinancingIdentity = Boolean(car.loan_lender?.trim() || car.loan_agreement_reference?.trim() || balanceBasis || unverifiedCurrentBalance > 0 || original > 0 && hasPostedLoanTransaction);
+    const hasFinancingIdentity = Boolean(car.loan_lender?.trim() || car.loan_agreement_reference?.trim() || car.loan_first_payment_date || balanceBasis || unverifiedCurrentBalance > 0 || original > 0 && hasPostedLoanTransaction);
     if (!balanceBasis && !hasFinancingIdentity) return { balance: null, postedPrincipalPaid: null, inferredPrincipalReduction: null, source: "no balance record or identified loan" };
     const postedExpensePrincipal = transactions.filter((tx) => tx.source_type === "expense" && tx.transaction_date <= input.today
       && (tx.expense_treatment === "loan_principal" || /principal/i.test(tx.expense_category || "")) && !linkedLoanExpenseIds.has(tx.source_id));
     const expensePrincipalSinceStatement = postedExpensePrincipal.filter((tx) => tx.vehicle_identification === car.identification && (!balanceBasis || tx.transaction_date > balanceBasis.date))
       .reduce((sum, tx) => sum + Math.max(0, cents(tx.amount_cents)), 0);
-    const balance = Math.max(0, (balanceBasis?.balance ?? (unverifiedCurrentBalance > 0 ? unverifiedCurrentBalance : original)) - principalSinceBasis - expensePrincipalSinceStatement);
     const postedPrincipalPaid = postedLoanTransactions.filter((tx) => tx.vehicle_identification === car.identification).reduce((sum, tx) => sum + Math.max(0, cents(tx.principal_cents)), 0)
       + postedExpensePrincipal.filter((tx) => tx.vehicle_identification === car.identification).reduce((sum, tx) => sum + Math.max(0, cents(tx.amount_cents)), 0);
+    if (!balanceBasis && unverifiedCurrentBalance <= 0 && original <= 0)
+      return { balance: null, balanceKnown: false, postedPrincipalPaid, inferredPrincipalReduction: null, source: "Loan identified; original principal and dated balance missing" };
+    const balance = Math.max(0, (balanceBasis?.balance ?? (unverifiedCurrentBalance > 0 ? unverifiedCurrentBalance : original)) - principalSinceBasis - expensePrincipalSinceStatement);
     const inferredPrincipalReduction = Math.max(0, original - balance - postedPrincipalPaid);
     const hasPostedAfterBasis = Boolean(balanceBasis && postedLoanTransactions.some((tx) => tx.vehicle_identification === car.identification && tx.transaction_date > balanceBasis.date)
       || balanceBasis && postedExpensePrincipal.some((tx) => tx.vehicle_identification === car.identification && tx.transaction_date > balanceBasis.date));
@@ -668,14 +670,14 @@ export function calculateDashboardFinancials(input: {
       : postedPrincipalPaid > 0
       ? "Estimate from original principal less posted principal; no statement on file"
       : "Original principal estimate; no posted principal transactions or statement on file";
-    return { balance, postedPrincipalPaid, inferredPrincipalReduction, source };
+    return { balance, balanceKnown: Boolean(balanceBasis || unverifiedCurrentBalance > 0), postedPrincipalPaid, inferredPrincipalReduction, source };
   };
   const scheduledLoans = selectedCars.map((car) => {
     const amount = Math.max(0, Math.round(Number(car.loan_monthly_payment || 0) * 100));
     const balanceRecord = loanBalanceForCar(car);
     const ledgerHasReconciliation = (loanLedgers[car.identification]?.reconciliations || []).some((row) => row.effective_date <= input.today);
     const hasBalanceEvidence = Boolean(car.loan_balance_effective_date && car.loan_balance_effective_date <= input.today) || ledgerHasReconciliation || balanceRecord.postedPrincipalPaid != null;
-    const balanceUnknown = balanceRecord.balance == null;
+    const balanceUnknown = !balanceRecord.balanceKnown;
     const paidOff = hasBalanceEvidence && balanceRecord.balance === 0;
     const hasMonthlySchedule = Boolean(car.loan_first_payment_date) && String(car.loan_payment_frequency || "Monthly").toLowerCase() === "monthly";
     const dates = monthlyPaymentDates(car, forecastStart, forecastEnd);
