@@ -24,6 +24,10 @@ function Metric({ label, amount, note }: { label: string; amount: string; note?:
 
 export function OverviewMetrics({ context }: { context: PageContext }) {
   const cashData = context.dashboardCashData || { transactions: [], cancelledRentalIds: [] };
+  const expensesWithPaymentRows = new Set((cashData.transactions || [])
+    .filter((transaction: any) => transaction.source_type === "expense")
+    .map((transaction: any) => Number(transaction.source_id)));
+  const expenseRecordsWithoutPaymentCount = context.expenses.filter((expense: any) => !expensesWithPaymentRows.has(Number(expense.identification))).length;
   const report = calculateDashboardFinancials({
     cars: context.cars, rentals: context.rentals, expenses: context.expenses,
     vehicleLoanLedgers: context.vehicleFinancingLedgers || {},
@@ -109,7 +113,7 @@ export function OverviewMetrics({ context }: { context: PageContext }) {
     </section>
 
     <section className="panel financial-section">
-      <div className="panel-heading"><div><h3>Profit &amp; loss</h3><p>Accrual and effective-dated policy view by service / incurred date · scheduled payments are not treated as paid; loan principal is excluded from profit</p></div></div>
+      <div className="panel-heading"><div><h3>Management P&amp;L estimate</h3><p>Service / incurred-date estimate. It includes estimated service revenue and may include unposted legacy expense rows or insurance planning assumptions. Accounting shows the posted-book P&amp;L separately. Scheduled payments are not treated as paid; loan principal is excluded from profit.</p></div></div>
       <div className="financial-lines">
         <div><strong>Revenue</strong><span>Earned rental revenue</span><b>{dollars(report.earnedCents)}</b><span>Other rental income</span><b>{dollars(report.otherRentalIncomeCents)}</b><span>Total earned revenue</span><b>{dollars(report.earnedCents + report.otherRentalIncomeCents)}</b></div>
         <div><strong>Operating expenses</strong><span>Gross insurance, including recorded costs and planning estimates</span><b>{dollars(report.expenseGroupsCents.insurance)}</b><span>Contractual renter-covered insurance (credit, not necessarily received)</span><b>−{dollars(report.insuranceReimbursementsCents)}</b><span>Maintenance and repairs</span><b>{dollars(report.expenseGroupsCents.maintenance)}</b><span>Cleaning</span><b>{dollars(report.expenseGroupsCents.cleaning)}</b><span>Charging</span><b>{dollars(report.expenseGroupsCents.charging)}</b><span>Licensing and registration</span><b>{dollars(report.expenseGroupsCents.licensing)}</b><span>Other operating expenses</span><b>{dollars(Math.max(0, report.operatingExpensesGrossCents - Object.values(report.expenseGroupsCents).reduce((a: number, b: number) => a + b, 0)))}</b><span>Total operating expenses (net of contractual coverage)</span><b>{dollars(report.operatingExpenseCents)}</b></div>
@@ -119,7 +123,7 @@ export function OverviewMetrics({ context }: { context: PageContext }) {
     </section>
 
     <section className="panel financial-section">
-      <div className="panel-heading"><div><h3>Cash flow · actual posted transactions</h3><p>{selectedVehicle ? "Rental receipts and deposits are analytically allocated by contract segment for this vehicle view, not attributed to the vehicle in the original cash record." : "Deposits are shown as cash received but excluded from earned rental revenue."}</p></div></div>
+      <div className="panel-heading"><div><h3>Recorded cash movement · posted transactions</h3><p>{selectedVehicle ? "Rental receipts and deposits are analytically allocated by contract segment for this vehicle view, not attributed to the vehicle in the original cash record." : "Deposits are shown as cash received but excluded from earned rental revenue."} This is ledger-recorded movement and is not bank-reconciled. Across active expense records, {expenseRecordsWithoutPaymentCount} have no linked payment row. Payment status is unknown, so $0 posted payments does not mean actual expenses were $0 or that the amounts are unpaid.</p></div></div>
       <div className="financial-lines"><div><strong>Inflows</strong><span>Rental payments received (net refunds)</span><b>{dollarsOrUnavailable(report.rentalCollected)}</b><span>Insurance reimbursements received</span><b>{dollars(report.insuranceReceipts)}</b><span>Security deposits received (net refunds)</span><b>{dollarsOrUnavailable(report.deposits)}</b><span>Other journaled cash inflows / (outflows)</span><b>{dollars(report.otherCashFlowCents)}</b></div><div><strong>Outflows</strong><span>Operating expense payments</span><b>{dollars(report.operatingPaidCents)}</b><span>Loan interest paid</span><b>{dollars(report.interestPaidCents)}</b><span>Loan principal paid</span><b>{dollars(report.principalPaidCents)}</b><span>Other financing payments</span><b>{dollars(report.otherFinancingPaidCents)}</b><span>Capital purchases</span><b>{dollars(report.capitalPaidCents)}</b><span>Net cash flow</span><b>{dollarsOrUnavailable(report.netCashFlowCents)}</b></div></div>
     </section>
 

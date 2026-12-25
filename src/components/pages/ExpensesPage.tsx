@@ -134,6 +134,25 @@ export function ExpensesPage({ context }: { context: PageContext }) {
     totalVehicleKilometres,
     depreciationDescription,
   } = context;
+  const paymentRowsByExpenseId = new Map<number, any[]>();
+  const cashTransactions = context.dashboardCashData?.transactions || [];
+  for (const transaction of cashTransactions) {
+    if (transaction.source_type !== "expense") continue;
+    const id = Number(transaction.source_id);
+    paymentRowsByExpenseId.set(id, [...(paymentRowsByExpenseId.get(id) || []), transaction]);
+  }
+  const paymentStatusForExpense = (identification: number) => {
+    const rows = paymentRowsByExpenseId.get(identification) || [];
+    if (!rows.length) return "No payment record · status unknown";
+    const postedCents = rows.filter((row) => row.status === "posted").reduce((sum, row) => sum + Number(row.amount_cents || 0), 0);
+    if (postedCents > 0) return `Posted payments ${money(postedCents / 100)}`;
+    if (rows.some((row) => row.status === "pending")) return "Payment pending";
+    return "No posted payment · status unknown";
+  };
+  const visibleExpenseIds = new Set(visibleExpenses.map((expense) => expense.identification));
+  const postedBusinessPaymentCents = cashTransactions.filter((transaction: any) =>
+    transaction.source_type === "expense" && transaction.status === "posted" && transaction.funding_source === "business_account" && visibleExpenseIds.has(Number(transaction.source_id)),
+  ).reduce((sum: number, transaction: any) => sum + Number(transaction.amount_cents || 0), 0);
   const loadArchivedExpenses = async () => {
     setArchivedExpensesError("");
     setArchivedExpensesLoaded(false);
@@ -232,7 +251,7 @@ export function ExpensesPage({ context }: { context: PageContext }) {
       <div className="toolbar">
         <div>
           <h2>Expense ledger</h2>
-          <p>Separate cash outflow from accounting-style operating costs.</p>
+          <p>Expense records describe costs; payment records establish cash outflow. A missing payment record leaves payment status unknown.</p>
         </div>
         <button className="secondary" onClick={() => openNew("expense")}>
           <Plus size={16} /> Add expense
@@ -306,13 +325,17 @@ export function ExpensesPage({ context }: { context: PageContext }) {
           <strong>{visibleExpenses.length}</strong>
         </div>
         <div>
-          <span>Net cash outflow</span>
+          <span>Recorded expense amount</span>
           <strong>
             {money(visibleExpenses.reduce((s, e) => s + (e.category === "Reimbursement — insurance received" ? -1 : 1) * Math.abs(num(e.amount)), 0))}
           </strong>
         </div>
         <div>
-          <span>Insurance money received</span>
+          <span>Posted business-account payments for visible records</span>
+          <strong>{money(postedBusinessPaymentCents / 100)}</strong>
+        </div>
+        <div>
+          <span>Recorded insurance reimbursement amounts</span>
           <strong>
             {money(
               visibleExpenses
@@ -345,6 +368,7 @@ export function ExpensesPage({ context }: { context: PageContext }) {
               <th>Expense</th>
               <th>Vehicle / rental</th>
               <th>Treatment</th>
+              <th>Payment record</th>
               <th>Receipt</th>
               <th>Amount</th>
               <th />
@@ -380,6 +404,7 @@ export function ExpensesPage({ context }: { context: PageContext }) {
                         : "Operating cost"}
                   </span>
                 </td>
+                <td>{paymentStatusForExpense(e.identification)}</td>
                 <td>
                   {e.receipt_path ? (
                     <a

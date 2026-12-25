@@ -472,6 +472,8 @@ app.get('/api/accounting/summary', (req,res) => {
   const totals = Object.fromEntries(balances.map((row) => [row.code, Number(row.debits_cents)-Number(row.credits_cents)]));
   const amount = (code:string) => totals[code] || 0;
   const reviewCount = (db.prepare("SELECT COUNT(*) AS count FROM accounting_review_flags WHERE status='open'").get() as any).count;
+  const expenseRecordsWithoutPaymentCount = Number((db.prepare(`SELECT COUNT(*) AS count FROM expenses e
+    WHERE e.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM expense_payments ep WHERE ep.expense_identification=e.identification)`).get() as any).count);
   const cashAccounts = db.prepare("SELECT COUNT(*) AS count FROM financial_accounts WHERE entity_identification=? AND active=1 AND reconciliation_status!='reconciled'").get(entityId) as any;
   res.json({
     entity_identification:entityId,from,to,accounts:balances.map((row) => ({...row,balance_cents:row.normal_balance==='debit'?Number(row.debits_cents)-Number(row.credits_cents):Number(row.credits_cents)-Number(row.debits_cents)})),
@@ -480,6 +482,7 @@ app.get('/api/accounting/summary', (req,res) => {
     shareholder_loan_balance_cents:-amount('2400'),shareholder_payable_cents:-amount('2410'),shareholder_receivable_cents:amount('2420'),
     rental_revenue_earned_cents:-amount('4000'),other_revenue_cents:-amount('4100'),operating_expenses_cents:amount('5000'),
     interest_expense_cents:amount('6100'),depreciation_expense_cents:amount('6200'),open_review_count:reviewCount,
+    expense_records_without_payment_count:expenseRecordsWithoutPaymentCount,
     cash_reconciliation_required:Number(cashAccounts.count)>0,
   });
 });

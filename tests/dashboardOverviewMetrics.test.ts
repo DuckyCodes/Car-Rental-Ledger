@@ -20,12 +20,16 @@ test("vehicle economics renders the calculated net result instead of an undefine
       loan_total_interest: 0, notes: "",
     };
     const html = renderToStaticMarkup(React.createElement(OverviewMetrics, { context: {
-      cars: [vehicle], rentals: [], expenses: [], valuations: [], monthRentals: [], visibleExpenses: [],
+      cars: [vehicle], rentals: [], expenses: [{ identification: 12, vehicle_identification: 1, rental_identification: null,
+        date: "2026-12-20", incurred_date: "2026-12-20", category: "Supplies", description: "Synthetic expense",
+        amount: 20, treatment: "operating", recurring_monthly: 0 }], valuations: [], monthRentals: [], visibleExpenses: [],
       expensesFor: () => [], today: () => "2026-12-25", month: "2026-12", allTimeBasis: "through-today",
       vehicleFilter: "all", vehicleFinancingLedgers: {}, dashboardCashData: { transactions: [], cancelledRentalIds: [] },
       availabilityBlocks: [], rentalRevenue: () => 0,
     } as any }));
     assert.match(html, /Net result after interest and depreciation \(estimate\)/);
+    assert.match(html, /Management P&amp;L estimate/);
+    assert.match(html, /1 have no linked payment row/);
     assert.match(html, /\$0\.00/);
     assert.doesNotMatch(html, /NaN/);
   } finally {
