@@ -458,7 +458,7 @@ export function calculateDashboardFinancials(input: {
     : t.vehicle_identification == null || carIds.has(t.vehicle_identification))).reduce((sum, t) => sum + cents(t.amount_cents), 0);
 
   const accrued = expenses.filter((e) => inPeriod(e.incurred_date || e.date));
-  const policyBackedInsurance = new Map<number, { grossCents: number; renterCoveredCents: number; financingCents: number }>();
+  const periodInsurance = new Map<number, { grossCents: number; renterCoveredCents: number; financingCents: number }>();
   const insurancePolicyReviewNotes = new Set<string>();
   const periodStart = bounds.start;
   const periodEnd = dateAt(utc(bounds.dayLimit) - dayMs);
@@ -470,9 +470,12 @@ export function calculateDashboardFinancials(input: {
     let grossCents = 0, renterCoveredCents = 0, financingCents = 0;
     const recordPolicyMonth = (startDate: string, endDate: string) => {
       const breakdown = input.insuranceBreakdownForDateRange!(car, startDate, endDate);
-      grossCents += dollarsToCents(Number((breakdown as any).policyBackedGross || 0));
-      renterCoveredCents += dollarsToCents(Number((breakdown as any).policyBackedRenterCovered || 0));
-      financingCents += dollarsToCents(Number(breakdown.policyBackedFinancingCost || 0));
+      // The all-time P&L is historical actual/recorded insurance. Planning defaults
+      // belong in a selected-period estimate and forecasts, not invented past costs.
+      const allTimeActual = input.period === "all";
+      grossCents += dollarsToCents(Number(allTimeActual ? (breakdown as any).policyBackedGross || 0 : breakdown.gross || 0));
+      renterCoveredCents += dollarsToCents(Number(allTimeActual ? (breakdown as any).recordedRenterCovered || 0 : breakdown.renterCovered || 0));
+      financingCents += dollarsToCents(Number(allTimeActual ? (breakdown as any).policyBackedFinancingCost || 0 : breakdown.pdProtectFinancingCost || 0));
       if (breakdown.provisional) insurancePolicyReviewNotes.add("A vehicle-specific insurance premium is provisional and remains an estimate pending policy verification.");
       for (const note of breakdown.reviewNotes || []) insurancePolicyReviewNotes.add(note);
     };
@@ -490,7 +493,7 @@ export function calculateDashboardFinancials(input: {
     } else if (bounds.dayLimit > bounds.start) {
       recordPolicyMonth(bounds.start, dateAt(utc(bounds.dayLimit) - dayMs));
     }
-    policyBackedInsurance.set(car.identification, { grossCents, renterCoveredCents, financingCents });
+    periodInsurance.set(car.identification, { grossCents, renterCoveredCents, financingCents });
   }
   const recurringInsuranceByVehicle = new Map<number | null, number>();
   for (const expense of insuranceExpenses.filter((row) => Boolean(row.recurring_monthly))) {
@@ -520,12 +523,14 @@ export function calculateDashboardFinancials(input: {
     }
     recurringInsuranceByVehicle.set(vehicleId, (recurringInsuranceByVehicle.get(vehicleId) || 0) + Math.round(accruedCents));
   }
-  const recurringInsuranceCents = [...recurringInsuranceByVehicle.values()].reduce((sum, amount) => sum + amount, 0);
+  const recurringInsuranceCents = input.insuranceBreakdownForDateRange && input.period !== "all"
+    ? 0
+    : [...recurringInsuranceByVehicle.values()].reduce((sum, amount) => sum + amount, 0);
   const operatingAccrued = accrued.filter((e) => !isPrincipal(e) && !isCapital(e) && !isReimbursement(e) && !isInterest(e) && !isUnsplitFinance(e)
-    && !(Boolean(e.recurring_monthly) && isInsuranceExpense(e)));
-  const policyGrossCents = [...policyBackedInsurance.values()].reduce((sum, item) => sum + item.grossCents, 0);
-  const policyCoveredCents = [...policyBackedInsurance.values()].reduce((sum, item) => sum + item.renterCoveredCents, 0);
-  const policyFinancingCents = [...policyBackedInsurance.values()].reduce((sum, item) => sum + item.financingCents, 0);
+    && !(isInsuranceExpense(e) && (Boolean(e.recurring_monthly) || Boolean(input.insuranceBreakdownForDateRange && input.period !== "all"))));
+  const policyGrossCents = [...periodInsurance.values()].reduce((sum, item) => sum + item.grossCents, 0);
+  const policyCoveredCents = [...periodInsurance.values()].reduce((sum, item) => sum + item.renterCoveredCents, 0);
+  const policyFinancingCents = [...periodInsurance.values()].reduce((sum, item) => sum + item.financingCents, 0);
   const operatingExpensesGrossCents = operatingAccrued.reduce((sum, e) => sum + expenseAmount(e), 0) + recurringInsuranceCents + policyGrossCents;
   const unclassifiedFinanceCents = accrued.filter((e) => isUnsplitFinance(e) && !linkedLoanExpenseIds.has(e.identification)).reduce((sum, e) => sum + expenseAmount(e), 0);
   const insuranceReimbursementsCents = accrued.filter(isReimbursement).reduce((sum, e) => sum + expenseAmount(e), 0) + policyCoveredCents;
@@ -765,9 +770,12 @@ export function calculateDashboardFinancials(input: {
       const revenueCents = carRentals.reduce((s, r) => s + earnedForPeriod(r), 0);
       const monthlyRevenueCents = carRentals.filter((r) => r.rental_type === "monthly").reduce((s, r) => s + earnedForPeriod(r), 0);
       const shortTermRevenueCents = carRentals.filter((r) => r.rental_type !== "monthly").reduce((s, r) => s + earnedForPeriod(r), 0);
-      const policyInsurance = policyBackedInsurance.get(car.identification) || { grossCents: 0, renterCoveredCents: 0, financingCents: 0 };
-      const expensesCents = carExpenses.filter((e) => !(Boolean(e.recurring_monthly) && isInsuranceExpense(e)) && !isPrincipal(e) && !isCapital(e) && !isReimbursement(e) && !isInterest(e) && !isUnsplitFinance(e)).reduce((s, e) => s + expenseAmount(e), 0)
-        + (recurringInsuranceByVehicle.get(car.identification) || 0) + policyInsurance.grossCents - policyInsurance.renterCoveredCents;
+      const policyInsurance = periodInsurance.get(car.identification) || { grossCents: 0, renterCoveredCents: 0, financingCents: 0 };
+      const carRecurringInsuranceCents = input.insuranceBreakdownForDateRange && input.period !== "all"
+        ? 0
+        : recurringInsuranceByVehicle.get(car.identification) || 0;
+      const expensesCents = carExpenses.filter((e) => !(isInsuranceExpense(e) && (Boolean(e.recurring_monthly) || Boolean(input.insuranceBreakdownForDateRange && input.period !== "all"))) && !isPrincipal(e) && !isCapital(e) && !isReimbursement(e) && !isInterest(e) && !isUnsplitFinance(e)).reduce((s, e) => s + expenseAmount(e), 0)
+        + carRecurringInsuranceCents + policyInsurance.grossCents - policyInsurance.renterCoveredCents;
       const reimbursementsCents = carExpenses.filter(isReimbursement).reduce((s, e) => s + expenseAmount(e), 0);
       const carPostedLoanTransactions = periodLoanTransactions.filter((tx) => tx.vehicle_identification === car.identification);
       const interestCents = carExpenses.filter((e) => isInterest(e) && !linkedLoanExpenseIds.has(e.identification)).reduce((s, e) => s + expenseAmount(e), 0)

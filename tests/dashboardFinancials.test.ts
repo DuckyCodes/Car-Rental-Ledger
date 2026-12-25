@@ -379,6 +379,41 @@ test("30-day forecast includes configured vehicle insurance once across a month 
   assert.equal(fleet.forecastCashFlowCents, null, "earned service revenue is not presented as forecast cash receipts");
 });
 
+test("dashboard P&L uses complete insurance breakdown and renter coverage without duplicating expense rows", () => {
+  const vehicle = car(1);
+  const premiums = [
+    { vehicle_identification: 1, coverage_type: "regular" as const, effective_start: "2026-12-01", effective_end: null, actual_monthly_premium_cents: 10_000 },
+    { vehicle_identification: 1, coverage_type: "pd_protect" as const, effective_start: "2026-12-01", effective_end: null,
+      actual_monthly_premium_cents: 7_805, monthly_installment_cents: 7_805 },
+  ];
+  const coverage = [{ vehicle_identification: 1, period_start: "2026-12-01", period_end: "2026-12-31", responsibility: "renter", amount_cents: 10_000 }];
+  const expenses = [expense({ identification: 70, vehicle_identification: 1, category: "Insurance", amount: 100, recurring_monthly: 1 })];
+  const result = calc({ cars: [vehicle], rentals: [], expenses, period: "2026-12", today: "2026-12-31", insurancePremiums: premiums,
+    insuranceBreakdownForDateRange: (selectedCar, startDate, endDate) => insuranceBreakdownForDateRange({ car: selectedCar, startDate, endDate, premiums, records: coverage, expenses }) });
+
+  assert.equal(result.expenseGroupsCents.insurance, 17_805, "regular and PD Protect gross costs are both included once");
+  assert.equal(result.insuranceReimbursementsCents, 10_000, "renter coverage is shown as a contractual credit, not cash");
+  assert.equal(result.operatingExpenseCents, 7_805, "owner insurance cost remains after coverage");
+  assert.equal(result.vehicleEconomics[0].netOperatingResultCents, -7_805, "vehicle result uses net insurance cost");
+});
+
+test("recurring insurance is counted once in vehicle economics and recorded renter coverage stays in all-time P&L", () => {
+  const recurring = expense({ identification: 71, vehicle_identification: 1, category: "Insurance", amount: 100,
+    recurring_monthly: 1, recurring_start_date: "2026-12-01", recurring_end_date: "2026-12-31" });
+  const oneTime = expense({ identification: 72, vehicle_identification: 1, category: "Insurance", amount: 25, date: "2026-12-20", incurred_date: "2026-12-20" });
+  const coverage = [{ vehicle_identification: 1, period_start: "2026-12-01", period_end: "2026-12-31", responsibility: "renter", amount_cents: 10_000 }];
+  const expenses = [recurring, oneTime];
+  const selectedPeriod = calc({ cars: [car(1)], rentals: [], expenses, period: "2026-12", today: "2026-12-31",
+    insuranceBreakdownForDateRange: (selectedCar, startDate, endDate) => insuranceBreakdownForDateRange({ car: selectedCar, startDate, endDate, records: coverage, expenses }) });
+  assert.equal(selectedPeriod.operatingExpensesGrossCents, 20_305, "recurring and one-time recorded insurance plus PD Protect planning fallback are each included once");
+  assert.equal(selectedPeriod.vehicleEconomics[0].netOperatingResultCents, -10_305, "vehicle result applies renter coverage once and does not duplicate the insurance records");
+
+  const allTime = calc({ cars: [car(1)], rentals: [], expenses, period: "all", today: "2026-12-31",
+    insuranceBreakdownForDateRange: (selectedCar, startDate, endDate) => insuranceBreakdownForDateRange({ car: selectedCar, startDate, endDate, records: coverage, expenses }) });
+  assert.equal(allTime.operatingExpensesGrossCents, 12_500, "all-time costs use recorded recurring and one-time insurance without retroactively adding planning defaults");
+  assert.equal(allTime.insuranceReimbursementsCents, 10_000, "all-time contractual coverage offsets only recorded regular insurance costs");
+});
+
 test("forecast operating expense excludes debt and capital records and respects recurring start/end dates", () => {
   const expenses = [
     expense({ identification: 31, category: "Finance payment — principal", treatment: "loan_principal", amount: 500, recurring_monthly: 1 }),
@@ -587,9 +622,9 @@ test("effective-dated PD Protect replaces its matching monthly estimate in accru
       expenses: [scheduledEstimate],
     }),
   });
-  assert.equal(result.expenseGroupsCents.insurance, 2_693, "only the policy premium accrual for Dec 18–31 is included");
+  assert.equal(result.expenseGroupsCents.insurance, 40_755, "the planning fallback applies before the policy effective date, then policy premium accrual replaces it");
   assert.equal(result.interestExpenseCents, 680, "policy financing cost is separate from insurance premium expense");
-  assert.equal(result.operatingExpenseCents, 2_693);
+  assert.equal(result.operatingExpenseCents, 40_755);
   assert.equal(result.forecastInsuranceScheduledCashCents, 7_278, "the 30-day forecast prorates the scheduled installment by January calendar days");
   assert.equal(result.operatingPaidCents, 0, "without a payment transaction, the installment is not actual paid cash");
 });

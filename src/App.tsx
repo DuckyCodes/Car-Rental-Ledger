@@ -511,6 +511,7 @@ function App() {
     isManualInterestEntry,
     insuranceCostForMonth,
     insuranceCostForSelectedPeriod,
+    insuranceBreakdownForDateRange,
     insuranceBreakdownForMonth,
     insuranceGrossCostForMonth,
     renterCoveredInsuranceForMonth,

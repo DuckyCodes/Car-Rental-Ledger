@@ -49,6 +49,7 @@ export type MonthlyInsuranceBreakdown = {
   pdProtectScheduledCash: number;
   policyBackedGross: number;
   policyBackedRenterCovered: number;
+  recordedRenterCovered: number;
   policyBackedFinancingCost: number;
   gross: number;
   renterCovered: number;
@@ -133,9 +134,12 @@ export function insuranceBreakdownForDateRange(input: {
   let pdProtectScheduledCash = 0;
   let policyBackedGross = 0;
   let policyBackedRenterCovered = 0;
+  let recordedRenterCovered = 0;
   let policyBackedFinancingCost = 0;
   let renterCovered = 0;
   let provisional = false;
+  let usedDefaultRegularInsurance = false;
+  let usedDefaultPdProtect = false;
   let regularSource: MonthlyInsuranceBreakdown["regularSource"] = "default";
   const vehicleExpenses = (input.expenses || []).filter((expense) => Number(expense.vehicle_identification) === car.identification);
   const vehiclePremiums = (input.premiums || []).filter((premium) => Number(premium.vehicle_identification) === car.identification);
@@ -147,6 +151,7 @@ export function insuranceBreakdownForDateRange(input: {
     const daysThisMonth = daysInMonth(month);
     let policyRegularGrossForDate = 0;
     let policyBackedGrossForDate = 0;
+    let recordedRegularGrossForDate = 0;
     const activePremiums = vehiclePremiums
       .filter((row) => !row.coverage_type || row.coverage_type === "regular")
       .filter((row) => row.effective_start <= date && (!row.effective_end || row.effective_end >= date))
@@ -172,6 +177,7 @@ export function insuranceBreakdownForDateRange(input: {
     if (activePremiums.length) {
       const chosen = activePremiums[0];
       policyRegularGrossForDate = Number(chosen.actual_monthly_premium_cents || 0) / 100 / daysThisMonth;
+      recordedRegularGrossForDate = policyRegularGrossForDate;
       regularGross += policyRegularGrossForDate;
       policyBackedGrossForDate += policyRegularGrossForDate;
       regularSource = "policy";
@@ -181,12 +187,14 @@ export function insuranceBreakdownForDateRange(input: {
     } else if (regularExpenses.length) {
       const recurringAmounts = regularExpenses.filter((expense) => expense.recurring_monthly).map(amountDollars);
       const oneTimeAmounts = regularExpenses.filter((expense) => !expense.recurring_monthly).map(amountDollars);
-      regularGross += recurringAmounts.reduce((sum, amount) => sum + amount / daysThisMonth, 0) + oneTimeAmounts.reduce((sum, amount) => sum + amount, 0);
+      recordedRegularGrossForDate = recurringAmounts.reduce((sum, amount) => sum + amount / daysThisMonth, 0) + oneTimeAmounts.reduce((sum, amount) => sum + amount, 0);
+      regularGross += recordedRegularGrossForDate;
       regularSource = "expense";
     } else if (!car.purchase_date || date >= car.purchase_date) {
       const vehicleMonthly = Number(car.personal_insurance_monthly) > 0 ? Number(car.personal_insurance_monthly) : DEFAULT_REGULAR_INSURANCE_MONTHLY;
       regularGross += vehicleMonthly / daysThisMonth;
       regularSource = Number(car.personal_insurance_monthly) > 0 ? "vehicle" : "default";
+      if (regularSource === "default") usedDefaultRegularInsurance = true;
     }
 
     if (activePdPremiums.length) {
@@ -214,6 +222,7 @@ export function insuranceBreakdownForDateRange(input: {
       pdProtectGross += recurringAmounts.reduce((sum, amount) => sum + amount / daysThisMonth, 0) + oneTimeAmounts.reduce((sum, amount) => sum + amount, 0);
     } else if (!car.purchase_date || date >= car.purchase_date) {
       pdProtectGross += DEFAULT_PD_PROTECT_MONTHLY / daysThisMonth;
+      usedDefaultPdProtect = true;
     }
 
     const activeCoverageRecords = vehicleRecords.filter((record) => record.period_start <= date && record.period_end >= date);
@@ -230,6 +239,7 @@ export function insuranceBreakdownForDateRange(input: {
     // A renter/direct record represents only its recorded period amount. Do not
     // silently extend one payment across the full premium or a longer period.
     renterCovered += directOrContractualCoverage;
+    recordedRenterCovered += Math.min(recordedRegularGrossForDate, directOrContractualCoverage);
     policyBackedGross += policyBackedGrossForDate;
     policyBackedRenterCovered += Math.min(policyRegularGrossForDate, directOrContractualCoverage);
   }
@@ -240,10 +250,19 @@ export function insuranceBreakdownForDateRange(input: {
   pdProtectScheduledCash = roundMoney(pdProtectScheduledCash);
   policyBackedGross = roundMoney(policyBackedGross);
   policyBackedRenterCovered = roundMoney(policyBackedRenterCovered);
+  recordedRenterCovered = roundMoney(recordedRenterCovered);
   policyBackedFinancingCost = roundMoney(policyBackedFinancingCost);
   const gross = roundMoney(regularGross + pdProtectGross);
   const covered = roundMoney(Math.min(regularGross, renterCovered));
-  return { regularGross, pdProtectGross, pdProtectFinancingCost, pdProtectScheduledCash, policyBackedGross, policyBackedRenterCovered, policyBackedFinancingCost, gross, renterCovered: covered, netBusiness: Math.max(0, roundMoney(gross - covered)), provisional, regularSource, reviewNotes: [...reviewNotes] };
+  if (usedDefaultRegularInsurance) {
+    provisional = true;
+    reviewNotes.add("The regular insurance total includes the $337.82/month planning fallback for days without a verified vehicle premium or recorded insurance expense. It is not a confirmed historical payment.");
+  }
+  if (usedDefaultPdProtect) {
+    provisional = true;
+    reviewNotes.add("The PD Protect total includes the $78.05/month planning fallback where no effective vehicle policy or expense is recorded. It is not a confirmed historical payment.");
+  }
+  return { regularGross, pdProtectGross, pdProtectFinancingCost, pdProtectScheduledCash, policyBackedGross, policyBackedRenterCovered, recordedRenterCovered, policyBackedFinancingCost, gross, renterCovered: covered, netBusiness: Math.max(0, roundMoney(gross - covered)), provisional, regularSource, reviewNotes: [...reviewNotes] };
 }
 
 export function monthlyInsuranceBreakdown(input: {
