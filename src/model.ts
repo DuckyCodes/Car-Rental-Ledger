@@ -1,3 +1,5 @@
+import { dateInTimeZone } from "./businessDate";
+
 export type DepreciationModel = "mileage" | "declining_balance";
 export type Car = {
   identification: number;
@@ -21,6 +23,8 @@ export type Car = {
   loan_annual_interest_rate: number;
   loan_term_months: number;
   loan_start_date: string | null;
+  loan_first_payment_date?: string | null;
+  loan_payment_frequency?: string | null;
   loan_current_balance: number;
   loan_balance_effective_date: string | null;
   loan_monthly_payment: number;
@@ -208,7 +212,7 @@ export type Tab =
   | "Accounting"
   | "Hypotheticals";
 export const API = "/api";
-export const today = () => new Date().toISOString().slice(0, 10);
+export const today = () => dateInTimeZone(new Date());
 export const money = (n: number) =>
   new Intl.NumberFormat("en-CA", {
     style: "currency",

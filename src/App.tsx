@@ -64,7 +64,7 @@ function App() {
   const [insuranceRecords, setInsuranceRecords] = useState<any[]>([]);
   const [insuranceReimbursementTransactions, setInsuranceReimbursementTransactions] = useState<any[]>([]);
   const [insuranceCashPayments, setInsuranceCashPayments] = useState<any[]>([]);
-  const [dashboardCashData, setDashboardCashData] = useState<{ transactions: any[]; cancelledRentalIds: number[]; recognizedRentalRevenue: any[]; otherCashFlows: any[] }>({ transactions: [], cancelledRentalIds: [], recognizedRentalRevenue: [], otherCashFlows: [] });
+  const [dashboardCashData, setDashboardCashData] = useState<{ transactions: any[]; cancelledRentalIds: number[]; recognizedRentalRevenue: any[]; switchPriceTerms: any[]; otherCashFlows: any[] }>({ transactions: [], cancelledRentalIds: [], recognizedRentalRevenue: [], switchPriceTerms: [], otherCashFlows: [] });
   const [valuations, setValuations] = useState<Valuation[]>([]);
   const [availabilityBlocks, setAvailabilityBlocks] = useState<FleetAvailabilityBlock[]>([]);
   const [entities, setEntities] = useState<AccountingEntity[]>([]);
@@ -208,7 +208,7 @@ function App() {
         api<any[]>("/insurance-records"),
         api<any[]>("/insurance-reimbursement-transactions"),
         api<any[]>("/insurance-cash-payments"),
-        api<{ transactions: any[]; cancelledRentalIds: number[]; recognizedRentalRevenue: any[]; otherCashFlows: any[] }>("/dashboard/cash-transactions"),
+        api<{ transactions: any[]; cancelledRentalIds: number[]; recognizedRentalRevenue: any[]; switchPriceTerms: any[]; otherCashFlows: any[] }>("/dashboard/cash-transactions"),
         api<FleetAvailabilityBlock[]>("/availability-blocks"),
       ]);
       setCars(c);

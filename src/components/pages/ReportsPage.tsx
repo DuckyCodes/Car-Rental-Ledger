@@ -196,6 +196,7 @@ export function ReportsPage({ context }: { context: PageContext }) {
     expenses,
     transactions: Array.isArray(dashboardCashData?.transactions) ? dashboardCashData.transactions : [],
     recognizedRentalRevenue: dashboardCashData?.recognizedRentalRevenue || [],
+    switchPriceTerms: dashboardCashData?.switchPriceTerms || [],
     otherCashFlows: dashboardCashData?.otherCashFlows || [],
     availabilityBlocks: context.availabilityBlocks || [],
     cancelledRentalIds: dashboardCashData?.cancelledRentalIds || [],

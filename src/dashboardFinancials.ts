@@ -1,5 +1,6 @@
 import type { Car, Expense, FleetAvailabilityBlock, Rental } from "./model";
 import { isInsuranceExpense, rentalAssignmentSegments } from "./financialCalculations";
+import { assignmentDays } from "./rentalAssignments";
 import { unavailableVehicleDays } from "./availabilityAccounting";
 
 export type DashboardTransaction = {
@@ -14,7 +15,15 @@ export type DashboardTransaction = {
   expense_category?: string;
   expense_treatment?: string;
 };
-export type RecognizedRentalRevenue = { rental_identification: number; vehicle_identification: number; month: string; revenue_cents: number };
+export type RecognizedRentalRevenue = { rental_identification: number; vehicle_identification: number; month: string; revenue_cents: number; posted_through_date?: string };
+export type RentalSwitchPriceTerm = {
+  rental_identification: number;
+  switch_date: string;
+  original_vehicle_identification: number;
+  replacement_vehicle_identification: number;
+  original_segment_subtotal_cents: number;
+  replacement_segment_subtotal_cents: number;
+};
 
 const dayMs = 86_400_000;
 const utc = (date: string) => Date.parse(`${date}T00:00:00Z`);
@@ -50,6 +59,29 @@ const isFinance = (expense: Expense) => /finance|loan/i.test(expense.category ||
 const isUnsplitFinance = (expense: Expense) => isFinance(expense) && !isPrincipal(expense) && !isInterest(expense);
 const isUnsplitFinanceTransaction = (transaction: DashboardTransaction) => /finance|loan/i.test(transaction.expense_category || "") && !/principal|interest/i.test(transaction.expense_category || "") && transaction.expense_treatment !== "loan_principal";
 const isCancelled = (rental: Rental, cancelled: Set<number>) => cancelled.has(rental.identification);
+const monthlyPaymentDates = (car: Car, start: string, end: string) => {
+  const firstDate = String(car.loan_first_payment_date || "");
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(firstDate) || String(car.loan_payment_frequency || "Monthly").toLowerCase() !== "monthly") return [];
+  const first = new Date(`${firstDate}T00:00:00Z`);
+  const dueDay = first.getUTCDate();
+  const dates: string[] = [];
+  const firstMonth = first.getUTCFullYear() * 12 + first.getUTCMonth();
+  const startDate = new Date(`${start}T00:00:00Z`);
+  const startMonth = startDate.getUTCFullYear() * 12 + startDate.getUTCMonth();
+  const initialOffset = Math.max(0, startMonth - firstMonth - 1);
+  for (let index = 0; index < 36; index++) {
+    const offset = initialOffset + index;
+    const absoluteMonth = first.getUTCFullYear() * 12 + first.getUTCMonth() + offset;
+    const year = Math.floor(absoluteMonth / 12);
+    const month = absoluteMonth % 12;
+    const lastDay = new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
+    const date = `${year}-${String(month + 1).padStart(2, "0")}-${String(Math.min(dueDay, lastDay)).padStart(2, "0")}`;
+    if (date < firstDate) continue;
+    if (date >= start && date < end) dates.push(date);
+    if (date >= end) break;
+  }
+  return dates;
+};
 
 /**
  * The supplied rental revenue is already calculated from the booking terms,
@@ -67,6 +99,7 @@ export function calculateDashboardFinancials(input: {
   expenses: Expense[];
   transactions: DashboardTransaction[];
   recognizedRentalRevenue?: RecognizedRentalRevenue[];
+  switchPriceTerms?: RentalSwitchPriceTerm[];
   otherCashFlows?: { transaction_date: string; vehicle_identification: number | null; amount_cents: number }[];
   availabilityBlocks?: FleetAvailabilityBlock[];
   cancelledRentalIds?: number[];
@@ -88,6 +121,7 @@ export function calculateDashboardFinancials(input: {
   const cancelled = new Set(input.cancelledRentalIds || []);
   const assignmentReviewRows: { rental_identification: number; reason: string; unallocated_revenue_cents: number }[] = [];
   const assignmentMileageReviewRows: { rental_identification: number; source_kilometres: number; assigned_kilometres: number; discrepancy_kilometres: number; has_estimated_mileage: boolean }[] = [];
+  const switchTerms = input.switchPriceTerms || [];
   const expandedRentals = input.rentals.flatMap((r) => {
     const totalCents = Math.max(0, dollarsToCents(input.rentalValue(r)));
     const result = rentalAssignmentSegments(r, allVehicleIds, totalCents);
@@ -100,9 +134,33 @@ export function calculateDashboardFinancials(input: {
         assigned_kilometres: result.assignedKilometres, discrepancy_kilometres: result.mileageDiscrepancyKilometres,
         has_estimated_mileage: result.hasEstimatedMileage });
     }
-    return result.segments.map((segment) => {
+    const terms = switchTerms.filter((term) => term.rental_identification === r.identification)
+      .sort((a, b) => a.switch_date.localeCompare(b.switch_date));
+    const explicitSegmentValues = result.segments.map((segment) => {
+      const endingTerm = terms.find((term) => term.switch_date === segment.end_date && term.original_vehicle_identification === segment.vehicle_identification);
+      const startingTerm = terms.filter((term) => term.switch_date === segment.start_date && term.replacement_vehicle_identification === segment.vehicle_identification).at(-1);
+      const centsValue = endingTerm?.original_segment_subtotal_cents ?? startingTerm?.replacement_segment_subtotal_cents;
+      return Number.isSafeInteger(Number(centsValue)) && Number(centsValue) >= 0 ? Number(centsValue) : null;
+    });
+    const knownSwitchValue = explicitSegmentValues.reduce<number>((sum, amount) => sum + (amount ?? 0), 0);
+    const hasSwitchPricing = explicitSegmentValues.some((amount) => amount != null);
+    const remainingSegments = explicitSegmentValues.map((amount, index) => amount == null ? index : -1).filter((index) => index >= 0);
+    const remainingDays = remainingSegments.reduce((sum, index) => sum + assignmentDays(result.segments[index].assignment), 0);
+    const switchPricingReconciles = hasSwitchPricing && knownSwitchValue <= totalCents && (remainingSegments.length > 0 || knownSwitchValue === totalCents);
+    let remainingAllocated = 0;
+    const exactSegmentValues = explicitSegmentValues.map((amount, index) => {
+      if (!switchPricingReconciles) return result.segments[index].allocatedRevenueCents;
+      if (amount != null) return amount;
+      if (remainingDays <= 0) return result.segments[index].allocatedRevenueCents;
+      const isLastRemaining = remainingSegments.at(-1) === index;
+      const residual = Math.max(0, totalCents - knownSwitchValue);
+      const value = isLastRemaining ? residual - remainingAllocated : Math.round(residual * assignmentDays(result.segments[index].assignment) / remainingDays);
+      remainingAllocated += value;
+      return value;
+    });
+    return result.segments.map((segment, index) => {
       return { ...segment, __split_vehicle_assignment: result.segments.length > 1,
-        __assigned_revenue_cents: segment.allocatedRevenueCents, __assigned_km: segment.assignedKilometres,
+        __assigned_revenue_cents: exactSegmentValues[index], __switch_pricing_confirmed: switchPricingReconciles && explicitSegmentValues[index] != null, __assigned_km: segment.assignedKilometres,
         __mileage_estimated: segment.mileageEstimated } as Rental & { __split_vehicle_assignment: boolean; __assigned_revenue_cents: number; __assigned_km: number; __mileage_estimated: boolean };
     });
   });
@@ -120,13 +178,11 @@ export function calculateDashboardFinancials(input: {
   const totalFor = (r: Rental) => "__assigned_revenue_cents" in r ? (r as any).__assigned_revenue_cents : Math.max(0, dollarsToCents(input.rentalValue(r)));
   const distanceFor = (r: Rental) => "__assigned_km" in r ? (r as any).__assigned_km : distance(r);
   const allocated = (r: Rental, days: number) => Math.round(totalFor(r) * Math.min(1, days / rentalDays(r)));
-  const recognizedRows = input.recognizedRentalRevenue || [];
+  const recognizedRows = (input.recognizedRentalRevenue || []).filter((row) => !row.posted_through_date || row.posted_through_date <= input.today);
   const recognizedByKey = new Map<string, number>();
-  const recognizedRentalMonthKeys = new Set<string>();
   for (const row of recognizedRows) {
     const rentalMonthKey = `${row.rental_identification}|${row.month}`;
     const key = `${rentalMonthKey}|${row.vehicle_identification}`;
-    recognizedRentalMonthKeys.add(rentalMonthKey);
     recognizedByKey.set(key, (recognizedByKey.get(key) || 0) + cents(row.revenue_cents));
   }
   const recognizedFor = (r: Rental, month: string) => recognizedByKey.get(`${r.identification}|${month}|${r.vehicle_identification}`);
@@ -135,22 +191,41 @@ export function calculateDashboardFinancials(input: {
       const rentalMonthKey = `${r.identification}|${input.period}`;
       const posted = recognizedFor(r, input.period);
       if (posted != null) return posted;
-      // If the month has any posted vehicle recognition, do not fill an absent
-      // vehicle row with an estimate. That would silently mix posted and estimated values.
-      return recognizedRentalMonthKeys.has(rentalMonthKey) ? 0 : allocated(r, earnedDays(r));
+      return allocated(r, earnedDays(r));
     }
     const serviceStartMonth = r.start_date.slice(0, 7);
-    const serviceEnd = dateAt(Math.min(utc(r.end_date), utc(bounds.dayLimit)));
-    let postedCents = 0;
-    let hasPosted = false;
+    const cutoff = input.period === "all" ? todayExclusive : bounds.dayLimit;
+    const serviceEnd = dateAt(Math.min(utc(r.end_date), utc(cutoff)));
+    let earnedCents = 0;
     for (let cursor = serviceStartMonth; cursor <= serviceEnd.slice(0, 7);) {
       const posted = recognizedFor(r, cursor);
-      if (posted != null) { postedCents += posted; hasPosted = true; }
       const [year, month] = cursor.split("-").map(Number);
-      cursor = dateAt(Date.UTC(year, month, 1)).slice(0, 7);
+      const monthStart = `${cursor}-01`;
+      const nextMonth = dateAt(Date.UTC(year, month, 1));
+      const monthEnd = nextMonth < serviceEnd ? nextMonth : serviceEnd;
+      const serviceDays = overlapDays(r.start_date, r.end_date, monthStart, monthEnd);
+      earnedCents += posted != null ? posted : allocated(r, serviceDays);
+      cursor = nextMonth.slice(0, 7);
     }
-    if (hasPosted) return postedCents;
-    return allocated(r, earnedDays(r));
+    return earnedCents;
+  };
+  const estimatedEarnedForPeriod = (r: Rental) => {
+    if (input.period !== "all") {
+      if (recognizedFor(r, input.period) != null) return 0;
+      return allocated(r, earnedDays(r));
+    }
+    const cutoff = input.allThroughToday ? bounds.dayLimit : todayExclusive;
+    const serviceEnd = dateAt(Math.min(utc(r.end_date), utc(cutoff)));
+    let estimatedCents = 0;
+    for (let cursor = r.start_date.slice(0, 7); cursor <= serviceEnd.slice(0, 7);) {
+      const [year, month] = cursor.split("-").map(Number);
+      const nextMonth = dateAt(Date.UTC(year, month, 1));
+      const monthEnd = nextMonth < serviceEnd ? nextMonth : serviceEnd;
+      if (recognizedFor(r, cursor) == null)
+        estimatedCents += allocated(r, overlapDays(r.start_date, r.end_date, `${cursor}-01`, monthEnd));
+      cursor = nextMonth.slice(0, 7);
+    }
+    return estimatedCents;
   };
   const earnedAsOf = (r: Rental, cutoffExclusive: string) => {
     const serviceEnd = dateAt(Math.min(utc(r.end_date), utc(cutoffExclusive)));
@@ -166,7 +241,7 @@ export function calculateDashboardFinancials(input: {
         foundApplicableMonth = true;
         const posted = recognizedFor(r, cursor);
         if (posted != null) earnedCents += posted;
-        else if (!recognizedRentalMonthKeys.has(`${r.identification}|${cursor}`)) earnedCents += allocated(r, days);
+        else earnedCents += allocated(r, days);
       }
       cursor = monthEnd.slice(0, 7);
     }
@@ -180,6 +255,7 @@ export function calculateDashboardFinancials(input: {
   const confirmedBookedCents = relevantRentals.filter((r) => r.accounting_review_status === "confirmed")
     .reduce((sum, r) => sum + allocated(r, overlapFor(r)), 0);
   const earnedCents = rentals.reduce((sum, r) => sum + earnedForPeriod(r), 0);
+  const estimatedEarnedCents = rentals.reduce((sum, r) => sum + estimatedEarnedForPeriod(r), 0);
   const activeRentals = rentals.filter((r) => r.start_date <= input.today && (r.end_date > input.today || r.start_date === r.end_date && r.start_date === input.today));
   const segmentsByRentalId = new Map<number, Rental[]>();
   for (const r of eligibleExpandedRentals) segmentsByRentalId.set(r.identification, [...(segmentsByRentalId.get(r.identification) || []), r]);
@@ -423,12 +499,28 @@ export function calculateDashboardFinancials(input: {
       }
     }
   }
-  const scheduledLoanCents = selectedCars.reduce((sum, car) => sum + (Number(car.loan_current_balance || 0) > 0 ? Math.max(0, Math.round(Number(car.loan_monthly_payment || 0) * 100)) : 0), 0);
+  const scheduledLoans = selectedCars.map((car) => {
+    const amount = Math.max(0, Math.round(Number(car.loan_monthly_payment || 0) * 100));
+    const balance = Number(car.loan_current_balance || 0);
+    const balanceDate = String(car.loan_balance_effective_date || "");
+    if (!amount || balance === 0 && balanceDate && balanceDate < forecastStart) return { car, amountCents: 0, uncertainCents: 0 };
+    const hasMonthlySchedule = Boolean(car.loan_first_payment_date) && String(car.loan_payment_frequency || "Monthly").toLowerCase() === "monthly";
+    const dates = monthlyPaymentDates(car, forecastStart, forecastEnd);
+    const count = dates.length || (hasMonthlySchedule ? 0 : 1);
+    const scheduledCents = amount * count;
+    const balanceUnknown = balance === 0 && !balanceDate;
+    const dateUnknown = count > 0 && dates.length === 0;
+    return { car, amountCents: scheduledCents, uncertainCents: balanceUnknown || dateUnknown ? scheduledCents : 0 };
+  });
+  const scheduledLoanCents = scheduledLoans.reduce((sum, item) => sum + item.amountCents, 0);
+  const forecastLoanPaymentUncertainCents = scheduledLoans.reduce((sum, item) => sum + item.uncertainCents, 0);
   const forecastInterestCents = selectedCars.reduce((sum, car) => {
     const balance = Math.max(0, Number(car.loan_current_balance || 0));
     const interest = Math.round(balance * Math.max(0, Number(car.loan_annual_interest_rate || 0)) / 1200 * 100);
     return sum + (balance > 0 ? Math.min(Math.round(Number(car.loan_monthly_payment || 0) * 100), interest) : 0);
   }, 0);
+  const forecastInterestUncertainVehicleCount = selectedCars.filter((car) => Number(car.loan_monthly_payment || 0) > 0
+    && Number(car.loan_current_balance || 0) === 0 && !car.loan_balance_effective_date).length;
   const activeRevenueEarnedCents = activeRentals.reduce((sum, r) => sum + earnedForPeriod(r), 0);
   const rentalCollected = isSingleVehicleView
     ? [...periodCollectionsBySegment.entries()].reduce((sum, [key, amount]) => {
@@ -442,7 +534,7 @@ export function calculateDashboardFinancials(input: {
   return {
     bounds, activeRows, activeCount: activeRentalIds.size, assignmentReviewRows, assignmentMileageReviewRows,
     unallocatedAssignmentRevenueCents: assignmentReviewRows.reduce((sum, row) => sum + row.unallocated_revenue_cents, 0),
-    bookedCents, confirmedBookedCents, earnedCents, rentalCollectedCents: rentalCollected,
+    bookedCents, confirmedBookedCents, earnedCents, estimatedEarnedCents, postedEarnedCents: Math.max(0, earnedCents - estimatedEarnedCents), rentalCollectedCents: rentalCollected,
     outstandingCents, earnedUnpaidCents, futureCents,
     activeRevenueEarnedCents, activeRemainingCents: activeRows.reduce((s, r) => s + r.remainingCents, 0),
     activeRentalDays, occupiedRentalDays, bookedRentalDays, completedRentalDays, periodDays, vehicleDays, blockedVehicleDays, availableVehicleDays, utilization,
@@ -467,8 +559,10 @@ export function calculateDashboardFinancials(input: {
     forecastRevenueCents, forecastExpenseCents: forecastRecurringCents + forecastInsuranceCents,
     confirmedFutureRevenueCents,
     forecastLoanPaymentCents: scheduledLoanCents, forecastInterestCents,
+    forecastLoanPaymentUncertainCents,
     forecastOperatingProfitCents: forecastRevenueCents - forecastRecurringCents - forecastInsuranceCents,
-    forecastProfitAfterInterestCents: forecastRevenueCents - forecastRecurringCents - forecastInsuranceCents - forecastInterestCents,
+    forecastInterestUncertainVehicleCount,
+    forecastProfitAfterInterestCents: forecastInterestUncertainVehicleCount ? null : forecastRevenueCents - forecastRecurringCents - forecastInsuranceCents - forecastInterestCents,
     // Contracted service revenue is not a cash receipt. Payment due/collection
     // dates and reliable actual expense/loan payment schedules are not available
     // on this calculation input, so a cash forecast would imply unsupported receipts.

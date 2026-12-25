@@ -1,8 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { calculateDashboardFinancials, dashboardRentalValue, type DashboardTransaction } from "../src/dashboardFinancials";
+import { calculateDashboardFinancials, dashboardRentalValue, type DashboardTransaction, type RentalSwitchPriceTerm } from "../src/dashboardFinancials";
+import { dateInTimeZone } from "../src/businessDate";
 import { validateVehicleAssignments } from "../src/rentalAssignments";
 import type { Car, Expense, FleetAvailabilityBlock, Rental } from "../src/model";
+
+test("business date follows Vancouver calendar day across the UTC boundary", () => {
+  assert.equal(dateInTimeZone(new Date("2026-12-25T07:30:00.000Z")), "2026-12-24");
+  assert.equal(dateInTimeZone(new Date("2026-12-25T08:30:00.000Z")), "2026-12-25");
+});
 
 const car = (identification = 1): Car => ({
   identification, name: `Car ${identification}`, make_model: "Test", trim: "", province: "", postal_code: "", year: 2024,
@@ -28,9 +34,10 @@ const expense = (overrides: Partial<Expense> = {}): Expense => ({
 const tx = (type: string, amount_cents: number, source_type: "rental" | "expense" | "insurance", source_id: number, extra: Partial<DashboardTransaction> = {}): DashboardTransaction => ({
   transaction_date: "2026-12-20", type, amount_cents, source_type, source_id, vehicle_identification: 1, status: "posted", ...extra,
 });
-const calc = (options: { rentals?: Rental[]; expenses?: Expense[]; transactions?: DashboardTransaction[]; recognized?: { rental_identification: number; vehicle_identification: number; month: string; revenue_cents: number }[]; otherCashFlows?: { transaction_date: string; vehicle_identification: number | null; amount_cents: number }[]; availabilityBlocks?: FleetAvailabilityBlock[]; period?: string; today?: string; cancelled?: number[]; cars?: Car[]; vehicleFilter?: string; rentalValue?: (r: Rental) => number; insuranceCostForMonth?: (car: Car, month: string) => number } = {}) => calculateDashboardFinancials({
+const calc = (options: { rentals?: Rental[]; expenses?: Expense[]; transactions?: DashboardTransaction[]; recognized?: { rental_identification: number; vehicle_identification: number; month: string; revenue_cents: number; posted_through_date?: string }[]; switchPriceTerms?: RentalSwitchPriceTerm[]; otherCashFlows?: { transaction_date: string; vehicle_identification: number | null; amount_cents: number }[]; availabilityBlocks?: FleetAvailabilityBlock[]; period?: string; today?: string; cancelled?: number[]; cars?: Car[]; vehicleFilter?: string; rentalValue?: (r: Rental) => number; insuranceCostForMonth?: (car: Car, month: string) => number } = {}) => calculateDashboardFinancials({
   cars: options.cars || [car()], rentals: options.rentals || [rental()], expenses: options.expenses || [], transactions: options.transactions || [],
   recognizedRentalRevenue: options.recognized,
+  switchPriceTerms: options.switchPriceTerms,
   otherCashFlows: options.otherCashFlows,
   availabilityBlocks: options.availabilityBlocks,
   period: options.period || "2026-12", today: options.today || "2026-12-31", cancelledRentalIds: options.cancelled,
@@ -363,6 +370,20 @@ test("forecast operating expense excludes debt and capital records and respects 
   assert.equal(result.forecastCashFlowCents, null);
 });
 
+test("dated contractual loan installments remain visible when loan balances are unknown", () => {
+  const cars = [
+    { ...car(1), loan_monthly_payment: 661, loan_first_payment_date: "2026-05-05", loan_balance_effective_date: "2026-11-30" },
+    { ...car(2), loan_monthly_payment: 644.48, loan_first_payment_date: "2026-12-18", loan_current_balance: 0 },
+    { ...car(3), loan_monthly_payment: 653.54, loan_first_payment_date: "2027-01-16", loan_current_balance: 0 },
+    { ...car(4), loan_monthly_payment: 643.69, loan_first_payment_date: "2027-01-17", loan_current_balance: 0 },
+  ];
+  const result = calc({ cars, rentals: [], today: "2026-12-24" });
+  assert.equal(result.forecastLoanPaymentCents, 260_271);
+  assert.equal(result.forecastLoanPaymentUncertainCents, 194_171);
+  assert.equal(result.forecastInterestUncertainVehicleCount, 3);
+  assert.equal(result.forecastProfitAfterInterestCents, null);
+});
+
 test("switched rental cash and receivables are counted once at fleet level", () => {
   const switched = rental({ identification: 44, start_date: "2026-12-15", end_date: "2027-01-14", direct_total_income: 1800,
     accounting_review_status: "confirmed", vehicle_assignments_json: JSON.stringify([
@@ -402,6 +423,45 @@ test("vehicle-filtered switched rentals show analytical segment cash and contrac
   assert.equal(result.earnedUnpaidCents, 0);
   assert.equal(result.futureCents, 43_333);
   assert.equal(result.netCashFlowCents, null);
+});
+
+test("posted switch subtotals drive vehicle revenue and cash allocations when terms exist", () => {
+  const switched = rental({ identification: 46, start_date: "2026-12-15", end_date: "2027-01-14", direct_total_income: 1800,
+    accounting_review_status: "confirmed", vehicle_assignments_json: JSON.stringify([
+      { vehicle_identification: 1, start_date: "2026-12-15", end_date: "2026-12-25" },
+      { vehicle_identification: 2, start_date: "2026-12-25", end_date: "2027-01-14" },
+    ]) });
+  const switchPriceTerms = [{ rental_identification: switched.identification, switch_date: "2026-12-25", original_vehicle_identification: 1,
+    replacement_vehicle_identification: 2, original_segment_subtotal_cents: 60_000, replacement_segment_subtotal_cents: 120_000 }];
+  const transactions = [tx("rental_receipt", 180_000, "rental", switched.identification)];
+  const firstVehicle = calc({ rentals: [switched], cars: [car(1), car(2)], switchPriceTerms, transactions, period: "all", today: "2026-12-20", vehicleFilter: "1" });
+  const secondVehicle = calc({ rentals: [switched], cars: [car(1), car(2)], switchPriceTerms, transactions, period: "all", today: "2026-12-20", vehicleFilter: "2" });
+  assert.equal(firstVehicle.bookedCents, 60_000);
+  assert.equal(secondVehicle.bookedCents, 120_000);
+  assert.equal(firstVehicle.rentalCollectedCents, 60_000);
+  assert.equal(secondVehicle.rentalCollectedCents, 120_000);
+  assert.equal(firstVehicle.bookedCents + secondVehicle.bookedCents, 180_000);
+  assert.equal(firstVehicle.rentalCollectedCents + secondVehicle.rentalCollectedCents, 180_000);
+});
+
+test("all-time earned revenue estimates missing vehicle and cross-month postings", () => {
+  const switched = rental({ identification: 47, start_date: "2026-12-15", end_date: "2027-01-14", direct_total_income: 1800,
+    vehicle_assignments_json: JSON.stringify([
+      { vehicle_identification: 1, start_date: "2026-12-15", end_date: "2026-12-25" },
+      { vehicle_identification: 2, start_date: "2026-12-25", end_date: "2027-01-14" },
+    ]) });
+  const recognized = [{ rental_identification: switched.identification, vehicle_identification: 1, month: "2026-12", revenue_cents: 60_000,
+    posted_through_date: "2026-12-24" }];
+  const result = calc({ rentals: [switched], cars: [car(1), car(2)], recognized, period: "all", today: "2027-01-10" });
+  assert.equal(result.earnedCents, 162_000, "posted December vehicle revenue and estimated unposted vehicle/month portions are combined");
+});
+
+test("future-dated posted recognition is excluded at the Vancouver-local reporting cutoff", () => {
+  const booking = rental({ identification: 48, start_date: "2026-12-15", end_date: "2027-01-14", direct_total_income: 1800,
+    vehicle_assignments_json: JSON.stringify([{ vehicle_identification: 1, start_date: "2026-12-15", end_date: "2027-01-14" }]) });
+  const result = calc({ rentals: [booking], cars: [car(1)], period: "2026-12", today: "2026-12-24",
+    recognized: [{ rental_identification: booking.identification, vehicle_identification: 1, month: "2026-12", revenue_cents: 180_000, posted_through_date: "2026-12-25" }] });
+  assert.equal(result.earnedCents, 60_000);
 });
 
 test("capital improvement cash stays with its recorded vehicle after the rental switches vehicles", () => {

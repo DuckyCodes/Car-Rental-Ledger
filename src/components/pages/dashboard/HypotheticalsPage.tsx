@@ -13,7 +13,7 @@ import { KeepSellPlanner } from "./KeepSellPlanner";
 type Context = {
   cars: Car[]; rentals: Rental[]; expenses: any[];
   availabilityBlocks: any[];
-  dashboardCashData: { transactions?: any[]; cancelledRentalIds?: number[]; recognizedRentalRevenue?: any[]; otherCashFlows?: any[] };
+  dashboardCashData: { transactions?: any[]; cancelledRentalIds?: number[]; recognizedRentalRevenue?: any[]; switchPriceTerms?: any[]; otherCashFlows?: any[] };
   today: () => string;
   carExpenses: (id: number) => any[];
   insuranceCostForMonth: (car: Car, month: string) => number;

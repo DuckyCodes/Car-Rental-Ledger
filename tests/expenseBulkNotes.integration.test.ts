@@ -107,6 +107,33 @@ test("manager-only bulk expense note appends do not alter posted accounting hist
   }
 });
 
+test("expense API rejects a finance-principal category paired with operating treatment", async (t) => {
+  const { base } = await startServer(t, "manager");
+  const vehicleResponse = await fetch(`${base}/api/cars`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name: "Synthetic expense validation car", make_model: "Test vehicle", year: 2026 }),
+  });
+  assert.equal(vehicleResponse.status, 200);
+  const vehicle = await vehicleResponse.json() as { identification: number };
+  const response = await fetch(`${base}/api/expenses`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      vehicle_identification: vehicle.identification,
+      date: "2026-12-20",
+      category: "Finance payment — principal",
+      description: "Synthetic mismatch validation",
+      amount: 78.05,
+      treatment: "operating",
+      entity_identification: 1,
+    }),
+  });
+  const result = await response.json() as { error?: string };
+  assert.equal(response.status, 400);
+  assert.match(String(result.error), /conflicts with accounting treatment/);
+});
+
 test("read-only server role cannot append expense notes", async (t) => {
   const { base } = await startServer(t, "read-only");
   const response = await fetch(`${base}/api/expenses/1/notes`, {

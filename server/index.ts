@@ -11,16 +11,18 @@ import { allocateCentsByWeights, installmentStatus, planInstallmentAllocations }
 import { calculateInsurancePassThroughCents, calculateMileageLedger } from '../src/rentalModels';
 import { normalizeSqlitePayload, prepareSqliteUpdate } from './sqlitePayload';
 import { ensureRecurringExpenseColumns, insertExpenseBackupRow } from './expenseDatabase';
-import { suggestTreatmentForExpenseCategory, validateRecurringExpenseDates } from '../src/financialCalculations';
+import { expenseTreatmentIsConsistent, suggestTreatmentForExpenseCategory, validateRecurringExpenseDates } from '../src/financialCalculations';
 import { isValidIsoDate } from './dateValidation';
 import { validateRentalAssignmentAvailability } from './vehicleAssignmentValidation';
 import { validateAvailabilityBlockConflicts, validateAvailabilityBlock, validateRentalAssignmentsAgainstAvailabilityBlocks } from './fleetAvailabilityValidation';
 import { validateVehicleAssignments } from '../src/rentalAssignments';
 import { calculateRentalSwitchPrice, rentalSwitchPricingModes, type RentalSwitchPricing } from '../src/rentalSwitch';
 import { MAX_BACKUP_BYTES, MAX_RECEIPT_BYTES, parseBackupJson, validateBackupReceipts } from './backupValidation';
+import { dateInTimeZone } from '../src/businessDate';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(__dirname, '..');
+const businessToday = () => dateInTimeZone(new Date(), process.env.RENTAL_LEDGER_TIME_ZONE || 'America/Vancouver');
 const dataDir = path.resolve(process.env.RENTAL_LEDGER_DATA_DIR||path.join(root,'data'));
 const receiptDir = path.join(dataDir, 'receipts');
 fs.mkdirSync(receiptDir, { recursive: true });
@@ -149,7 +151,7 @@ installInsuranceSchema(db);
 if (!(db.prepare('PRAGMA table_info(valuations)').all() as {name:string}[]).some((column)=>column.name==='deleted_at'))
   db.exec('ALTER TABLE valuations ADD COLUMN deleted_at TEXT');
 db.transaction(() => {
-  const throughDate = new Date().toISOString().slice(0,10);
+  const throughDate = businessToday();
   const rentals = db.prepare("SELECT * FROM rentals WHERE deleted_at IS NULL AND entity_identification IS NOT NULL AND contract_amount_cents IS NOT NULL").all() as any[];
   for (const rental of rentals) postRentalRecognitionThrough(db,rental,throughDate);
 })();
@@ -334,6 +336,8 @@ const normalizeExpensePayload = (input:any, existing:any = {}) => {
   } else if(!Object.prototype.hasOwnProperty.call(input,'treatment')) {
     body.treatment=existing.identification?existing.treatment:suggestTreatmentForExpenseCategory(category);
   }
+  if(String(body.treatment)!=='shareholder_advance'&&!expenseTreatmentIsConsistent(category,String(body.treatment)))
+    throw new Error(`Expense category "${category}" conflicts with accounting treatment "${body.treatment}". Choose a matching category and treatment before saving. Existing records should be reclassified only after their source evidence is reviewed.`);
   const hasRecurringDate=body.recurring_start_date!==null&&body.recurring_start_date!==undefined&&body.recurring_start_date!==''||body.recurring_end_date!==null&&body.recurring_end_date!==undefined&&body.recurring_end_date!=='';
   if(hasRecurringDate) validateRecurringExpenseDates(body.recurring_start_date,body.recurring_end_date,expenseDate);
   if(Number(body.recurring_monthly)===1)
@@ -379,7 +383,7 @@ const rentalPaymentSummary = (rentalId:number) => {
   };
 };
 const installmentsForRental=(rentalId:number) => {
-  const todayDate=new Date().toISOString().slice(0,10);
+  const todayDate=businessToday();
   const rows=db.prepare(`SELECT i.*,i.original_amount_cents+COALESCE((SELECT SUM(a.amount_cents) FROM rental_installment_adjustments a WHERE a.installment_identification=i.identification),0) AS amount_cents,
     COALESCE((SELECT SUM(a.amount_cents) FROM rental_payment_allocations a JOIN rental_payments p ON p.identification=a.payment_identification WHERE a.installment_identification=i.identification AND p.status='posted'),0)+
     COALESCE((SELECT SUM(a.amount_cents) FROM rental_payment_allocations a WHERE a.installment_identification=i.identification AND a.payment_identification IS NULL),0) AS paid_cents
@@ -513,12 +517,14 @@ app.get('/api/dashboard/cash-transactions', (_req,res) => {
     WHERE e.identification=(SELECT MAX(x.identification) FROM rental_contract_events x WHERE x.rental_identification=e.rental_identification)
       AND e.event_type='cancelled'`).all().map((row:any)=>Number(row.rental_identification));
   const recognizedRentalRevenue=db.prepare(`SELECT jl.rental_identification,jl.vehicle_identification,substr(je.entry_date,1,7) AS month,
-      SUM(jl.credit_cents-jl.debit_cents) AS revenue_cents
+      SUM(jl.credit_cents-jl.debit_cents) AS revenue_cents,MAX(je.entry_date) AS posted_through_date
     FROM journal_lines jl JOIN journal_entries je ON je.identification=jl.journal_entry_identification
     JOIN accounts a ON a.identification=jl.account_identification
     JOIN rentals r ON r.identification=jl.rental_identification
-    WHERE a.code='4000' AND jl.rental_identification IS NOT NULL
-    GROUP BY jl.rental_identification,jl.vehicle_identification,substr(je.entry_date,1,7)`).all();
+    WHERE a.code='4000' AND jl.rental_identification IS NOT NULL AND je.entry_date<=?
+    GROUP BY jl.rental_identification,jl.vehicle_identification,substr(je.entry_date,1,7)`).all(businessToday());
+  const switchPriceTerms=db.prepare(`SELECT rental_identification,switch_date,original_vehicle_identification,replacement_vehicle_identification,
+      original_segment_subtotal_cents,replacement_segment_subtotal_cents FROM rental_switch_price_terms ORDER BY rental_identification,switch_date,identification`).all();
   const otherCashFlows=db.prepare(`SELECT je.entry_date AS transaction_date,jl.vehicle_identification,
       SUM(jl.debit_cents-jl.credit_cents) AS amount_cents
     FROM journal_lines jl JOIN journal_entries je ON je.identification=jl.journal_entry_identification
@@ -527,7 +533,7 @@ app.get('/api/dashboard/cash-transactions', (_req,res) => {
       AND je.source_type NOT LIKE '%expense_payment%' AND je.source_type NOT LIKE '%insurance_reimbursement%'
       AND je.source_type NOT LIKE '%expense%' AND je.status IN ('posted','reversal')
     GROUP BY je.entry_date,jl.vehicle_identification`).all();
-  res.json({transactions:rows,cancelledRentalIds:cancelled,recognizedRentalRevenue,otherCashFlows});
+  res.json({transactions:rows,cancelledRentalIds:cancelled,recognizedRentalRevenue,switchPriceTerms,otherCashFlows});
 });
 app.get('/api/rentals/:identification/payments', (req,res) => {
   const rentalId=Number(req.params.identification);
@@ -536,7 +542,7 @@ app.get('/api/rentals/:identification/payments', (req,res) => {
   res.json({payments,summary:rentalPaymentSummary(rentalId),rental,installments:installmentsForRental(rentalId),allocations:db.prepare(`SELECT a.* FROM rental_payment_allocations a JOIN rental_installments i ON i.identification=a.installment_identification WHERE i.rental_identification=? ORDER BY a.created_at,a.identification`).all(rentalId)});
 });
 app.get('/api/monthly-contracts', (_req,res) => {
-  const todayDate=new Date().toISOString().slice(0,10), soon=new Date();soon.setDate(soon.getDate()+30);const soonDate=soon.toISOString().slice(0,10);
+  const todayDate=businessToday(), soon=new Date();soon.setDate(soon.getDate()+30);const soonDate=soon.toISOString().slice(0,10);
   const rows=db.prepare("SELECT * FROM rentals WHERE rental_type='monthly' AND deleted_at IS NULL ORDER BY start_date DESC,identification DESC").all() as any[];
   res.json(rows.map((rental:any)=>{const event=db.prepare('SELECT event_type FROM rental_contract_events WHERE rental_identification=? ORDER BY effective_date DESC,identification DESC LIMIT 1').get(rental.identification) as any;const status=event?.event_type==='early_termination'?'terminated':event?.event_type==='cancelled'?'cancelled':rental.accounting_review_status!=='confirmed'?'draft':rental.start_date>todayDate?'upcoming':rental.end_date<todayDate?'completed':rental.end_date<=soonDate?'expiring_soon':'active';const installments=installmentsForRental(rental.identification);const summary=rentalPaymentSummary(rental.identification);return {...rental,contract_status:status,total_paid_cents:summary.installment_paid_cents,outstanding_cents:summary.installment_outstanding_cents,overdue_cents:installments.filter((i:any)=>i.status==='overdue').reduce((sum:number,i:any)=>sum+i.outstanding_cents,0),partially_paid_count:installments.filter((i:any)=>i.status==='partially_paid').length,due_next_7_days_cents:installments.filter((i:any)=>i.due_date>=todayDate&&i.due_date<=new Date(Date.now()+7*86400000).toISOString().slice(0,10)).reduce((sum:number,i:any)=>sum+i.outstanding_cents,0),next_due_date:installments.find((i:any)=>['scheduled','unpaid','partially_paid','overdue'].includes(i.status))?.due_date||null};}));
 });
@@ -626,7 +632,7 @@ const assignmentReconciliationPreview = (rentalId:number, rawAssignments:unknown
     if(!rental) return null;
     proposal=validateRentalAssignmentsForSave(rental,rawAssignments,rentalId,false);
   } catch(error:any) { blockers.push(String(error?.message||'Proposed assignment timeline is not available.')); }
-  return buildRentalAssignmentReconciliationPreview(db,rentalId,proposal,new Date().toISOString().slice(0,10),blockers);
+  return buildRentalAssignmentReconciliationPreview(db,rentalId,proposal,businessToday(),blockers);
 };
 type RentalSwitchRequest = {
   switch_date:string; replacement_vehicle_identification:number;
@@ -729,7 +735,7 @@ const applyRentalSwitchInstallmentPlan = (rental:any,switchDate:string,plan:any,
   if(plan.createSupplement) {
     const next=Number((db.prepare('SELECT COALESCE(MAX(installment_number),0)+1 AS n FROM rental_installments WHERE rental_identification=?').get(Number(rental.identification)) as any).n);
     db.prepare('INSERT INTO rental_installments(rental_identification,installment_number,service_start,service_end,issue_date,due_date,original_amount_cents) VALUES (?,?,?,?,?,?,?)')
-      .run(Number(rental.identification),next,switchDate,String(plan.service_end||rental.end_date),new Date().toISOString().slice(0,10),switchDate,deltaCents);
+      .run(Number(rental.identification),next,switchDate,String(plan.service_end||rental.end_date),businessToday(),switchDate,deltaCents);
     return;
   }
   for(const row of plan.adjustments) {
@@ -765,7 +771,7 @@ const rentalSwitchPreview = (rentalId:number,request:RentalSwitchRequest) => {
   } catch(error:any) { availabilityError=String(error?.message||'The replacement vehicle is not available for this period.'); blockers.push(availabilityError); }
   let assignmentPreview:any=null;
   if(proposed.length) {
-    assignmentPreview=buildRentalAssignmentReconciliationPreview(db,rentalId,JSON.stringify(proposed),new Date().toISOString().slice(0,10));
+    assignmentPreview=buildRentalAssignmentReconciliationPreview(db,rentalId,JSON.stringify(proposed),businessToday());
     for(const blocker of assignmentPreview.blockers||[]) if(!String(blocker).includes('would alter monthly rental revenue totals')) blockers.push(blocker);
   }
   let plan:any=null;
@@ -843,7 +849,7 @@ app.post('/api/rentals/:identification/switch/confirm',(req,res)=>{
       const before:any=db.prepare('SELECT * FROM rentals WHERE identification=? AND deleted_at IS NULL').get(rentalId);
       if(!before) { const error:any=new Error('Rental not found.'); error.statusCode=404; throw error; }
       if(before.contract_amount_cents==null||!Number.isSafeInteger(Number(before.contract_amount_cents))) { const error:any=new Error('Confirm the existing rental contract amount before switching vehicles.'); error.statusCode=409; throw error; }
-      const assignmentPreview=buildRentalAssignmentReconciliationPreview(db,rentalId,JSON.stringify(preview.proposed_vehicle_assignments),new Date().toISOString().slice(0,10));
+      const assignmentPreview=buildRentalAssignmentReconciliationPreview(db,rentalId,JSON.stringify(preview.proposed_vehicle_assignments),businessToday());
       if(!assignmentPreview) { const error:any=new Error('Vehicle assignment preview is no longer available. Refresh and try again.'); error.statusCode=409; throw error; }
       const blockers=(assignmentPreview.blockers||[]).filter((row:string)=>!String(row).includes('would alter monthly rental revenue totals'));
       if(blockers.length) { const error:any=new Error(`Vehicle switch cannot safely reclassify linked accounting: ${blockers.join(' ')}`); error.statusCode=409; throw error; }
@@ -874,7 +880,7 @@ app.post('/api/rentals/:identification/switch/confirm',(req,res)=>{
       postRentalAssignmentExpenseReclassification(db,{rental_identification:rentalId,entity_identification:Number(updated.entity_identification),
         contract_version:Number(updated.contract_version||1),expense_by_month:assignmentPreview.expense_by_month||[],idempotency_key:`rental-switch:${rentalId}:${previewHash}`,reason:input.reason});
       updated=db.prepare('SELECT * FROM rentals WHERE identification=?').get(rentalId);
-      postRentalRecognitionThrough(db,updated,new Date().toISOString().slice(0,10));
+      postRentalRecognitionThrough(db,updated,businessToday());
       const previousPayments=rentalPaymentSummary(rentalId);
       const termResult=db.prepare(`INSERT INTO rental_switch_price_terms(rental_identification,contract_version,switch_date,original_vehicle_identification,replacement_vehicle_identification,service_end_date,pricing_mode,rate_cents,adjustment_cents,original_segment_subtotal_cents,replacement_segment_subtotal_cents,contract_delta_cents,reason,preview_hash,actor_name,actor_role)
         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(rentalId,Number(updated.contract_version||1),input.switch_date,Number(preview.original_vehicle_identification),Number(preview.replacement_vehicle_identification),String(preview.replacement_segment_end_date),input.pricing.mode,
@@ -982,7 +988,7 @@ app.post('/api/rentals/:rentalId/payments/:paymentId/void', (req,res) => {
   try {
     db.transaction(() => {
       requireRole('manager');
-      reverseActiveSourceJournals(db,'rental_payment',paymentId,new Date().toISOString().slice(0,10),reason);
+      reverseActiveSourceJournals(db,'rental_payment',paymentId,businessToday(),reason);
       db.prepare("UPDATE rental_payments SET status='void' WHERE identification=?").run(paymentId);
       db.prepare('INSERT INTO rental_authorization_audit(actor_name,actor_role,action,rental_identification,previous_payload,new_payload,reason) VALUES (?,?,\'payment_void\',?,?,?,?)').run(actorName,actorRole,rentalId,JSON.stringify(payment),JSON.stringify({...payment,status:'void'}),reason);
     })();
@@ -1020,7 +1026,7 @@ app.post('/api/expenses/:expenseId/payments/:paymentId/void', (req,res) => {
   try {
     requireRole('manager');
     db.transaction(()=>{
-      reverseActiveSourceJournals(db,'expense_payment',paymentId,new Date().toISOString().slice(0,10),reason);
+      reverseActiveSourceJournals(db,'expense_payment',paymentId,businessToday(),reason);
       db.prepare("UPDATE expense_payments SET status='void',void_reason=? WHERE identification=?").run(reason,paymentId);
     })();
     res.json({ok:true,summary:expensePaymentSummary(expenseId)});
@@ -1061,7 +1067,7 @@ app.post('/api/vehicle-insurance-premiums', (req,res) => {
         const chargeEnd=end&&nextPremium?.date?([end,String(nextPremium.date)].sort()[0]):end||nextPremium?.date||null;
         const installments=db.prepare("SELECT * FROM rental_installments WHERE rental_identification=? AND status_override!='cancelled'").all(rental.identification) as any[];
         for(const installment of installments){
-          if(String(installment.service_start)<new Date().toISOString().slice(0,10)) continue;
+          if(String(installment.service_start)<businessToday()) continue;
           const amount=calculateInsurancePassThroughCents(premium,String(installment.service_start),String(installment.service_end),start,chargeEnd);
           if(amount<=0) continue;
           const adjustment=db.prepare('INSERT INTO rental_installment_adjustments(installment_identification,effective_date,amount_cents,reason) VALUES (?,?,?,?)').run(installment.identification,start,amount,`Insurance premium pass-through from policy record #${premiumId}`);
@@ -1099,7 +1105,7 @@ app.post('/api/insurance-records/:identification/reimbursements/:reimbursementId
   const payment=db.prepare('SELECT * FROM insurance_reimbursements WHERE identification=? AND insurance_identification=?').get(id,recordId) as any;
   if(!payment) return res.status(404).json({error:'Reimbursement not found'});
   const reason=String(req.body?.reason||'').trim(); if(!reason) return res.status(400).json({error:'Enter a reason for voiding this reimbursement'});
-  try { requireRole('manager'); db.transaction(()=>voidInsuranceReimbursement(db,id,reason,new Date().toISOString().slice(0,10)))(); res.json({ok:true}); }
+  try { requireRole('manager'); db.transaction(()=>voidInsuranceReimbursement(db,id,reason,businessToday()))(); res.json({ok:true}); }
   catch(e:any) { res.status(400).json({error:e.message}); }
 });
 app.post('/api/insurance-records', (req,res) => saveInsuranceRecord(req,res));
@@ -1397,7 +1403,7 @@ app.post('/api/:table', (req,res,next) => {
         scheduled.forEach((period:any,index:number)=>insertInstallment.run(row.identification,index+1,period.service_start,period.service_end,period.service_start,period.due_date,period.amount_cents));
       }
       if(t==='expenses') postExpenseAccrual(db,row);
-      if(t==='rentals'&&row.accounting_review_status==='confirmed'&&row.entity_identification&&row.contract_amount_cents!==null) { ensureRentalBaseContractTerm(db,row); postRentalRecognitionThrough(db,row,new Date().toISOString().slice(0,10)); }
+      if(t==='rentals'&&row.accounting_review_status==='confirmed'&&row.entity_identification&&row.contract_amount_cents!==null) { ensureRentalBaseContractTerm(db,row); postRentalRecognitionThrough(db,row,businessToday()); }
       db.prepare('INSERT INTO source_record_audit(source_type,source_identification,action,new_payload,reason) VALUES (?,?,?,?,?)').run(t,row.identification,'created',JSON.stringify(row),'Record created');
       if(row.accounting_review_status!=='confirmed') db.prepare('INSERT OR IGNORE INTO accounting_review_flags(source_type,source_identification,reason) VALUES (?,?,?)').run(t==='cars'?'car':t==='rentals'?'rental':'expense',row.identification,'Confirm entity ownership and accounting treatment');
       return row;
@@ -1521,7 +1527,7 @@ app.put('/api/:table/:identification', (req,res) => {
         const classificationChanged=classificationFields.some((key)=>Object.prototype.hasOwnProperty.call(body,key)&&String(body[key]??'')!==String(existing[key]??''));
         if(classificationChanged&&body.accounting_review_status!=='confirmed') body.accounting_review_status='unassigned';
         const version=Number(existing.accounting_version||1)+1;
-        reverseActiveSourceJournals(db,'expense',identification,new Date().toISOString().slice(0,10),'Expense edited');
+        reverseActiveSourceJournals(db,'expense',identification,businessToday(),'Expense edited');
         body.accounting_version=version;
         if(!cols.includes('accounting_version')) cols.push('accounting_version');
       }
@@ -1529,8 +1535,8 @@ app.put('/api/:table/:identification', (req,res) => {
       const row:any=db.prepare(`SELECT * FROM ${t} WHERE identification=?`).get(identification);
       if(t==='rentals'&&body.availability_override_reason) db.prepare('INSERT INTO rental_authorization_audit(actor_name,actor_role,action,rental_identification,previous_payload,new_payload,reason) VALUES (?,?,\'availability_override\',?,?,?,?)').run(actorName,actorRole,identification,JSON.stringify(before),JSON.stringify(row),String(body.availability_override_reason));
       if(t==='rentals') db.prepare('INSERT INTO rental_authorization_audit(actor_name,actor_role,action,rental_identification,previous_payload,new_payload,reason) VALUES (?,?,\'rental_updated\',?,?,?,?)').run(actorName,actorRole,identification,JSON.stringify(before),JSON.stringify(row),'Rental record updated');
-      if(t==='expenses') postExpenseAccrual(db,row,new Date().toISOString().slice(0,10));
-      if(t==='rentals'&&row.accounting_review_status==='confirmed'&&row.entity_identification&&row.contract_amount_cents!==null) { ensureRentalBaseContractTerm(db,row); postRentalRecognitionThrough(db,row,new Date().toISOString().slice(0,10)); }
+      if(t==='expenses') postExpenseAccrual(db,row,businessToday());
+      if(t==='rentals'&&row.accounting_review_status==='confirmed'&&row.entity_identification&&row.contract_amount_cents!==null) { ensureRentalBaseContractTerm(db,row); postRentalRecognitionThrough(db,row,businessToday()); }
       db.prepare('INSERT INTO source_record_audit(source_type,source_identification,action,previous_payload,new_payload,reason) VALUES (?,?,?,?,?,?)').run(t,identification,'updated',JSON.stringify(before),JSON.stringify(row),'Record updated through application');
       if(row.accounting_review_status==='confirmed') db.prepare("UPDATE accounting_review_flags SET status='resolved',resolved_at=CURRENT_TIMESTAMP WHERE source_type=? AND source_identification=? AND status='open' AND reason='Confirm entity ownership and accounting treatment'").run(t==='cars'?'car':t==='rentals'?'rental':'expense',identification);
       else if(t==='expenses') db.prepare("INSERT OR IGNORE INTO accounting_review_flags(source_type,source_identification,reason) VALUES ('expense',?,'Confirm entity ownership and accounting treatment')").run(identification);
@@ -1549,7 +1555,7 @@ app.delete('/api/:table/:identification', (req,res) => {
   try {
     requireRole('manager');
     db.transaction(() => {
-      const date=new Date().toISOString().slice(0,10);
+      const date=businessToday();
       if(t==='expenses') {
         reverseActiveSourceJournals(db,'expense',id,date,'Expense deleted by user');
         const payments=db.prepare("SELECT identification FROM expense_payments WHERE expense_identification=? AND status='posted'").all(id) as {identification:number}[];

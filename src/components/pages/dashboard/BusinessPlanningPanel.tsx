@@ -14,7 +14,7 @@ type Props = {
   rentals: Rental[];
   expenses: Expense[];
   availabilityBlocks: FleetAvailabilityBlock[];
-  dashboardCashData: { transactions?: any[]; cancelledRentalIds?: number[]; recognizedRentalRevenue?: any[]; otherCashFlows?: any[] };
+  dashboardCashData: { transactions?: any[]; cancelledRentalIds?: number[]; recognizedRentalRevenue?: any[]; switchPriceTerms?: any[]; otherCashFlows?: any[] };
   rentalRevenue: (rental: Rental) => number;
   today: string;
   money: (amount: number) => string;
@@ -80,6 +80,7 @@ export function BusinessPlanningPanel(props: Props) {
     const common = {
       cars, rentals, expenses, transactions: dashboardCashData.transactions || [],
       recognizedRentalRevenue: dashboardCashData.recognizedRentalRevenue || [],
+      switchPriceTerms: dashboardCashData.switchPriceTerms || [],
       otherCashFlows: dashboardCashData.otherCashFlows || [], availabilityBlocks,
       cancelledRentalIds: dashboardCashData.cancelledRentalIds || [], today, vehicleId, rentalValue: rentalRevenue,
     };
@@ -189,7 +190,7 @@ export function FleetMonthlyTargetSummary({ context }: { context: any }) {
   const dashboardCashData = context.dashboardCashData || {};
   const actuals = calculateDashboardFinancials({
     cars: context.cars || [], rentals: context.rentals || [], expenses: context.expenses || [],
-    transactions: dashboardCashData.transactions || [], recognizedRentalRevenue: dashboardCashData.recognizedRentalRevenue || [],
+    transactions: dashboardCashData.transactions || [], recognizedRentalRevenue: dashboardCashData.recognizedRentalRevenue || [], switchPriceTerms: dashboardCashData.switchPriceTerms || [],
     otherCashFlows: dashboardCashData.otherCashFlows || [], availabilityBlocks: context.availabilityBlocks || [],
     cancelledRentalIds: dashboardCashData.cancelledRentalIds || [], period: targetMonth, today: context.today(),
     vehicleId: "all", rentalValue: context.rentalRevenue,

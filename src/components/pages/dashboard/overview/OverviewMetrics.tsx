@@ -19,6 +19,7 @@ export function OverviewMetrics({ context }: { context: PageContext }) {
     cars: context.cars, rentals: context.rentals, expenses: context.expenses,
     transactions: cashData.transactions, cancelledRentalIds: cashData.cancelledRentalIds,
     recognizedRentalRevenue: cashData.recognizedRentalRevenue,
+    switchPriceTerms: cashData.switchPriceTerms,
     otherCashFlows: cashData.otherCashFlows,
     availabilityBlocks: context.availabilityBlocks || [],
     period: context.month, today: context.today(), allThroughToday: context.allTimeBasis === "through-today",
@@ -38,11 +39,11 @@ export function OverviewMetrics({ context }: { context: PageContext }) {
     <section className="panel financial-section">
       <div className="panel-heading"><div><h3>Business overview</h3><p>{selectedLabel} · contract value is not the same as earned revenue or cash collected</p></div></div>
       <div className="metrics">
-        <Metric label="Earned rental revenue" amount={dollars(report.earnedCents)} note="Service days elapsed in this period" />
+        <Metric label="Earned rental revenue" amount={dollars(report.earnedCents)} note={`Posted ${dollars(report.postedEarnedCents)} · estimated ${dollars(report.estimatedEarnedCents)} from service days without posted recognition`} />
         <Metric label="Booked contract value" amount={dollars(report.bookedCents)} note="Eligible bookings overlapping this period, including unconfirmed short-term rentals" />
         <Metric label="Accounting-confirmed booked value" amount={dollars(report.confirmedBookedCents)} note="Only records marked confirmed for accounting review; this is separate from operational booking status" />
         <Metric label="Confirmed future rental revenue" amount={dollars(report.confirmedFutureRevenueCents)} note="Contracted service after today; excludes hypothetical scenarios" />
-        <Metric label="Rental cash collected" amount={dollarsOrUnavailable(report.rentalCollected)} note={`${selectedVehicle ? "Vehicle view includes analytical service-segment allocation" : "Posted rental receipts, less refunds"}. ${dollars(report.analyticallyAllocatedRentalCashCents)} is analytically allocated across switched rentals; ${dollars(report.rentalCashUnallocatedPeriodCents)} remains unallocated.`} />
+        <Metric label="Rental cash collected" amount={dollarsOrUnavailable(report.rentalCollected)} note={`${selectedVehicle ? "Vehicle view uses dated switch subtotals where recorded, otherwise an analytical segment allocation" : "Posted rental receipts, less refunds"}. ${dollars(report.analyticallyAllocatedRentalCashCents)} is allocated across switched rentals; ${dollars(report.rentalCashUnallocatedPeriodCents)} remains unallocated.`} />
         <Metric label="Outstanding rental revenue" amount={dollarsOrUnavailable(report.outstandingCents)} note={selectedVehicle ? "Vehicle amount is an analytical allocation by contract segment, not a vehicle-specific receivable recorded in the ledger." : `Earned and unpaid ${dollarsOrUnavailable(report.earnedUnpaidCents)} · future service ${dollarsOrUnavailable(report.futureCents)}`} />
       </div>
     </section>
@@ -100,7 +101,7 @@ export function OverviewMetrics({ context }: { context: PageContext }) {
 
     <section className="panel financial-section forecast-section">
       <div className="panel-heading"><div><h3>Financial forecast · next 30 days · estimates</h3><p>Future service days in active and upcoming bookings, one month of recurring costs and the next configured loan payments</p></div></div>
-      <div className="metrics"><Metric label="Expected rental revenue earned" amount={dollars(report.forecastRevenueCents)} note="Future service revenue, not a cash receipt" /><Metric label="Expected operating expenses" amount={dollars(report.forecastExpenseCents)} /><Metric label="Estimated loan payments" amount={dollars(report.forecastLoanPaymentCents)} note={`Estimated interest portion ${dollars(report.forecastInterestCents)}`} /><Metric label="Forecast operating profit before interest" amount={dollars(report.forecastOperatingProfitCents)} /><Metric label="Forecast profit after estimated interest" amount={dollars(report.forecastProfitAfterInterestCents)} /><Metric label="Forecast cash flow" amount={dollarsOrUnavailable(report.forecastCashFlowCents)} note="Unavailable until dated expected receipts and payments are recorded" /></div>
+      <div className="metrics"><Metric label="Expected rental revenue earned" amount={dollars(report.forecastRevenueCents)} note="Future service revenue, not a cash receipt" /><Metric label="Expected operating expenses" amount={dollars(report.forecastExpenseCents)} note="Recurring cost estimate. Payment dates are not recorded for these obligations." /><Metric label="Scheduled loan installments" amount={dollars(report.forecastLoanPaymentCents)} note={`${dollars(report.forecastLoanPaymentUncertainCents)} depends on loan balances with no effective date. Scheduled is not paid.`} /><Metric label="Forecast operating profit before interest" amount={dollars(report.forecastOperatingProfitCents)} /><Metric label="Forecast profit after estimated interest" amount={dollarsOrUnavailable(report.forecastProfitAfterInterestCents)} note={report.forecastInterestUncertainVehicleCount ? `${report.forecastInterestUncertainVehicleCount} vehicle loan balances lack an effective date` : undefined} /><Metric label="Forecast cash flow" amount={dollarsOrUnavailable(report.forecastCashFlowCents)} note="Net cash forecast is unavailable until rental collection and recurring expense payment dates are known" /></div>
       <small>Forecasts are estimates. Recurring expenses are forecasting inputs, not new expense or payment transactions. Future rental service is kept separate from expected cash receipts.</small>
     </section>
   </div>;
