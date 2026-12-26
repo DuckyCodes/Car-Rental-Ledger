@@ -55,6 +55,8 @@ const calc = (options: { rentals?: Rental[]; expenses?: Expense[]; transactions?
   rentalValue?: (r: Rental) => number; insuranceCostForMonth?: (car: Car, month: string) => number;
   insuranceBreakdownForDateRange?: (car: Car, startDate: string, endDate: string) => ReturnType<typeof insuranceBreakdownForDateRange>;
   insurancePremiums?: { vehicle_identification: number; effective_start: string; effective_end?: string | null; coverage_type?: "regular" | "pd_protect" }[];
+  rentalInstallments?: any[]; rentalBalances?: any[]; confirmedRentalReceipts?: any[]; managementBalanceConfirmations?: any[];
+  insuranceRecords?: any[]; insuranceReimbursementTransactions?: any[];
 } = {}) => calculateDashboardFinancials({
   cars: options.cars || [car()], rentals: options.rentals || [rental()], expenses: options.expenses || [], transactions: options.transactions || [],
   recognizedRentalRevenue: options.recognized,
@@ -68,6 +70,8 @@ const calc = (options: { rentals?: Rental[]; expenses?: Expense[]; transactions?
   insuranceCostForMonth: options.insuranceCostForMonth,
   insuranceBreakdownForDateRange: options.insuranceBreakdownForDateRange,
   insurancePremiums: options.insurancePremiums,
+  rentalInstallments:options.rentalInstallments,rentalBalances:options.rentalBalances,confirmedRentalReceipts:options.confirmedRentalReceipts,managementBalanceConfirmations:options.managementBalanceConfirmations,
+  insuranceRecords:options.insuranceRecords,insuranceReimbursementTransactions:options.insuranceReimbursementTransactions,
 });
 
 test("dashboard uses supplied short-term rental revenue without adding deposit fields", () => {
@@ -381,6 +385,25 @@ test("confirmed future revenue follows selected periods and assignment service d
   assert.equal(secondVehicle.confirmedFutureRevenueCents, 120_000);
   assert.equal(firstVehicle.confirmedFutureRevenueCents + secondVehicle.confirmedFutureRevenueCents, allFuture.confirmedFutureRevenueCents);
   assert.equal(firstVehicle.forecastRevenueCents + secondVehicle.forecastRevenueCents, allFuture.forecastRevenueCents);
+  const datedPlan={rental_identification:40,due_date:"2027-01-01",amount_cents:180_000,paid_cents:0,status:"scheduled"};
+  const fleetCollections=calc({rentals:[switched],cars:[car(1),car(2)],today:"2026-12-20",period:"all",rentalInstallments:[datedPlan]});
+  const firstCollections=calc({rentals:[switched],cars:[car(1),car(2)],today:"2026-12-20",period:"all",vehicleFilter:"1",rentalInstallments:[datedPlan]});
+  const secondCollections=calc({rentals:[switched],cars:[car(1),car(2)],today:"2026-12-20",period:"all",vehicleFilter:"2",rentalInstallments:[datedPlan]});
+  assert.equal(fleetCollections.forecastDatedRentalCollectionsCents,180_000);
+  assert.equal(firstCollections.forecastDatedRentalCollectionsCents,60_000);
+  assert.equal(secondCollections.forecastDatedRentalCollectionsCents,120_000);
+});
+
+test("confirmed but unreconciled rental receipts clear renter-facing balances without creating cash",()=>{
+  const booking=rental({identification:52,start_date:"2026-12-22",end_date:"2027-01-05",direct_total_income:1610,accounting_review_status:"confirmed"});
+  const result=calc({rentals:[booking],period:"2026-12",today:"2026-12-25",confirmedRentalReceipts:[
+    {reconciliation_identification:9,rental_identification:52,confirmation_type:"payment_amount",payment_type:"rental_receipt",amount_cents:161000,status:"confirmed_unreconciled",applies_to_reconciliation_identification:null},
+  ]});
+  assert.equal(result.activeRentalRows[0].confirmedCents,161000);
+  assert.equal(result.activeRentalRows[0].collectedCents,0,"a confirmation is not posted cash");
+  assert.equal(result.activeRentalRows[0].outstandingCents,0,"confirmed payment must not appear unpaid to the renter");
+  assert.equal(result.outstandingCents,0);
+  assert.equal(result.rentalCollectedCents,0);
 });
 
 test("30-day forecast includes configured vehicle insurance once across a month boundary and by owner vehicle", () => {
@@ -398,11 +421,11 @@ test("30-day forecast includes configured vehicle insurance once across a month 
   const firstVehicle = calc({ ...options, vehicleFilter: "1" });
   const secondVehicle = calc({ ...options, vehicleFilter: "2" });
 
-  assert.equal(fleet.forecastExpenseCents, 100_000, "one month of recurring repairs plus $900 of prorated insurance");
-  assert.equal(firstVehicle.forecastExpenseCents, 40_000, "vehicle 1 keeps its $300 forecast insurance and $100 recurring repairs");
+  assert.equal(fleet.forecastExpenseCents, 99_677, "the 30-day rolling window prorates recurring repairs across its calendar-month boundary");
+  assert.equal(firstVehicle.forecastExpenseCents, 39_677, "vehicle 1 keeps its $300 forecast insurance and prorated recurring repairs");
   assert.equal(secondVehicle.forecastExpenseCents, 60_000, "vehicle 2 keeps its $600 forecast insurance");
   assert.equal(firstVehicle.forecastExpenseCents + secondVehicle.forecastExpenseCents, fleet.forecastExpenseCents);
-  assert.equal(fleet.forecastOperatingProfitCents, -100_000, "forecast operating profit includes recurring costs and insurance");
+  assert.equal(fleet.forecastOperatingProfitCents, -99_677, "forecast operating profit includes prorated recurring costs and insurance");
   assert.equal(fleet.forecastCashFlowCents, null, "earned service revenue is not presented as forecast cash receipts");
 });
 
@@ -451,7 +474,7 @@ test("forecast operating expense excludes debt and capital records and respects 
     expense({ identification: 36, category: "Repairs", amount: 50, recurring_monthly: 1, date: "2026-03-01", recurring_start_date: "2026-03-01", recurring_end_date: "2026-03-31" }),
   ];
   const result = calc({ expenses, rentals: [], today: "2026-12-24" });
-  assert.equal(result.forecastExpenseCents, 20_000);
+  assert.equal(result.forecastExpenseCents, 19_355, "the recurring repair is prorated across the 30-day window");
   assert.equal(result.forecastLoanPaymentCents, 50_000);
   assert.equal(result.forecastCashFlowCents, null);
 });
@@ -465,19 +488,132 @@ test("dated contractual loan installments remain visible when loan balances are 
   ];
   const result = calc({ cars, rentals: [], today: "2026-12-24" });
   assert.equal(result.forecastLoanPaymentCents, 260_271);
-  assert.equal(result.forecastLoanPaymentUncertainCents, 194_171);
-  assert.equal(result.forecastLoanPaymentBalanceUncertainCents, 194_171);
+  assert.equal(result.forecastLoanPaymentUncertainCents, 260_271);
+  assert.equal(result.forecastLoanPaymentBalanceUncertainCents, 260_271);
   assert.equal(result.forecastLoanPaymentDateUncertainCents, 0);
-  assert.equal(result.forecastInterestUncertainVehicleCount, 3);
+  assert.equal(result.forecastInterestUncertainVehicleCount, 4);
   assert.equal(result.forecastProfitAfterInterestCents, null);
   assert.equal(result.forecastLoanPaymentSchedule.length, 4);
   const undated = calc({ cars: [{ ...car(6), loan_monthly_payment: 275, loan_current_balance: 1_000 }], rentals: [], today: "2026-12-24" });
   assert.equal(undated.forecastLoanPaymentCents, 27_500);
-  assert.equal(undated.forecastLoanPaymentBalanceUncertainCents, 0);
+  assert.equal(undated.forecastLoanPaymentBalanceUncertainCents, 27_500);
   assert.equal(undated.forecastLoanPaymentDateUncertainCents, 27_500);
-  assert.deepEqual(undated.forecastLoanPaymentSchedule, [{ vehicle_identification: 6, date: "", amount_cents: 27_500, balance_unverified: false, date_unverified: true }]);
+  assert.equal(undated.forecastUndatedObligationsCents, 27_500, "a loan with no supported due date remains visible among undated obligations");
+  assert.deepEqual(undated.forecastLoanPaymentSchedule, [{ vehicle_identification: 6, date: "", amount_cents: 27_500, balance_unverified: true, date_unverified: true }]);
   const paidOff = calc({ cars: [{ ...car(5), loan_monthly_payment: 500, loan_current_balance: 0, loan_balance_effective_date: "2026-12-24" }], rentals: [], today: "2026-12-24" });
   assert.deepEqual(paidOff.forecastLoanPaymentSchedule, []);
+});
+
+test("contract schedules provide a provisional interest and principal estimate without recording scheduled payments",()=>{
+  const cars=[
+    {...car(1),loan_original_amount:52726.42,loan_annual_interest_rate:4.74,loan_term_months:96,loan_start_date:"2026-04-05",loan_first_payment_date:"2026-05-05",loan_current_balance:50240,loan_balance_effective_date:"2026-11-30",loan_monthly_payment:661,loan_interest_method:"daily_actual_actual"},
+    {...car(2),loan_original_amount:50318.42,loan_annual_interest_rate:5.31,loan_term_months:96,loan_start_date:"2026-12-18",loan_first_payment_date:"2026-12-18",loan_current_balance:0,loan_monthly_payment:644.48,loan_interest_method:"Daily simple interest, actual/365 or 366; interest first, then principal"},
+    {...car(3),loan_original_amount:50913.72,loan_annual_interest_rate:5.37,loan_term_months:96,loan_start_date:"2026-12-17",loan_first_payment_date:"2027-01-16",loan_current_balance:0,loan_monthly_payment:653.54,loan_interest_method:"fixed_monthly_in_arrears"},
+    {...car(4),loan_original_amount:50219.15,loan_annual_interest_rate:5.33,loan_term_months:96,loan_start_date:"2026-12-18",loan_first_payment_date:"2027-01-17",loan_current_balance:0,loan_monthly_payment:643.69,loan_interest_method:"daily_actual_365"},
+  ];
+  const result=calc({cars,rentals:[],expenses:[],today:"2026-12-25",period:"2027-01"});
+  assert.equal(result.forecastLoanPaymentCents,260271);
+  assert.equal(result.forecastInterestCents,87449,"interest uses Grey's Nov 30 balance through the Dec 5 schedule date, then the next-period estimate");
+  assert.equal(result.forecastEstimatedPrincipalCents,172822);
+  assert.equal(result.forecastInterestUncertainVehicleCount,4,"all four balances are estimates rather than lender-confirmed figures");
+  assert.equal(result.forecastInterestUnavailableVehicleCount,0,"original principal, rate, term and payment dates support provisional interest estimates");
+  assert.equal(result.forecastProfitAfterInterestCents,-87449);
+  assert.equal(result.principalPaidCents,0,"the projected principal component is not recorded as a paid transaction");
+  assert.equal(result.forecastLoanBalanceEstimates.reduce((sum:any,row:any)=>sum+row.estimated_interest_cents,0),87449);
+  assert.equal(result.forecastLoanBalanceEstimates[0].starting_balance_cents,4961162,"Grey is projected from its November 30 balance through the dated December installment");
+  assert.equal(result.forecastLoanBalanceEstimates[0].source_balance_effective_date,"2026-11-30");
+  assert.equal(result.forecastLoanBalanceEstimates[0].balance_uncertain,true,"the stored legacy balance is not lender-reconciled");
+  assert.match(result.forecastLoanBalanceEstimates[1].schedule_assumption_note,/First due date matches the loan start date/);
+});
+
+test("dated rental collection forecast excludes prepaid and confirmed receipt amounts",()=>{
+  const result=calc({cars:[car(1)],rentals:[],expenses:[],today:"2026-12-25",period:"2027-01",
+    rentalInstallments:[
+      {rental_identification:20,due_date:"2027-01-01",amount_cents:165000,paid_cents:165000,status:"paid"},
+      {rental_identification:21,due_date:"2027-01-01",amount_cents:290000,paid_cents:0,status:"scheduled"},
+      {rental_identification:22,due_date:"2027-01-03",amount_cents:100000,paid_cents:0,status:"scheduled"},
+    ],
+    rentalBalances:[{rental_identification:20,remaining_balance_cents:0,contract_amount_cents:495000,installment_count:3}],
+    confirmedRentalReceipts:[{reconciliation_identification:1,rental_identification:21,amount_cents:290000,status:"confirmed_unreconciled",clearing_status:"awaiting_bank"}],
+  });
+  assert.equal(result.forecastDatedRentalCollectionsCents,100000,"only the unpaid due amount without a confirmed receipt is projected for collection");
+  assert.equal(result.forecastConfirmedReceiptsAwaitingBankCents,290000);
+  assert.equal(result.forecastDatedCashFlowCents,100000-result.forecastDatedLoanPaymentsCents);
+});
+
+test("overdue unpaid renter installments remain visible as overdue and undated collections",()=>{
+  const result=calc({cars:[car(1)],rentals:[],expenses:[],today:"2026-12-25",period:"2027-01",
+    rentalInstallments:[{rental_identification:8,due_date:"2026-12-01",amount_cents:12345,paid_cents:0,status:"overdue"}],
+  });
+  assert.equal(result.forecastOverdueRentalCollectionsCents,12345);
+  assert.equal(result.forecastUndatedCollectionsCents,12345);
+});
+
+test("rolling revenue forecast separates confirmed bookings from conditional unconfirmed bookings",()=>{
+  const result=calc({cars:[car(1)],today:"2026-12-20",rentals:[
+    rental({identification:1,start_date:"2026-12-25",end_date:"2026-12-30",direct_total_income:300,accounting_review_status:"confirmed"}),
+    rental({identification:2,start_date:"2026-12-25",end_date:"2026-12-30",direct_total_income:200,accounting_review_status:"pending"}),
+  ]});
+  assert.equal(result.forecastRevenueCents,30000);
+  assert.equal(result.forecastUnconfirmedRevenueCents,20000);
+});
+
+test("undated insurance reimbursement forecast subtracts paid amounts and preserves explicit business reimbursement balances",()=>{
+  const result=calc({cars:[car(1)],rentals:[],expenses:[],today:"2026-12-25",period:"2027-01",
+    insuranceRecords:[
+      {identification:1,vehicle_identification:1,responsibility:"company",reimbursement_expected_cents:50000,legacy_reimbursement_cents:5000},
+      {identification:2,vehicle_identification:1,responsibility:"renter",reimbursement_expected_cents:35301,legacy_reimbursement_cents:0},
+      {identification:3,vehicle_identification:1,responsibility:"renter",reimbursement_expected_cents:53703,legacy_reimbursement_cents:0},
+    ],
+    insuranceReimbursementTransactions:[
+      {insurance_identification:1,amount_cents:20000,status:"posted"},
+      {insurance_identification:1,amount_cents:10000,status:"void"},
+      {insurance_identification:2,amount_cents:35301,status:"posted"},
+    ],
+  });
+  assert.equal(result.forecastOutstandingInsuranceReimbursementsCents,78703,"posted receipts are deducted while the explicit $537.03 owner-confirmed reimbursement remains collectible");
+  assert.equal(result.forecastUndatedCollectionsCents,78703,"unpaid explicit reimbursement remains separate from actual cash");
+  assert.ok(result.insurancePolicyReviewNotes.some(note=>/payer arrangement must be reconciled/i.test(note)));
+});
+
+test("a management balance snapshot replaces same-rental installment forecast balances",()=>{
+  const result=calc({cars:[car(1)],rentals:[],expenses:[],today:"2026-12-25",period:"2027-01",
+    rentalInstallments:[{rental_identification:19,due_date:"2027-01-05",amount_cents:100000,paid_cents:0,status:"scheduled"}],
+    managementBalanceConfirmations:[{identification:3,rental_identification:19,confirmation_type:"balance_due",payment_type:"rental_receipt",amount_cents:79631,status:"confirmed_unreconciled"}],
+    confirmedRentalReceipts:[{reconciliation_identification:4,rental_identification:19,confirmation_type:"payment_amount",payment_type:"rental_receipt",amount_cents:25000,status:"confirmed_unreconciled",applies_to_reconciliation_identification:3}],
+  });
+  assert.equal(result.forecastDatedRentalCollectionsCents,0);
+  assert.equal(result.forecastManagementBalanceRemainingCents,54631);
+  assert.equal(result.forecastUndatedCollectionsCents,54631,"the snapshot's residual is included once as undated");
+});
+
+test("a resolved old management snapshot does not hide a later agreed installment",()=>{
+  const result=calc({cars:[car(1)],rentals:[],expenses:[],today:"2026-12-25",period:"2027-01",
+    rentalInstallments:[{rental_identification:19,due_date:"2027-01-05",amount_cents:30000,paid_cents:0,status:"scheduled"}],
+    managementBalanceConfirmations:[{identification:3,rental_identification:19,confirmation_type:"balance_due",payment_type:"rental_receipt",amount_cents:79631,status:"resolved"}],
+  });
+  assert.equal(result.forecastDatedRentalCollectionsCents,30000);
+  assert.equal(result.forecastUndatedCollectionsCents,0);
+});
+
+test("management-balance receipts are not also allocated against a different rental installment",()=>{
+  const result=calc({cars:[car(1)],rentals:[],expenses:[],today:"2026-12-25",period:"2027-01",
+    rentalInstallments:[{rental_identification:8,due_date:"2027-01-05",amount_cents:100000,paid_cents:0,status:"scheduled"}],
+    managementBalanceConfirmations:[{identification:3,rental_identification:19,confirmation_type:"balance_due",payment_type:"rental_receipt",amount_cents:79631,status:"confirmed_unreconciled"}],
+    confirmedRentalReceipts:[{reconciliation_identification:4,rental_identification:19,confirmation_type:"payment_amount",payment_type:"rental_receipt",amount_cents:25000,status:"confirmed_unreconciled",applies_to_reconciliation_identification:3}],
+  });
+  assert.equal(result.forecastDatedRentalCollectionsCents,100000);
+  assert.equal(result.forecastManagementBalanceRemainingCents,54631);
+  assert.equal(result.forecastUndatedCollectionsCents,54631);
+});
+
+test("resolved linked receipts continue reducing an undated management balance forecast",()=>{
+  const result=calc({cars:[car(1)],rentals:[],expenses:[],today:"2026-12-25",period:"2027-01",
+    managementBalanceConfirmations:[{identification:3,rental_identification:19,confirmation_type:"balance_due",payment_type:"rental_receipt",amount_cents:79631,status:"confirmed_unreconciled"}],
+    confirmedRentalReceipts:[{reconciliation_identification:4,rental_identification:19,confirmation_type:"payment_amount",payment_type:"rental_receipt",amount_cents:25000,status:"resolved",applies_to_reconciliation_identification:3}],
+  });
+  assert.equal(result.forecastManagementBalanceRemainingCents,54631);
+  assert.equal(result.forecastUndatedCollectionsCents,54631);
 });
 
 test("switched rental cash and receivables are counted once at fleet level", () => {
@@ -769,6 +905,14 @@ test("insurance duplicate warning only applies to records overlapping the select
   assert.equal(result.insurancePolicyReviewNotes.some((note) => /identical source details/i.test(note)), false);
 });
 
+test("explicit insurance reimbursement balance is forecast even when payer classification conflicts", () => {
+  const result = calc({ insuranceRecords: [{ identification: 2, vehicle_identification: 1, responsibility: "renter",
+    reimbursement_expected_cents: 53_703, legacy_reimbursement_cents: 0 }], insuranceReimbursementTransactions: [] });
+  assert.equal(result.forecastOutstandingInsuranceReimbursementsCents, 53_703);
+  assert.equal(result.forecastUndatedCollectionsCents, 53_703);
+  assert.ok(result.insurancePolicyReviewNotes.some(note => /payer arrangement must be reconciled/i.test(note)));
+});
+
 test("vehicle economics uses statement balances or clearly labelled estimates and never counts schedule dates as payments", () => {
   const financed = (id: number, balance: number, firstDate: string | null, lender: string) => ({
     ...car(id), loan_original_amount: 50_000, loan_current_balance: balance,
@@ -902,7 +1046,8 @@ test("forecast operating profit excludes financing while uncertain after-interes
     loan_lender: "RBC", loan_first_payment_date: "2026-12-25", loan_monthly_payment: 650, loan_annual_interest_rate: 12 };
   const result = calc({ cars: [financed], rentals: [], expenses: [], transactions: [], today: "2026-12-23", period: "2026-12" });
   assert.equal(result.forecastLoanPaymentCents, 65_000);
-  assert.equal(result.forecastInterestCents, 50_000);
+  assert.equal(result.forecastInterestCents, 0, "interest is not estimated without a loan start date and term");
+  assert.equal(result.forecastInterestUnavailableVehicleCount, 1);
   assert.equal(result.forecastOperatingProfitCents, 0, "operating profit is before financing costs");
   assert.equal(result.forecastNetProfitAfterInterestCents, null, "unverified principal balance makes forecast interest uncertain");
   assert.equal(result.forecastCashFlowCents, null, "cash forecast remains unavailable without scheduled receipt dates");

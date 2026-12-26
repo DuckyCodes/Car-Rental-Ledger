@@ -101,6 +101,40 @@ test("confirmed balance due stays separate from receivable until an exact dated 
   db.close();
 });
 
+test("management balance snapshots reduce only by explicitly linked confirmed partial receipts",()=>{
+  const {db}=setup();
+  const record=db.transaction((input:any)=>recordConfirmedUnreconciledRentalPayment(db,input));
+  const due=record({rental_identification:1,confirmation_type:"balance_due",payment_type:"rental_receipt",amount_cents:79631,
+    notes:"Owner-confirmed management balance, not posted receivable",idempotency_key:"management-due-79631"});
+  const partial={rental_identification:1,confirmation_type:"payment_amount",payment_type:"rental_receipt",amount_cents:25000,
+    confirmed_transaction_date:"2026-12-25",confirmed_payment_method:"",confirmed_reference:"",applies_to_reconciliation_identification:due.identification,
+    notes:"Confirmed partial receipt applied to management balance; bank details unknown",idempotency_key:"management-partial-25000"};
+  const first=record(partial),retry=record({...partial});
+  assert.equal(first.identification,retry.identification);
+  const rows=db.prepare("SELECT * FROM rental_payment_reconciliations WHERE rental_identification=1 ORDER BY identification").all() as any[];
+  const summary=summarizeUnreconciledRentalConfirmations(rows,null);
+  assert.equal(summary.managementBalanceSnapshotCents,79631);
+  assert.equal(summary.managementBalancePaymentsCents,25000);
+  assert.equal(summary.managementBalanceRemainingCents,54631);
+  assert.equal(summary.renterDueAfterConfirmedReceiptsCents,54631);
+  const postedArSummary=summarizeUnreconciledRentalConfirmations(rows,12500);
+  assert.equal(postedArSummary.rentalReceiptCents,0,"a management-linked receipt is not allocated to posted contract A/R");
+  assert.equal(postedArSummary.renterDueAfterConfirmedReceiptsCents,12500,"the linked payment does not reduce a separate posted receivable");
+  assert.equal(getLedgerAccountBalanceCents(db,"1100",1,1),0,"a management balance does not create posted A/R");
+  assert.equal(getLedgerAccountBalanceCents(db,"1000",1),0,"a confirmation does not create cash");
+  assert.equal((db.prepare("SELECT COUNT(*) n FROM rental_payments").get() as any).n,0);
+  assert.equal((db.prepare("SELECT COUNT(*) n FROM journal_entries").get() as any).n,0);
+  record({rental_identification:1,confirmation_type:"payment_amount",payment_type:"rental_receipt",amount_cents:54631,
+    applies_to_reconciliation_identification:due.identification,notes:"Synthetic later confirmed payment",idempotency_key:"management-partial-remainder"});
+  assert.equal(record({...partial}).identification,first.identification,"an identical retry remains idempotent after the linked balance is fully allocated");
+  assert.equal(summarizeUnreconciledRentalConfirmations(db.prepare("SELECT * FROM rental_payment_reconciliations WHERE rental_identification=1 ORDER BY identification").all() as any[],null).managementBalanceRemainingCents,0);
+  assert.throws(()=>record({rental_identification:1,confirmation_type:"payment_amount",payment_type:"rental_receipt",amount_cents:54632,
+    applies_to_reconciliation_identification:due.identification,notes:"Exceeds management balance",idempotency_key:"management-over-alloc"}),/cannot exceed/);
+  assert.throws(()=>record({rental_identification:1,confirmation_type:"payment_amount",payment_type:"rental_receipt",amount_cents:100,
+    applies_to_reconciliation_identification:999,notes:"Wrong balance",idempotency_key:"management-wrong-target"}),/open confirmed balance/);
+  db.close();
+});
+
 test("confirmed rental receipts reduce only the renter-facing due view while deposits, refunds, balance due, and posted AR stay separate", () => {
   const rows=[
     {status:"confirmed_unreconciled",confirmation_type:"payment_amount",payment_type:"rental_receipt",amount_cents:290000},
@@ -117,7 +151,7 @@ test("confirmed rental receipts reduce only the renter-facing due view while dep
   assert.equal(summary.depositReceiptCents,70000);
   assert.equal(summary.confirmedBalanceDueCents,79631);
   assert.equal(summary.confirmedPaymentCents,375000,"all confirmed payment amounts are displayed while rent refunds increase only renter balance");
-  assert.equal(summarizeUnreconciledRentalConfirmations(rows,null).renterDueAfterConfirmedReceiptsCents,null);
+  assert.equal(summarizeUnreconciledRentalConfirmations(rows,null).renterDueAfterConfirmedReceiptsCents,79631,"without a posted contract, the management-confirmed due remains separately visible");
 });
 
 test("recognition allocates switched rental revenue by service days and vehicle", () => {
