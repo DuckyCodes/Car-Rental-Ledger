@@ -138,3 +138,16 @@ test("pre-first-payment balance and principal repaid remain unchanged until actu
   assert.equal(beforeFirstPayment[0].status, "upcoming");
   assert.equal(principalEstimateFromTransactions(car, [], null, "2026-12-23"), 50219.15);
 });
+
+test("a statement-dated balance accrues only from the statement date to the next installment",()=>{
+  const car={...blankCar,identification:1,loan_lender:"Test lender",loan_original_amount:52726.42,
+    loan_term_months:96,loan_start_date:"2026-04-05",loan_first_payment_date:"2026-05-05",loan_monthly_payment:661,
+    loan_annual_interest_rate:4.74,loan_interest_method:"daily_actual_actual"} as any;
+  const schedule=contractualLoanPaymentSchedule(car,[],"2026-12-25",30,{effective_date:"2026-11-30",balance_cents:5_024_000});
+  const december=schedule.find(row=>row.paymentDate==="2026-12-05");
+  assert.ok(december);
+  assert.equal(december.interest,32.62,"$50,240 at 4.74% for five days, Actual/Actual 2026");
+  assert.equal(december.principal,628.38,"scheduled payment less the five-day interest estimate");
+  assert.equal(december.endingBalance,49_611.62);
+  assert.equal(december.actualPayment,0,"the modelled installment is not an actual payment");
+});

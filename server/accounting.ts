@@ -472,6 +472,61 @@ export function installAccountingSchema(db: Database.Database) {
       ON confirmed_receipt_clearings(rental_identification,status,identification);`);
     db.prepare("INSERT OR IGNORE INTO schema_migrations(version,name) VALUES (110,?)")
       .run("confirmed rental receipts held in noncash clearing until bank matched");
+    addColumn(db,"rental_payment_reconciliations","applies_to_reconciliation_identification","INTEGER REFERENCES rental_payment_reconciliations(identification) ON DELETE RESTRICT");
+    db.exec("CREATE INDEX IF NOT EXISTS rental_payment_reconciliation_applies_to_idx ON rental_payment_reconciliations(applies_to_reconciliation_identification) WHERE applies_to_reconciliation_identification IS NOT NULL");
+    db.prepare("INSERT OR IGNORE INTO schema_migrations(version,name) VALUES (111,?)")
+      .run("link confirmed partial payments to a management balance snapshot");
+    db.exec(`CREATE TABLE IF NOT EXISTS rental_collection_plans (
+      identification INTEGER PRIMARY KEY,
+      rental_identification INTEGER NOT NULL REFERENCES rentals(identification) ON DELETE RESTRICT,
+      management_balance_reconciliation_identification INTEGER NOT NULL REFERENCES rental_payment_reconciliations(identification) ON DELETE RESTRICT,
+      current_version INTEGER NOT NULL DEFAULT 0 CHECK(current_version>=0),
+      status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','cancelled')),
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE(rental_identification,management_balance_reconciliation_identification)
+    );
+    CREATE TABLE IF NOT EXISTS rental_collection_plan_versions (
+      identification INTEGER PRIMARY KEY,
+      plan_identification INTEGER NOT NULL REFERENCES rental_collection_plans(identification) ON DELETE RESTRICT,
+      version INTEGER NOT NULL CHECK(version>0),
+      total_cents INTEGER NOT NULL CHECK(total_cents>0),
+      request_hash TEXT NOT NULL,
+      idempotency_key TEXT NOT NULL UNIQUE,
+      reason TEXT NOT NULL,
+      actor_name TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE(plan_identification,version)
+    );
+    CREATE TABLE IF NOT EXISTS rental_collection_plan_installments (
+      identification INTEGER PRIMARY KEY,
+      plan_version_identification INTEGER NOT NULL REFERENCES rental_collection_plan_versions(identification) ON DELETE RESTRICT,
+      installment_ordinal INTEGER NOT NULL CHECK(installment_ordinal>0),
+      amount_cents INTEGER NOT NULL CHECK(amount_cents>0),
+      due_date TEXT,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE(plan_version_identification,installment_ordinal)
+    );
+    CREATE TABLE IF NOT EXISTS rental_collection_plan_allocations (
+      identification INTEGER PRIMARY KEY,
+      plan_identification INTEGER NOT NULL REFERENCES rental_collection_plans(identification) ON DELETE RESTRICT,
+      installment_identification INTEGER NOT NULL REFERENCES rental_collection_plan_installments(identification) ON DELETE RESTRICT,
+      source_type TEXT NOT NULL CHECK(source_type IN ('posted_payment','confirmed_receipt')),
+      rental_payment_identification INTEGER REFERENCES rental_payments(identification) ON DELETE RESTRICT,
+      payment_reconciliation_identification INTEGER REFERENCES rental_payment_reconciliations(identification) ON DELETE RESTRICT,
+      amount_cents INTEGER NOT NULL CHECK(amount_cents>0),
+      idempotency_key TEXT NOT NULL UNIQUE,
+      reason TEXT NOT NULL,
+      actor_name TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      CHECK((source_type='posted_payment' AND rental_payment_identification IS NOT NULL AND payment_reconciliation_identification IS NULL)
+        OR (source_type='confirmed_receipt' AND rental_payment_identification IS NULL AND payment_reconciliation_identification IS NOT NULL))
+    );
+    CREATE INDEX IF NOT EXISTS rental_collection_plan_rental_idx ON rental_collection_plans(rental_identification,status,identification);
+    CREATE INDEX IF NOT EXISTS rental_collection_plan_installment_idx ON rental_collection_plan_installments(plan_version_identification,installment_ordinal);
+    CREATE INDEX IF NOT EXISTS rental_collection_plan_allocation_idx ON rental_collection_plan_allocations(installment_identification,identification);`);
+    db.prepare("INSERT OR IGNORE INTO schema_migrations(version,name) VALUES (112,?)")
+      .run("auditable collection plans for confirmed management balances");
   })();
 }
 
@@ -1161,7 +1216,8 @@ export function recordConfirmedUnreconciledRentalPayment(db: Database.Database, 
   if (notes.length > 1000) throw new Error("Confirmation notes must be 1000 characters or fewer");
   const idempotencyKey = String(input.idempotency_key || "").trim();
   if (!idempotencyKey || idempotencyKey.length > 120) throw new Error("Reconciliation confirmation is missing an idempotency key");
-
+  const appliesToId = input.applies_to_reconciliation_identification == null || input.applies_to_reconciliation_identification === ""
+    ? null : Number(input.applies_to_reconciliation_identification);
   const existing = db.prepare("SELECT * FROM rental_payment_reconciliations WHERE idempotency_key=?").get(idempotencyKey) as any;
   if (existing) {
     const sameRequest = Number(existing.rental_identification) === rentalId && existing.payment_type === paymentType
@@ -1169,14 +1225,23 @@ export function recordConfirmedUnreconciledRentalPayment(db: Database.Database, 
       && Number(existing.amount_cents) === amount
       && (existing.confirmed_transaction_date || null) === confirmedDate
       && existing.confirmed_payment_method === confirmedMethod
-      && existing.confirmed_reference === confirmedReference && existing.notes === notes;
+      && existing.confirmed_reference === confirmedReference && existing.notes === notes
+      && (existing.applies_to_reconciliation_identification == null ? null : Number(existing.applies_to_reconciliation_identification)) === appliesToId;
     if (!sameRequest) throw new Error("This reconciliation request key was already used for different information");
     return existing;
   }
+  if (appliesToId != null) {
+    if (!Number.isSafeInteger(appliesToId) || appliesToId <= 0 || confirmationType !== "payment_amount" || paymentType !== "rental_receipt")
+      throw new Error("Only a confirmed rental receipt can be applied to a confirmed management balance");
+    const due = db.prepare("SELECT identification,amount_cents,status FROM rental_payment_reconciliations WHERE identification=? AND rental_identification=? AND confirmation_type='balance_due' AND payment_type='rental_receipt'").get(appliesToId,rentalId) as any;
+    if (!due || due.status !== "confirmed_unreconciled") throw new Error("Choose an open confirmed balance for this rental");
+    const applied = Number((db.prepare("SELECT COALESCE(SUM(amount_cents),0) AS total FROM rental_payment_reconciliations WHERE applies_to_reconciliation_identification=? AND confirmation_type='payment_amount' AND payment_type='rental_receipt'").get(appliesToId) as any).total || 0);
+    if (applied + amount > Number(due.amount_cents)) throw new Error("Confirmed payments cannot exceed the linked management balance");
+  }
 
   const result = db.prepare(`INSERT INTO rental_payment_reconciliations
-    (rental_identification,confirmation_type,payment_type,amount_cents,confirmed_transaction_date,confirmed_payment_method,confirmed_reference,notes,idempotency_key)
-    VALUES (?,?,?,?,?,?,?,?,?)`).run(rentalId,confirmationType,paymentType,amount,confirmedDate,confirmedMethod,confirmedReference,notes,idempotencyKey);
+    (rental_identification,confirmation_type,payment_type,amount_cents,confirmed_transaction_date,confirmed_payment_method,confirmed_reference,notes,idempotency_key,applies_to_reconciliation_identification)
+    VALUES (?,?,?,?,?,?,?,?,?,?)`).run(rentalId,confirmationType,paymentType,amount,confirmedDate,confirmedMethod,confirmedReference,notes,idempotencyKey,appliesToId);
   const row = db.prepare("SELECT * FROM rental_payment_reconciliations WHERE identification=?").get(result.lastInsertRowid) as any;
   db.prepare("INSERT INTO source_record_audit(source_type,source_identification,action,new_payload,reason) VALUES ('rental_payment_reconciliation',?,'created',?,'Confirmed amount recorded without a payment date, method, or cash journal')")
     .run(Number(row.identification), JSON.stringify(row));
@@ -1355,17 +1420,179 @@ export function summarizeUnreconciledRentalConfirmations(rows: any[], postedBala
   const sum = (predicate: (row: any) => boolean) => unresolved.filter(predicate).reduce((total, row) => total + Number(row.amount_cents || 0), 0);
   const confirmedPaymentCents = sum(row => row.confirmation_type === "payment_amount");
   const confirmedBalanceDueCents = sum(row => row.confirmation_type === "balance_due");
-  const rentalReceiptCents = sum(row => row.confirmation_type === "payment_amount" && row.payment_type === "rental_receipt");
+  const rentalReceiptCents = sum(row => row.confirmation_type === "payment_amount" && row.payment_type === "rental_receipt"
+    && row.applies_to_reconciliation_identification == null);
   const rentalRefundCents = sum(row => row.confirmation_type === "payment_amount" && row.payment_type === "rental_refund");
   const depositReceiptCents = sum(row => row.confirmation_type === "payment_amount" && row.payment_type === "deposit_receipt");
+  const balanceSnapshots = rows.filter(row => row.confirmation_type === "balance_due" && row.payment_type === "rental_receipt")
+    .sort((a,b) => String(a.created_at || "").localeCompare(String(b.created_at || "")) || Number(a.identification || 0) - Number(b.identification || 0));
+  const latestBalance = balanceSnapshots.at(-1) || null;
+  const managementBalancePaymentsCents = latestBalance
+    ? rows.filter(row => Number(row.applies_to_reconciliation_identification) === Number(latestBalance.identification)
+      && row.confirmation_type === "payment_amount" && row.payment_type === "rental_receipt" && !["voided","void","cancelled"].includes(row.status))
+      .reduce((total,row) => total + Number(row.amount_cents || 0),0)
+    : 0;
+  const managementBalanceRemainingCents = latestBalance
+    ? latestBalance.status === "resolved" ? 0 : Math.max(0,Number(latestBalance.amount_cents || 0) - managementBalancePaymentsCents)
+    : null;
   return {
     confirmedPaymentCents,
     confirmedBalanceDueCents,
     rentalReceiptCents,
     rentalRefundCents,
     depositReceiptCents,
-    renterDueAfterConfirmedReceiptsCents: postedBalanceCents == null ? null : Math.max(0, postedBalanceCents - rentalReceiptCents + rentalRefundCents),
+    managementBalanceReconciliationIdentification: latestBalance ? Number(latestBalance.identification) : null,
+    managementBalanceSnapshotCents: latestBalance ? Number(latestBalance.amount_cents || 0) : null,
+    managementBalancePaymentsCents,
+    managementBalanceRemainingCents,
+    renterDueAfterConfirmedReceiptsCents: postedBalanceCents == null ? managementBalanceRemainingCents : Math.max(0, postedBalanceCents - rentalReceiptCents + rentalRefundCents),
   };
+}
+
+type CollectionPlanInstallmentInput = { amount_cents: number; due_date?: string | null };
+
+function collectionPlanBalanceRemaining(db: Database.Database, rentalId: number, balanceId: number) {
+  const due = db.prepare(`SELECT identification,amount_cents,status FROM rental_payment_reconciliations
+    WHERE identification=? AND rental_identification=? AND confirmation_type='balance_due' AND payment_type='rental_receipt'`).get(balanceId,rentalId) as any;
+  if (!due || due.status !== "confirmed_unreconciled") throw new Error("Choose an open confirmed management balance for this rental");
+  const confirmed = Number((db.prepare(`SELECT COALESCE(SUM(amount_cents),0) AS total FROM rental_payment_reconciliations
+    WHERE applies_to_reconciliation_identification=? AND confirmation_type='payment_amount' AND payment_type='rental_receipt' AND status NOT IN ('voided','void','cancelled')`).get(balanceId) as any).total || 0);
+  const postedPlanAllocations = Number((db.prepare(`SELECT COALESCE(SUM(amount_cents),0) AS total FROM rental_collection_plan_allocations a
+    JOIN rental_collection_plans p ON p.identification=a.plan_identification
+    WHERE p.management_balance_reconciliation_identification=? AND a.source_type='posted_payment'`).get(balanceId) as any).total || 0);
+  return { due, remainingCents: Math.max(0,Number(due.amount_cents)-confirmed-postedPlanAllocations) };
+}
+
+function collectionPlanDetails(db: Database.Database, plan: any, today: string) {
+  const version = db.prepare(`SELECT * FROM rental_collection_plan_versions WHERE plan_identification=? ORDER BY version DESC LIMIT 1`).get(Number(plan.identification)) as any;
+  if (!version) return null;
+  const versionRows=db.prepare(`SELECT * FROM rental_collection_plan_versions WHERE plan_identification=? ORDER BY version`).all(Number(plan.identification)) as any[];
+  const mapInstallments=(versionId:number)=> (db.prepare(`SELECT i.*,COALESCE((SELECT SUM(a.amount_cents) FROM rental_collection_plan_allocations a
+      WHERE a.installment_identification=i.identification),0) AS allocated_cents
+    FROM rental_collection_plan_installments i WHERE i.plan_version_identification=? ORDER BY i.installment_ordinal,i.identification`).all(versionId) as any[])
+    .map((item) => {
+      const allocated = Number(item.allocated_cents || 0), remaining = Math.max(0,Number(item.amount_cents)-allocated);
+      const status = remaining === 0 ? "paid" : allocated > 0 ? "partially_paid" : !item.due_date ? "scheduled" : item.due_date < today ? "overdue" : "scheduled";
+      return { identification:Number(item.identification),ordinal:Number(item.installment_ordinal),amount_cents:Number(item.amount_cents),due_date:item.due_date||null,allocated_cents:allocated,remaining_cents:remaining,status };
+    });
+  const installments=mapInstallments(Number(version.identification));
+  const versions=versionRows.map(row=>({version:Number(row.version),total_cents:Number(row.total_cents),reason:row.reason,created_at:row.created_at,installments:mapInstallments(Number(row.identification))}));
+  const allocationHistory=db.prepare(`SELECT a.*,v.version,i.installment_ordinal,i.amount_cents AS installment_amount_cents,i.due_date
+    FROM rental_collection_plan_allocations a JOIN rental_collection_plan_installments i ON i.identification=a.installment_identification
+    JOIN rental_collection_plan_versions v ON v.identification=i.plan_version_identification
+    WHERE a.plan_identification=? ORDER BY a.identification`).all(Number(plan.identification));
+  const status=plan.status==="cancelled"?"cancelled":installments.length>0&&installments.every((item)=>item.remaining_cents===0)?"completed":"active";
+  return { identification:Number(plan.identification),source_management_balance_identification:Number(plan.management_balance_reconciliation_identification),version:Number(version.version),status,total_cents:Number(version.total_cents),installments,versions,allocation_history:allocationHistory };
+}
+
+export function listRentalCollectionPlans(db: Database.Database, rentalId: number, today: string) {
+  return (db.prepare("SELECT * FROM rental_collection_plans WHERE rental_identification=? ORDER BY identification").all(rentalId) as any[])
+    .map((plan) => collectionPlanDetails(db,plan,today)).filter(Boolean);
+}
+
+/** Append a user-agreed collection schedule without changing contract billing or accounting. */
+export function saveRentalCollectionPlan(db: Database.Database, input: any) {
+  const rentalId=Number(input.rental_identification),balanceId=Number(input.management_balance_reconciliation_identification);
+  const planId=input.plan_identification==null||input.plan_identification===""?null:Number(input.plan_identification);
+  const key=String(input.idempotency_key||"").trim(),reason=String(input.reason||"").trim();
+  if(!Number.isSafeInteger(rentalId)||rentalId<=0||!Number.isSafeInteger(balanceId)||balanceId<=0) throw new Error("Choose a rental and confirmed management balance");
+  if(!key||key.length>120||reason.length<8||reason.length>1000) throw new Error("Provide an idempotency key and an amendment reason of 8 to 1000 characters");
+  if(!Array.isArray(input.installments)||input.installments.length<1||input.installments.length>60) throw new Error("Enter 1 to 60 agreed installments");
+  const installments:CollectionPlanInstallmentInput[]=input.installments.map((row:any)=>({amount_cents:Number(row.amount_cents),due_date:row.due_date==null||row.due_date===""?null:String(row.due_date)}));
+  if(installments.some((row)=>!Number.isSafeInteger(row.amount_cents)||row.amount_cents<=0||row.due_date!=null&&!validDate(row.due_date))) throw new Error("Each installment needs positive whole cents and a valid agreed due date or no date");
+  const total=installments.reduce((sum,row)=>sum+row.amount_cents,0);
+  if(!Number.isSafeInteger(total)) throw new Error("Installment total is outside the supported amount range");
+  const requestPayload=JSON.stringify({rentalId,balanceId,planId,installments,reason});
+  const requestHash=createHash("sha256").update(requestPayload).digest("hex");
+  const replay=db.prepare("SELECT plan_identification,request_hash FROM rental_collection_plan_versions WHERE idempotency_key=?").get(key) as any;
+  if(replay) {
+    if(replay.request_hash!==requestHash) throw new Error("This collection-plan request key was already used for different information");
+    const plan=db.prepare("SELECT * FROM rental_collection_plans WHERE identification=?").get(Number(replay.plan_identification)) as any;
+    return {plan:collectionPlanDetails(db,plan,String(input.today||"9999-12-31")),replayed:true};
+  }
+  const {due,remainingCents}=collectionPlanBalanceRemaining(db,rentalId,balanceId);
+  let plan:any;
+  if(planId==null) {
+    plan=db.prepare("SELECT * FROM rental_collection_plans WHERE rental_identification=? AND management_balance_reconciliation_identification=?").get(rentalId,balanceId) as any;
+    if(plan?.status==="active") throw new Error("An active collection plan already exists. Amend that plan instead.");
+    if(plan) db.prepare("UPDATE rental_collection_plans SET status='active',updated_at=CURRENT_TIMESTAMP WHERE identification=?").run(Number(plan.identification));
+    else {
+      const created=db.prepare("INSERT INTO rental_collection_plans(rental_identification,management_balance_reconciliation_identification) VALUES (?,?)").run(rentalId,balanceId);
+      plan=db.prepare("SELECT * FROM rental_collection_plans WHERE identification=?").get(Number(created.lastInsertRowid));
+    }
+  } else {
+    plan=db.prepare("SELECT * FROM rental_collection_plans WHERE identification=? AND rental_identification=? AND management_balance_reconciliation_identification=? AND status='active'").get(planId,rentalId,balanceId) as any;
+    if(!plan) throw new Error("Choose an active collection plan for this balance");
+  }
+  if(total!==remainingCents) throw new Error(`Installments must total the open management balance of ${remainingCents} cents`);
+  const version=Number(plan.current_version||0)+1;
+  const savedVersion=db.prepare(`INSERT INTO rental_collection_plan_versions(plan_identification,version,total_cents,request_hash,idempotency_key,reason,actor_name)
+    VALUES (?,?,?,?,?,?,?)`).run(Number(plan.identification),version,total,requestHash,key,reason,String(input.actor_name||"Local operator").slice(0,120));
+  const versionId=Number(savedVersion.lastInsertRowid);
+  const addInstallment=db.prepare("INSERT INTO rental_collection_plan_installments(plan_version_identification,installment_ordinal,amount_cents,due_date) VALUES (?,?,?,?)");
+  installments.forEach((row,index)=>addInstallment.run(versionId,index+1,row.amount_cents,row.due_date));
+  db.prepare("UPDATE rental_collection_plans SET current_version=?,updated_at=CURRENT_TIMESTAMP WHERE identification=?").run(version,Number(plan.identification));
+  const next=db.prepare("SELECT * FROM rental_collection_plans WHERE identification=?").get(Number(plan.identification)) as any;
+  db.prepare("INSERT INTO source_record_audit(source_type,source_identification,action,previous_payload,new_payload,reason) VALUES ('rental_collection_plan',?,?,?, ?,?)")
+    .run(Number(plan.identification),planId==null?"created":"updated",planId==null?null:JSON.stringify(plan),JSON.stringify({version,total_cents:total,installments}),reason);
+  return {plan:collectionPlanDetails(db,next,String(input.today||"9999-12-31")),replayed:false};
+}
+
+/** Link a real or confirmed receipt to one agreed plan installment. This does not post accounting. */
+export function allocateRentalCollectionPlanPayment(db: Database.Database,input:any) {
+  const rentalId=Number(input.rental_identification),planId=Number(input.plan_identification),installmentId=Number(input.installment_identification);
+  const sourceType=String(input.source_type||""),sourceId=Number(input.source_identification),amount=Number(input.amount_cents);
+  const key=String(input.idempotency_key||"").trim(),reason=String(input.reason||"").trim();
+  if(!Number.isSafeInteger(rentalId)||rentalId<=0||!Number.isSafeInteger(planId)||planId<=0||!Number.isSafeInteger(installmentId)||installmentId<=0||!Number.isSafeInteger(sourceId)||sourceId<=0||!Number.isSafeInteger(amount)||amount<=0) throw new Error("Choose a plan, installment, receipt and positive amount in whole cents");
+  if(!["posted_payment","confirmed_receipt"].includes(sourceType)||!key||key.length>120||reason.length<8||reason.length>1000) throw new Error("Choose a supported receipt source and provide an idempotency key and reason");
+  const hash=createHash("sha256").update(JSON.stringify({rentalId,planId,installmentId,sourceType,sourceId,amount,reason})).digest("hex");
+  const replay=db.prepare("SELECT * FROM rental_collection_plan_allocations WHERE idempotency_key=?").get(key) as any;
+  if(replay) {
+    const replayPlan=db.prepare("SELECT rental_identification FROM rental_collection_plans WHERE identification=?").get(Number(replay.plan_identification)) as any;
+    const same=Number(replay.plan_identification)===planId&&Number(replay.installment_identification)===installmentId&&replay.source_type===sourceType
+      &&Number(replay.rental_payment_identification||replay.payment_reconciliation_identification)===sourceId&&Number(replay.amount_cents)===amount&&replay.reason===reason
+      &&Number(replayPlan?.rental_identification)===rentalId;
+    if(!same) throw new Error("This allocation request key was already used for different information");
+    return {allocation:replay,replayed:true};
+  }
+  const plan=db.prepare("SELECT * FROM rental_collection_plans WHERE identification=? AND rental_identification=? AND status='active'").get(planId,rentalId) as any;
+  if(!plan) throw new Error("Choose an active collection plan for this rental");
+  const installment=db.prepare(`SELECT i.* FROM rental_collection_plan_installments i
+    JOIN rental_collection_plan_versions v ON v.identification=i.plan_version_identification
+    WHERE i.identification=? AND v.plan_identification=? AND v.version=?`).get(installmentId,planId,Number(plan.current_version)) as any;
+  if(!installment) throw new Error("Choose an installment from the current plan version");
+  let sourceRemaining=0, paymentId:number|null=null, reconciliationId:number|null=null;
+  if(sourceType==="posted_payment") {
+    const payment=db.prepare("SELECT * FROM rental_payments WHERE identification=? AND rental_identification=? AND payment_type='rental_receipt' AND status='posted'").get(sourceId,rentalId) as any;
+    if(!payment) throw new Error("Choose an existing posted rental receipt for this renter");
+    const linkedConfirmation=db.prepare("SELECT identification FROM rental_payment_reconciliations WHERE resolution_payment_identification=? AND applies_to_reconciliation_identification=?").get(sourceId,Number(plan.management_balance_reconciliation_identification));
+    if(linkedConfirmation) throw new Error("This posted receipt already resolves a linked confirmation. Allocate that confirmation record to avoid counting one payment twice.");
+    const existingPlanAllocations=Number((db.prepare("SELECT COALESCE(SUM(amount_cents),0) AS total FROM rental_collection_plan_allocations WHERE source_type='posted_payment' AND rental_payment_identification=?").get(sourceId) as any).total||0);
+    const billingAllocations=Number((db.prepare("SELECT COALESCE(SUM(ABS(amount_cents)),0) AS total FROM rental_payment_allocations WHERE payment_identification=?").get(sourceId) as any).total||0);
+    sourceRemaining=Math.max(0,Number(payment.amount_cents)-existingPlanAllocations-billingAllocations);paymentId=sourceId;
+  } else {
+    const confirmation=db.prepare(`SELECT * FROM rental_payment_reconciliations WHERE identification=? AND rental_identification=?
+      AND confirmation_type='payment_amount' AND payment_type='rental_receipt' AND status IN ('confirmed_unreconciled','resolved') AND applies_to_reconciliation_identification=?`).get(sourceId,rentalId,Number(plan.management_balance_reconciliation_identification)) as any;
+    if(!confirmation) throw new Error("Choose a confirmed receipt explicitly linked to this management balance");
+    if(confirmation.status==="resolved") {
+      const matched=db.prepare("SELECT identification FROM rental_payments WHERE identification=? AND status='posted'").get(Number(confirmation.resolution_payment_identification));
+      if(!matched) throw new Error("The linked confirmation no longer has an active posted receipt");
+    }
+    const existingPlanAllocations=Number((db.prepare("SELECT COALESCE(SUM(amount_cents),0) AS total FROM rental_collection_plan_allocations WHERE source_type='confirmed_receipt' AND payment_reconciliation_identification=?").get(sourceId) as any).total||0);
+    const billingAllocations=confirmation.status==="resolved"
+      ? Number((db.prepare("SELECT COALESCE(SUM(ABS(amount_cents)),0) AS total FROM rental_payment_allocations WHERE payment_identification=?").get(Number(confirmation.resolution_payment_identification)) as any).total||0)
+      : 0;
+    sourceRemaining=Math.max(0,Number(confirmation.amount_cents)-existingPlanAllocations-billingAllocations);reconciliationId=sourceId;
+  }
+  if(amount>sourceRemaining) throw new Error("Allocation exceeds the source receipt's unallocated amount");
+  const allocatedToInstallment=Number((db.prepare("SELECT COALESCE(SUM(amount_cents),0) AS total FROM rental_collection_plan_allocations WHERE installment_identification=?").get(installmentId) as any).total||0);
+  if(amount>Number(installment.amount_cents)-allocatedToInstallment) throw new Error("Allocation exceeds the installment's remaining amount");
+  const created=db.prepare(`INSERT INTO rental_collection_plan_allocations(plan_identification,installment_identification,source_type,rental_payment_identification,payment_reconciliation_identification,amount_cents,idempotency_key,reason,actor_name)
+    VALUES (?,?,?,?,?,?,?,?,?)`).run(planId,installmentId,sourceType,paymentId,reconciliationId,amount,key,reason,String(input.actor_name||"Local operator").slice(0,120));
+  const allocation=db.prepare("SELECT * FROM rental_collection_plan_allocations WHERE identification=?").get(Number(created.lastInsertRowid));
+  db.prepare("INSERT INTO source_record_audit(source_type,source_identification,action,new_payload,reason) VALUES ('rental_collection_plan',?,'updated',?,?)")
+    .run(planId,JSON.stringify(allocation),reason);
+  return {allocation,replayed:false};
 }
 
 export function postExpenseAccrual(db: Database.Database, expense: any, postingDateOverride?: string) {

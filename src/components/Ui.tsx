@@ -5,6 +5,10 @@ import type { ReactNode } from "react";
 const modalCloseStack: Array<() => boolean> = [];
 export function requestModalClose() { return modalCloseStack.at(-1)?.() ?? true; }
 
+export function needsModalUnsavedConfirmation(initial:string|null,current:string|null,userEdited:boolean) {
+  return userEdited&&initial!==null&&current!==initial;
+}
+
 export type CalculationDetail = { label: string; value: string };
 
 export function Metric({
@@ -131,6 +135,15 @@ export function Modal({
         }));
     };
     initialFormState.current = JSON.stringify(snapshot());
+    let userEditedForm=false;
+    const markUserEdit=(event:Event)=>{
+      const target=event.target;
+      if(!(target instanceof Element)||target.closest('button[aria-label^="Close "]')) return;
+      if(target.closest('input,select,textarea,button,[role="button"]')) userEditedForm=true;
+    };
+    dialog?.addEventListener("input",markUserEdit,true);
+    dialog?.addEventListener("change",markUserEdit,true);
+    dialog?.addEventListener("click",markUserEdit,true);
     const observer = new MutationObserver(() => {
       if (initialFormState.current === "null" && dialog?.querySelector("form")) {
         initialFormState.current = JSON.stringify(snapshot());
@@ -141,7 +154,7 @@ export function Modal({
     const requestClose = () => {
       const current = JSON.stringify(snapshot());
       const initial = initialFormState.current;
-      if (initial !== null && current !== initial && !window.confirm("You have unsaved changes. Close without saving?")) return false;
+      if (needsModalUnsavedConfirmation(initial,current,userEditedForm) && !window.confirm("You have unsaved changes. Close without saving?")) return false;
       closeRef.current();
       return true;
     };
@@ -158,7 +171,7 @@ export function Modal({
       else if (!event.shiftKey && document.activeElement === lastItem) { event.preventDefault(); firstItem.focus(); }
     };
     document.addEventListener("keydown", onKeyDown);
-    return () => { observer.disconnect(); document.removeEventListener("keydown", onKeyDown); const index = modalCloseStack.lastIndexOf(requestClose); if (index >= 0) modalCloseStack.splice(index, 1); previousFocus.current?.focus(); };
+    return () => { observer.disconnect(); dialog?.removeEventListener("input",markUserEdit,true); dialog?.removeEventListener("change",markUserEdit,true); dialog?.removeEventListener("click",markUserEdit,true); document.removeEventListener("keydown", onKeyDown); const index = modalCloseStack.lastIndexOf(requestClose); if (index >= 0) modalCloseStack.splice(index, 1); previousFocus.current?.focus(); };
   }, []);
   return (
     <div

@@ -14,7 +14,9 @@ type Props = {
   rentals: Rental[];
   expenses: Expense[];
   availabilityBlocks: FleetAvailabilityBlock[];
-  dashboardCashData: { transactions?: any[]; cancelledRentalIds?: number[]; recognizedRentalRevenue?: any[]; switchPriceTerms?: any[]; otherCashFlows?: any[] };
+  dashboardCashData: { transactions?: any[]; cancelledRentalIds?: number[]; recognizedRentalRevenue?: any[]; switchPriceTerms?: any[]; otherCashFlows?: any[]; rentalInstallments?:any[]; rentalBalances?:any[]; confirmedRentalReceipts?:any[]; managementBalanceConfirmations?:any[] };
+  insuranceRecords?: any[];
+  insuranceReimbursementTransactions?: any[];
   vehicleLoanLedgers?: Record<number, VehicleFinancingLedger>;
   rentalRevenue: (rental: Rental) => number;
   today: string;
@@ -83,6 +85,8 @@ export function BusinessPlanningPanel(props: Props) {
       recognizedRentalRevenue: dashboardCashData.recognizedRentalRevenue || [],
       switchPriceTerms: dashboardCashData.switchPriceTerms || [],
       otherCashFlows: dashboardCashData.otherCashFlows || [], availabilityBlocks,
+      rentalInstallments:dashboardCashData.rentalInstallments||[],rentalBalances:dashboardCashData.rentalBalances||[],confirmedRentalReceipts:dashboardCashData.confirmedRentalReceipts||[],managementBalanceConfirmations:dashboardCashData.managementBalanceConfirmations||[],
+      insuranceRecords:props.insuranceRecords||[],insuranceReimbursementTransactions:props.insuranceReimbursementTransactions||[],
       vehicleLoanLedgers,
       cancelledRentalIds: dashboardCashData.cancelledRentalIds || [], today, vehicleId, rentalValue: rentalRevenue,
     };
@@ -194,7 +198,7 @@ export function FleetMonthlyTargetSummary({ context }: { context: any }) {
     cars: context.cars || [], rentals: context.rentals || [], expenses: context.expenses || [],
     vehicleLoanLedgers: context.vehicleFinancingLedgers || {},
     transactions: dashboardCashData.transactions || [], recognizedRentalRevenue: dashboardCashData.recognizedRentalRevenue || [], switchPriceTerms: dashboardCashData.switchPriceTerms || [],
-    otherCashFlows: dashboardCashData.otherCashFlows || [], availabilityBlocks: context.availabilityBlocks || [],
+    otherCashFlows: dashboardCashData.otherCashFlows || [], rentalInstallments:dashboardCashData.rentalInstallments||[],rentalBalances:dashboardCashData.rentalBalances||[],confirmedRentalReceipts:dashboardCashData.confirmedRentalReceipts||[],managementBalanceConfirmations:dashboardCashData.managementBalanceConfirmations||[],availabilityBlocks: context.availabilityBlocks || [],
     cancelledRentalIds: dashboardCashData.cancelledRentalIds || [], period: targetMonth, today: context.today(),
     vehicleId: "all", rentalValue: context.rentalRevenue,
   });

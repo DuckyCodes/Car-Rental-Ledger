@@ -133,13 +133,18 @@ const loanPaymentDate = (car: Car, month: string) => {
   });
   return {contractualDate,paymentDate:processing.processingDate||contractualDate,processingStatus:processing.status};
 };
-const scheduledInterestCents = (car: Car, balanceCents: number, month: string, principalAdjustments: readonly { transaction_date: string; principal_cents: number }[] = []) => {
-  const method=String(car.loan_interest_method||"");
+const scheduledInterestCents = (car: Car, balanceCents: number, month: string, principalAdjustments: readonly { transaction_date: string; principal_cents: number }[] = [], accrualStartDate?:string) => {
+  const storedMethod=String(car.loan_interest_method||"").trim().toLowerCase();
+  const method=storedMethod.includes("daily")&&storedMethod.includes("actual/365")&&storedMethod.includes("366")
+    ? "daily_actual_actual"
+    : storedMethod.includes("daily")&&storedMethod.includes("actual/365")
+      ? "daily_actual_365"
+      : storedMethod;
   if(method!=="daily_actual_365"&&method!=="daily_actual_actual") return Math.max(0,Math.round(balanceCents*loanMonthlyRate(car)));
   const firstDate=firstScheduledPaymentDate(car);
   const dueDate=loanPaymentDate(car,month).paymentDate;
   const previousMonth=monthAt(month,-1);
-  const startDate=month===monthKey(firstDate)?String(car.loan_start_date||firstDate):loanPaymentDate(car,previousMonth).paymentDate;
+  const startDate=accrualStartDate||(month===monthKey(firstDate)?String(car.loan_start_date||firstDate):loanPaymentDate(car,previousMonth).paymentDate);
   let cursor=new Date(`${startDate}T00:00:00Z`);
   const end=new Date(`${dueDate}T00:00:00Z`);
   let accrued=0;
@@ -645,7 +650,9 @@ export function contractualLoanPaymentSchedule(
     const balancePostedMatching=postedMatching.filter((tx)=>!reconciliation||tx.transaction_date>reconciliation.effective_date);
     const postedIncludedInReconciliation=Boolean(reconciliation&&postedMatching.some((tx)=>tx.transaction_date<=reconciliation.effective_date));
     const balanceBeforeScheduled=Math.max(0,balanceCents-extraPrincipalCents);
-    const interestCents=scheduledInterestCents(car,balanceCents,month,periodExtras);
+    const interestStartDate=reconciliation&&previousPaymentDate<reconciliation.effective_date&&date.paymentDate>reconciliation.effective_date
+      ? reconciliation.effective_date : undefined;
+    const interestCents=scheduledInterestCents(car,balanceCents,month,periodExtras,interestStartDate);
     const final=index===term-1;
     const scheduledPrincipalCents=final?balanceBeforeScheduled:Math.min(balanceBeforeScheduled,Math.max(0,toCents(loanMonthlyPayment(car))-interestCents));
     const daysUntil=(Date.parse(`${date.paymentDate}T00:00:00Z`)-todayTimestamp)/86400000;

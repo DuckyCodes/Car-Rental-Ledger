@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { appendRentalSwitchContractAdjustment, adjustRentalContract, buildRentalAssignmentReconciliationPreview, ensureRentalBaseContractTerm, getLedgerAccountBalanceCents, installAccountingSchema, postExpenseAccrual, postJournal, postRentalAssignmentExpenseReclassification, postRentalAssignmentRevenueReclassification, postRentalRecognitionThrough, recordExpensePayment, recordRentalPayment, recordConfirmedUnreconciledRentalPayment, resolveConfirmedRentalPaymentReconciliation, summarizeUnreconciledRentalConfirmations, recordInsuranceReimbursement, voidInsuranceReimbursement, reverseActiveSourceJournals, postConfirmedRentalReceiptToClearing, recordClearedRentalPayment } from './accounting';
+import { appendRentalSwitchContractAdjustment, adjustRentalContract, allocateRentalCollectionPlanPayment, buildRentalAssignmentReconciliationPreview, ensureRentalBaseContractTerm, getLedgerAccountBalanceCents, installAccountingSchema, listRentalCollectionPlans, postExpenseAccrual, postJournal, postRentalAssignmentExpenseReclassification, postRentalAssignmentRevenueReclassification, postRentalRecognitionThrough, recordExpensePayment, recordRentalPayment, recordConfirmedUnreconciledRentalPayment, resolveConfirmedRentalPaymentReconciliation, saveRentalCollectionPlan, summarizeUnreconciledRentalConfirmations, recordInsuranceReimbursement, voidInsuranceReimbursement, reverseActiveSourceJournals, postConfirmedRentalReceiptToClearing, recordClearedRentalPayment } from './accounting';
 import { installInsuranceSchema, insuranceBackupTables } from './insuranceSchema';
 import { allocateCentsByWeights, installmentStatus, planInstallmentAllocations } from '../src/rentalReceivables';
 import { calculateInsurancePassThroughCents, calculateMileageLedger } from '../src/rentalModels';
@@ -570,7 +570,16 @@ app.get('/api/dashboard/cash-transactions', (_req,res) => {
       AND je.source_type NOT LIKE '%expense_payment%' AND je.source_type NOT LIKE '%insurance_reimbursement%'
       AND je.source_type NOT LIKE '%expense%' AND je.status IN ('posted','reversal')
     GROUP BY je.entry_date,jl.vehicle_identification`).all();
-  res.json({transactions:rows,cancelledRentalIds:cancelled,recognizedRentalRevenue,switchPriceTerms,otherCashFlows});
+  const rentalIds=(db.prepare('SELECT identification FROM rentals WHERE deleted_at IS NULL ORDER BY identification').all() as any[]).map(row=>Number(row.identification));
+  const rentalInstallments=rentalIds.flatMap(rentalId=>installmentsForRental(rentalId).map((row:any)=>({...row,rental_identification:rentalId})));
+  const rentalBalances=rentalIds.map(rentalId=>({rental_identification:rentalId,...rentalPaymentSummary(rentalId)}));
+  const confirmedRentalReceipts=db.prepare(`SELECT r.identification AS reconciliation_identification,r.rental_identification,r.confirmation_type,r.payment_type,r.amount_cents,r.status,r.applies_to_reconciliation_identification,c.status AS clearing_status
+    FROM rental_payment_reconciliations r LEFT JOIN confirmed_receipt_clearings c ON c.reconciliation_identification=r.identification
+    WHERE r.confirmation_type='payment_amount' AND r.payment_type='rental_receipt'
+    ORDER BY r.identification`).all();
+  const managementBalanceConfirmations=db.prepare(`SELECT r.* FROM rental_payment_reconciliations r
+    WHERE r.confirmation_type='balance_due' AND r.payment_type='rental_receipt' ORDER BY r.rental_identification,r.identification`).all();
+  res.json({transactions:rows,cancelledRentalIds:cancelled,recognizedRentalRevenue,switchPriceTerms,otherCashFlows,rentalInstallments,rentalBalances,confirmedRentalReceipts,managementBalanceConfirmations});
 });
 app.get('/api/rentals/:identification/payments', (req,res) => {
   const rentalId=Number(req.params.identification);
@@ -581,7 +590,23 @@ app.get('/api/rentals/:identification/payments', (req,res) => {
   const rental=db.prepare('SELECT identification,start_date,end_date,contract_amount_cents FROM rentals WHERE identification=?').get(rentalId);
   const summary=rentalPaymentSummary(rentalId);
   const confirmed=summarizeUnreconciledRentalConfirmations(paymentReconciliations as any[],summary.remaining_balance_cents);
-  res.json({payments,payment_reconciliations:paymentReconciliations,confirmed_payment_unreconciled_cents:confirmed.confirmedPaymentCents,confirmed_balance_due_unreconciled_cents:confirmed.confirmedBalanceDueCents,confirmed_rental_receipt_unreconciled_cents:confirmed.rentalReceiptCents,confirmed_deposit_receipt_unreconciled_cents:confirmed.depositReceiptCents,renter_due_after_confirmed_receipts_cents:confirmed.renterDueAfterConfirmedReceiptsCents,summary,rental,installments:installmentsForRental(rentalId),allocations:db.prepare(`SELECT a.* FROM rental_payment_allocations a JOIN rental_installments i ON i.identification=a.installment_identification WHERE i.rental_identification=? ORDER BY a.created_at,a.identification`).all(rentalId)});
+  res.json({payments,payment_reconciliations:paymentReconciliations,collection_plans:listRentalCollectionPlans(db,rentalId,businessToday()),confirmed_payment_unreconciled_cents:confirmed.confirmedPaymentCents,confirmed_balance_due_unreconciled_cents:confirmed.confirmedBalanceDueCents,confirmed_rental_receipt_unreconciled_cents:confirmed.rentalReceiptCents,confirmed_deposit_receipt_unreconciled_cents:confirmed.depositReceiptCents,renter_due_after_confirmed_receipts_cents:confirmed.renterDueAfterConfirmedReceiptsCents,management_balance_reconciliation_identification:confirmed.managementBalanceReconciliationIdentification,management_balance_snapshot_cents:confirmed.managementBalanceSnapshotCents,management_balance_confirmed_payments_cents:confirmed.managementBalancePaymentsCents,management_balance_remaining_cents:confirmed.managementBalanceRemainingCents,summary,rental,installments:installmentsForRental(rentalId),allocations:db.prepare(`SELECT a.* FROM rental_payment_allocations a JOIN rental_installments i ON i.identification=a.installment_identification WHERE i.rental_identification=? ORDER BY a.created_at,a.identification`).all(rentalId)});
+});
+app.post('/api/rentals/:identification/collection-plans', (req,res) => {
+  const rentalId=Number(req.params.identification);
+  try { requireRole('manager'); } catch(e:any) { return res.status(403).json({error:e.message}); }
+  try {
+    const saved=db.transaction(()=>saveRentalCollectionPlan(db,{...req.body,rental_identification:rentalId,today:businessToday(),actor_name:actorName}))();
+    res.status(saved.replayed?200:201).json(saved);
+  } catch(e:any) { res.status(400).json({error:e.message}); }
+});
+app.post('/api/rentals/:identification/collection-plans/:planId/allocations', (req,res) => {
+  const rentalId=Number(req.params.identification),planId=Number(req.params.planId);
+  try { requireRole('manager'); } catch(e:any) { return res.status(403).json({error:e.message}); }
+  try {
+    const saved=db.transaction(()=>allocateRentalCollectionPlanPayment(db,{...req.body,rental_identification:rentalId,plan_identification:planId,actor_name:actorName}))();
+    res.status(saved.replayed?200:201).json(saved);
+  } catch(e:any) { res.status(400).json({error:e.message}); }
 });
 app.post('/api/rentals/:identification/payment-reconciliations', (req,res) => {
   const rentalId=Number(req.params.identification);
@@ -1422,6 +1447,9 @@ function saveInsuranceRecord(req:any,res:any,id?:number) {
     const amount=Math.round(Number(b.amount_cents ?? Number(b.amount||0)*100));
     const reimbursement=Math.round(Number(b.reimbursement_expected_cents||0));
     if(!Number.isSafeInteger(amount)||amount<0||!Number.isSafeInteger(reimbursement)||reimbursement<0||reimbursement>amount) throw new Error('Insurance and reimbursement amounts must be valid; reimbursement cannot exceed the insurance amount');
+    const existingInsuranceRecord=id?db.prepare('SELECT responsibility,reimbursement_expected_cents FROM insurance_records WHERE identification=?').get(id) as any:null;
+    const unchangedLegacyRenterExpected=existingInsuranceRecord?.responsibility==='renter'&&Number(existingInsuranceRecord.reimbursement_expected_cents)===reimbursement;
+    if(responsibility==='renter'&&reimbursement>0&&!unchangedLegacyRenterExpected) throw new Error('Renter-direct insurance cannot create a business reimbursement receivable. Link a company-paid insurance expense or record the renter obligation as a separate customer balance.');
     const status=responsibility==='renter'?'direct':b.expense_identification?'unpaid':'not_applicable';
     if(responsibility!=='renter'&&!b.expense_identification) throw new Error('Company or shareholder-responsible insurance must link to its original expense');
     if(responsibility==='renter'&&(b.expense_identification||b.reimbursement_expense_identification)) throw new Error('Renter-direct insurance cannot link company expenses or reimbursements');

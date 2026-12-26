@@ -12,8 +12,9 @@ import { KeepSellPlanner } from "./KeepSellPlanner";
 
 type Context = {
   cars: Car[]; rentals: Rental[]; expenses: any[];
+  insuranceRecords?: any[]; insuranceReimbursementTransactions?: any[];
   availabilityBlocks: any[];
-  dashboardCashData: { transactions?: any[]; cancelledRentalIds?: number[]; recognizedRentalRevenue?: any[]; switchPriceTerms?: any[]; otherCashFlows?: any[] };
+  dashboardCashData: { transactions?: any[]; cancelledRentalIds?: number[]; recognizedRentalRevenue?: any[]; switchPriceTerms?: any[]; otherCashFlows?: any[]; rentalInstallments?:any[]; rentalBalances?:any[]; confirmedRentalReceipts?:any[]; managementBalanceConfirmations?:any[] };
   vehicleFinancingLedgers?: Record<number, VehicleFinancingLedger>;
   vehiclePerformanceFor: (car: Car) => { loanBalance: number | null; loanBalanceSource?: string };
   today: () => string;
@@ -154,6 +155,7 @@ export function HypotheticalsPage({ context }: { context: Context }) {
     </div></section>
     <div className="hypothetical-grid">{results.map((scenario) => <ScenarioCard key={scenario.label} scenario={scenario} />)}</div>
     <BusinessPlanningPanel cars={cars} rentals={rentals} expenses={expenses} availabilityBlocks={context.availabilityBlocks} vehicleLoanLedgers={context.vehicleFinancingLedgers || {}}
+      insuranceRecords={context.insuranceRecords||[]} insuranceReimbursementTransactions={context.insuranceReimbursementTransactions||[]}
       dashboardCashData={context.dashboardCashData} rentalRevenue={rentalRevenue} today={context.today()} money={money} selectedVehicleId={car.identification}
       breakEvenAssumptions={{ dailyRate: num(values.dailyRate), deductionRate, kmPerDay: num(values.kmPerDay), variablePerDay: num(values.variablePerDay), variablePerKm: num(values.variablePerKm), depreciationPerKm: num(values.depreciation) }} />
     <CashReservePlanningPanel money={money} />

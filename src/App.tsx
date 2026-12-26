@@ -67,7 +67,7 @@ function App() {
   const [insurancePremiums, setInsurancePremiums] = useState<VehicleInsurancePremium[]>([]);
   const [insuranceReimbursementTransactions, setInsuranceReimbursementTransactions] = useState<any[]>([]);
   const [insuranceCashPayments, setInsuranceCashPayments] = useState<any[]>([]);
-  const [dashboardCashData, setDashboardCashData] = useState<{ transactions: any[]; cancelledRentalIds: number[]; recognizedRentalRevenue: any[]; switchPriceTerms: any[]; otherCashFlows: any[] }>({ transactions: [], cancelledRentalIds: [], recognizedRentalRevenue: [], switchPriceTerms: [], otherCashFlows: [] });
+  const [dashboardCashData, setDashboardCashData] = useState<{ transactions: any[]; cancelledRentalIds: number[]; recognizedRentalRevenue: any[]; switchPriceTerms: any[]; otherCashFlows: any[]; rentalInstallments: any[]; rentalBalances: any[]; confirmedRentalReceipts: any[]; managementBalanceConfirmations: any[] }>({ transactions: [], cancelledRentalIds: [], recognizedRentalRevenue: [], switchPriceTerms: [], otherCashFlows: [], rentalInstallments: [], rentalBalances: [], confirmedRentalReceipts: [], managementBalanceConfirmations: [] });
   const [valuations, setValuations] = useState<Valuation[]>([]);
   const [availabilityBlocks, setAvailabilityBlocks] = useState<FleetAvailabilityBlock[]>([]);
   const [entities, setEntities] = useState<AccountingEntity[]>([]);
@@ -223,7 +223,7 @@ function App() {
         api<VehicleInsurancePremium[]>("/vehicle-insurance-premiums"),
         api<any[]>("/insurance-reimbursement-transactions"),
         api<any[]>("/insurance-cash-payments"),
-        api<{ transactions: any[]; cancelledRentalIds: number[]; recognizedRentalRevenue: any[]; switchPriceTerms: any[]; otherCashFlows: any[] }>("/dashboard/cash-transactions"),
+        api<{ transactions: any[]; cancelledRentalIds: number[]; recognizedRentalRevenue: any[]; switchPriceTerms: any[]; otherCashFlows: any[]; rentalInstallments: any[]; rentalBalances: any[]; confirmedRentalReceipts: any[]; managementBalanceConfirmations: any[] }>("/dashboard/cash-transactions"),
         api<FleetAvailabilityBlock[]>("/availability-blocks"),
       ]);
       setCars(c);
