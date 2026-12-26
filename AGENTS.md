@@ -1,5 +1,15 @@
 # Rental Ledger development workflow
 
+## Mandatory privacy and publication controls
+
+- Real business information, customer information, payment histories, actual financial amounts, customer documents, receipts, and actual-data screenshots stay outside Git.
+- Public documentation, reports, tests, and demonstrations use synthetic records only. Never include actual customer names or actual financial results.
+- Actual-data verification reports remain private and local. Never upload private reports as CI artifacts.
+- Keep credentials, local configuration, database files, backups, exports, logs, and uploaded documents outside Git. `.gitignore` does not protect already tracked files; check tracked changes and history separately.
+- Commit messages, pull requests, issue comments, and release notes must contain no confidential information.
+- Automatic pushes require successful privacy and secret scans plus independent privacy review. Failed scans block publication. No agent may bypass a failed privacy safeguard.
+- Do not resume routine development or automatic pushes until privacy safeguards have passed independent verification.
+
 ## Permanent feature principles
 
 Every feature must accomplish at least one of these objectives:

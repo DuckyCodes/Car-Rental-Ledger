@@ -1,10 +1,11 @@
 # Car Rental Ledger — Self-Hosted Vehicle Rental Management
 
+After cloning, run `npm run privacy:install-hooks` before creating or pushing commits. Pull requests and main branch pushes also run the privacy and security workflow.
+
 Vehicle rentals, expenses, receipts, and profitability in one app. Self-hosted on a machine you own.
 
 [Developers](#developers) · [Features](#features) · [Data and privacy](#data-and-privacy) · [License](#license)
 
-![Car Rental Ledger dashboard](docs/images/dashboard.png)
 
 Car Rental Ledger is a local-first rental fleet management app for vehicle owners and small rental operators. Record a booking, add the related expenses, and see revenue, cash flow, estimated profit, and depreciation in one place.
 

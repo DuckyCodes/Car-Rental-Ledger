@@ -32,7 +32,7 @@ fs.mkdirSync(receiptDir, { recursive: true });
 const databasePath=path.resolve(process.env.RENTAL_LEDGER_DB_PATH||path.join(dataDir,'rental-ledger.sqlite'));
 fs.mkdirSync(path.dirname(databasePath),{recursive:true});
 const db = new Database(databasePath);
-console.info(JSON.stringify({event:'sqlite_database_open',databasePath}));
+console.info(JSON.stringify({event:'sqlite_database_open'}));
 db.pragma('journal_mode = WAL');
 db.pragma('foreign_keys = ON');
 db.exec(`
