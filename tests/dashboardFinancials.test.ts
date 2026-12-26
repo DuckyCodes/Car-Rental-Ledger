@@ -558,7 +558,7 @@ test("rolling revenue forecast separates confirmed bookings from conditional unc
   assert.equal(result.forecastUnconfirmedRevenueCents,20000);
 });
 
-test("undated insurance reimbursement forecast subtracts paid amounts and keeps unpaid renter reimbursements",()=>{
+test("undated insurance reimbursement forecast subtracts paid amounts and preserves explicit business reimbursement balances",()=>{
   const result=calc({cars:[car(1)],rentals:[],expenses:[],today:"2026-12-25",period:"2027-01",
     insuranceRecords:[
       {identification:1,vehicle_identification:1,responsibility:"company",reimbursement_expected_cents:50000,legacy_reimbursement_cents:5000},
@@ -571,8 +571,9 @@ test("undated insurance reimbursement forecast subtracts paid amounts and keeps 
       {insurance_identification:2,amount_cents:35301,status:"posted"},
     ],
   });
-  assert.equal(result.forecastOutstandingInsuranceReimbursementsCents,25000,"only the business-owned insurance reimbursement remains collectible; renter-direct insurance is excluded");
-  assert.equal(result.forecastUndatedCollectionsCents,25000,"renter-direct insurance stays outside business collections even when a stale record has an expected amount");
+  assert.equal(result.forecastOutstandingInsuranceReimbursementsCents,78703,"posted receipts are deducted while the explicit $537.03 owner-confirmed reimbursement remains collectible");
+  assert.equal(result.forecastUndatedCollectionsCents,78703,"unpaid explicit reimbursement remains separate from actual cash");
+  assert.ok(result.insurancePolicyReviewNotes.some(note=>/payer arrangement must be reconciled/i.test(note)));
 });
 
 test("a management balance snapshot replaces same-rental installment forecast balances",()=>{
@@ -902,6 +903,14 @@ test("insurance duplicate warning only applies to records overlapping the select
   const result = calc({ rentals: [], expenses: oldDuplicateRows, period: "2026-12" });
   assert.equal(result.expenseGroupsCents.insurance, 0);
   assert.equal(result.insurancePolicyReviewNotes.some((note) => /identical source details/i.test(note)), false);
+});
+
+test("explicit insurance reimbursement balance is forecast even when payer classification conflicts", () => {
+  const result = calc({ insuranceRecords: [{ identification: 2, vehicle_identification: 1, responsibility: "renter",
+    reimbursement_expected_cents: 53_703, legacy_reimbursement_cents: 0 }], insuranceReimbursementTransactions: [] });
+  assert.equal(result.forecastOutstandingInsuranceReimbursementsCents, 53_703);
+  assert.equal(result.forecastUndatedCollectionsCents, 53_703);
+  assert.ok(result.insurancePolicyReviewNotes.some(note => /payer arrangement must be reconciled/i.test(note)));
 });
 
 test("vehicle economics uses statement balances or clearly labelled estimates and never counts schedule dates as payments", () => {

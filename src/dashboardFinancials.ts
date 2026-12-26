@@ -483,6 +483,9 @@ export function calculateDashboardFinancials(input: {
   const accrued = expenses.filter((e) => inPeriod(e.incurred_date || e.date));
   const periodInsurance = new Map<number, { grossCents: number; renterCoveredCents: number; financingCents: number }>();
   const insurancePolicyReviewNotes = new Set<string>();
+  if ((input.insuranceRecords || []).some(record => record.responsibility === "renter" && Number(record.reimbursement_expected_cents || 0) > 0)) {
+    insurancePolicyReviewNotes.add("A renter-direct insurance record also has a positive business reimbursement balance. The reimbursement is included as an expected collection from its explicit amount, but the payer arrangement must be reconciled before recording a receipt.");
+  }
   const periodStart = bounds.start;
   const periodEnd = dateAt(utc(bounds.dayLimit) - dayMs);
   const insuranceExpenses = expenses.filter((expense) => isInsuranceExpense(expense) && (expense.recurring_monthly
@@ -863,7 +866,7 @@ export function calculateDashboardFinancials(input: {
   },0);
   forecastUndatedCollectionsCents+=forecastManagementBalanceRemainingCents;
   const forecastOutstandingInsuranceReimbursementsCents=(input.insuranceRecords||[]).filter(record=>
-    record.responsibility!=="renter"&&Number(record.reimbursement_expected_cents||0)>0&&(!record.vehicle_identification||carIds.has(Number(record.vehicle_identification))))
+    Number(record.reimbursement_expected_cents||0)>0&&(!record.vehicle_identification||carIds.has(Number(record.vehicle_identification))))
     .reduce((sum,record)=>{
       const paid=(input.insuranceReimbursementTransactions||[]).filter(tx=>tx.insurance_identification===record.identification&&tx.status==="posted")
         .reduce((total,tx)=>total+Math.max(0,cents(tx.amount_cents)),0);
