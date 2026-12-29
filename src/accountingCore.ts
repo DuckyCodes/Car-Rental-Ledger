@@ -222,4 +222,3 @@ export const reverseJournalLines = (lines: JournalLine[]): JournalLine[] =>
     debitCents: line.creditCents,
     creditCents: line.debitCents,
   }));
-
