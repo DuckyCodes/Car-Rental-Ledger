@@ -1,6 +1,12 @@
 node_modules/
 dist/
 data/
+private/
+private-reports/
+customer-data/
+customer-documents/
+financial-exports/
+actual-data-screenshots/
 *.log
 .DS_Store
 
@@ -13,10 +19,28 @@ data/
 *.sqlite
 *.sqlite-shm
 *.sqlite-wal
+*.sqlite-journal
 *.db
+*.db-shm
+*.db-wal
+*.db-journal
 *.backup
+*.bak
+*.dump
+*.sql.gz
+*.csv
+*.xlsx
+*.xls
+*.pdf
+*.env.local
+*.pem
+*.key
+*.p12
+*.pfx
 backups/
 receipts/
+uploads/
+attachments/
 
 # Editor and operating-system metadata
 .vscode/
