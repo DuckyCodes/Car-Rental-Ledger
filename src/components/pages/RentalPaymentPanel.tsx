@@ -34,6 +34,7 @@ type PaymentReconciliation = {
   clearing_journal_entry_identification?:number|null;
   clearing_payment_identification?:number|null;
 };
+type ReimbursementReceiptRow={identification:number;allocation_identification:number;transaction_date:string;amount_cents:number;payment_method:string;receiving_bank:string;status:string;allocation_type:string;allocation_amount_cents:number;allocation_description:string;insurance_identification:number|null};
 type Installment={identification:number;installment_number:number;service_start:string;service_end:string;issue_date:string;due_date:string;amount_cents:number;paid_cents:number;outstanding_cents:number;status:string};
 type CollectionPlanInstallment={identification:number;ordinal:number;amount_cents:number;due_date:string|null;allocated_cents:number;remaining_cents:number;status:string};
 type CollectionPlan={identification:number;source_management_balance_identification:number;version:number;status:string;total_cents:number;installments:CollectionPlanInstallment[];versions?:any[];allocation_history:any[]};
@@ -62,6 +63,7 @@ export function RentalPaymentPanel({
   onChanged: () => void;
 }) {
   const [payments, setPayments] = useState<Payment[]>([]);
+  const [reimbursementReceipts,setReimbursementReceipts]=useState<ReimbursementReceiptRow[]>([]);
   const [paymentReconciliations, setPaymentReconciliations] = useState<PaymentReconciliation[]>([]);
   const [confirmedPaymentUnreconciledCents, setConfirmedPaymentUnreconciledCents] = useState(0);
   const [confirmedBalanceDueUnreconciledCents, setConfirmedBalanceDueUnreconciledCents] = useState(0);
@@ -105,6 +107,7 @@ export function RentalPaymentPanel({
     try {
       const result = await api<{ payments: Payment[]; payment_reconciliations?:PaymentReconciliation[]; collection_plans?:CollectionPlan[]; confirmed_payment_unreconciled_cents?:number; confirmed_balance_due_unreconciled_cents?:number; confirmed_rental_receipt_unreconciled_cents?:number; confirmed_deposit_receipt_unreconciled_cents?:number; renter_due_after_confirmed_receipts_cents?:number|null; management_balance_reconciliation_identification?:number|null; management_balance_snapshot_cents?:number|null; management_balance_confirmed_payments_cents?:number; management_balance_remaining_cents?:number|null; summary: Summary; rental: RentalSummary; installments:Installment[] }>(`/rentals/${rentalId}/payments`);
       setPayments(result.payments);
+      setReimbursementReceipts(await api<ReimbursementReceiptRow[]>(`/rentals/${rentalId}/reimbursement-receipts`));
       setPaymentReconciliations(result.payment_reconciliations||[]);
       setConfirmedPaymentUnreconciledCents(Number(result.confirmed_payment_unreconciled_cents||0));
       setConfirmedBalanceDueUnreconciledCents(Number(result.confirmed_balance_due_unreconciled_cents||0));
@@ -324,6 +327,8 @@ export function RentalPaymentPanel({
       {payments.length ? <div className="table-panel"><table><thead><tr><th>Date</th><th>Transaction</th><th>Method / reference</th><th>Status</th><th>Amount</th><th /></tr></thead><tbody>
         {payments.map((payment) => <tr key={payment.identification}><td>{payment.transaction_date}</td><td>{payment.payment_type.replace(/_/g, " ")}</td><td>{payment.payment_method}{payment.transaction_reference ? <span className="cell-sub">{payment.transaction_reference}</span> : null}</td><td>{payment.status}</td><td>{money(payment.amount_cents / 100)}</td><td>{payment.status === "posted" && <button type="button" className="text-button" onClick={() => voidPayment(payment)}>Void</button>}</td></tr>)}
       </tbody></table></div> : <p className="cell-sub">No payment events recorded yet.</p>}
+      <h4>Customer reimbursements</h4>
+      {reimbursementReceipts.length?<div className="table-panel"><table><thead><tr><th>Date</th><th>Receipt</th><th>Receiving bank</th><th>Allocation</th><th>Amount</th><th>Status</th></tr></thead><tbody>{reimbursementReceipts.map(row=><tr key={row.allocation_identification}><td>{row.transaction_date}</td><td>#{row.identification} · {money(Number(row.amount_cents)/100)} total · {row.payment_method}</td><td>{row.receiving_bank}</td><td>{row.allocation_type==='insurance'?`Insurance reimbursement · record #${row.insurance_identification}`:row.allocation_type==='electricity'?'Electricity reimbursement':row.allocation_type}{row.allocation_description&&<span className="cell-sub">{row.allocation_description}</span>}</td><td>{money(Number(row.allocation_amount_cents)/100)}</td><td>{row.status}</td></tr>)}</tbody></table><p className="cell-sub">These receipts are kept separate from rental income. Amounts awaiting supporting expense records remain in reimbursement clearing.</p></div>:<p className="cell-sub">No reimbursement receipts recorded.</p>}
       <details className="contract-adjustment">
         <summary>Extension, early return, cancellation, or price change</summary>
         <form className="form-grid payment-entry-form" onSubmit={saveAdjustment}>

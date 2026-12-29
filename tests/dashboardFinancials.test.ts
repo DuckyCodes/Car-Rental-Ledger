@@ -8,7 +8,8 @@ import { timeBasedVehicleDepreciationCents } from "../src/vehicleDepreciation";
 import type { Car, Expense, FleetAvailabilityBlock, Rental } from "../src/model";
 
 test("business date follows Vancouver calendar day across the UTC boundary", () => {
-  assert.equal(dateInTimeZone(new Date("2026-12-25T07:30:00.000Z")), "2026-12-24");
+  // B.C. remains on UTC-7 after its final spring-forward in 2026.
+  assert.equal(dateInTimeZone(new Date("2026-12-25T07:30:00.000Z")), "2026-12-25");
   assert.equal(dateInTimeZone(new Date("2026-12-25T08:30:00.000Z")), "2026-12-25");
 });
 
@@ -392,6 +393,25 @@ test("confirmed future revenue follows selected periods and assignment service d
   assert.equal(fleetCollections.forecastDatedRentalCollectionsCents,180_000);
   assert.equal(firstCollections.forecastDatedRentalCollectionsCents,60_000);
   assert.equal(secondCollections.forecastDatedRentalCollectionsCents,120_000);
+});
+
+test("synthetic monthly vehicle switch reports preserve a full calendar-month rental installment", () => {
+  const switched = rental({ identification: 44, rental_type: "monthly", vehicle_identification: 1,
+    start_date: "2025-12-01", end_date: "2026-03-01", monthly_rate: 1600, direct_total_income: 0,
+    contract_amount_cents: 480000, revenue_allocation_method: "calendar_month", accounting_review_status: "confirmed", vehicle_assignments_json: JSON.stringify([
+      { vehicle_identification: 1, start_date: "2025-12-01", end_date: "2025-12-18" },
+      { vehicle_identification: 4, start_date: "2025-12-18", end_date: "2026-03-01" },
+    ]) });
+  const january = calc({ rentals: [switched], cars: [car(1), car(4)], period: "2026-01", today: "2025-11-27",
+    vehicleFilter: "4", rentalValue: (item) => Number(item.contract_amount_cents || 0) / 100 });
+  const decemberOldVehicle = calc({ rentals: [switched], cars: [car(1), car(4)], period: "2025-12", today: "2025-11-27",
+    vehicleFilter: "1", rentalValue: (item) => Number(item.contract_amount_cents || 0) / 100 });
+  const decemberReplacement = calc({ rentals: [switched], cars: [car(1), car(4)], period: "2025-12", today: "2025-11-27",
+    vehicleFilter: "4", rentalValue: (item) => Number(item.contract_amount_cents || 0) / 100 });
+  assert.equal(january.bookedCents, 160000);
+  assert.equal(january.confirmedFutureRevenueCents, 160000);
+  assert.equal(decemberOldVehicle.bookedCents, 87742);
+  assert.equal(decemberReplacement.bookedCents, 72258);
 });
 
 test("confirmed but unreconciled rental receipts clear renter-facing balances without creating cash",()=>{

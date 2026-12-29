@@ -29,6 +29,7 @@ const defaultAccounts = [
   ["2100", "Deferred rental revenue", "liability", "credit"],
   ["2200", "Refundable security deposits", "liability", "credit"],
   ["2210", "Customer refunds payable", "liability", "credit"],
+  ["2220", "Customer reimbursements awaiting expense reconciliation", "liability", "credit"],
   ["2300", "Vehicle loans payable", "liability", "credit"],
   ["2400", "Shareholder loan payable", "liability", "credit"],
   ["2410", "Due to shareholder for business costs", "liability", "credit"],
@@ -452,6 +453,7 @@ export function installAccountingSchema(db: Database.Database) {
       active INTEGER NOT NULL DEFAULT 1
     )`);
     db.prepare("INSERT INTO accounts(code,name,account_type,normal_balance) VALUES ('1190','Confirmed receipts awaiting bank reconciliation','asset','debit') ON CONFLICT(code) DO NOTHING").run();
+    db.prepare("INSERT INTO accounts(code,name,account_type,normal_balance) VALUES ('2220','Customer reimbursements awaiting expense reconciliation','liability','credit') ON CONFLICT(code) DO NOTHING").run();
     db.exec(`CREATE TABLE IF NOT EXISTS confirmed_receipt_clearings (
       identification INTEGER PRIMARY KEY,
       reconciliation_identification INTEGER NOT NULL UNIQUE REFERENCES rental_payment_reconciliations(identification) ON DELETE RESTRICT,

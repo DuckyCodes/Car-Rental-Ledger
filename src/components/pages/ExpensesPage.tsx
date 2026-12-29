@@ -34,6 +34,7 @@ import { ExpensePaymentPanel } from "./ExpensePaymentPanel";
 import { orderExpenses, type ExpenseSortMode } from "../../expenseOrdering";
 import { archiveExpenseBatch } from "../../expenseBulkArchive";
 import { appendExpenseNoteBatch } from "../../expenseBulkNotes";
+import { buildMonthlyVehicleCommitments, unallocatedMonthlyCommitmentRows } from "../../expenseCommitments";
 
 type PageContext = {
   cars: Car[];
@@ -86,7 +87,7 @@ export function ExpensesPage({ context }: { context: PageContext }) {
     money,
     num,
     today,
-    rentalRevenue,
+    rentalRevenueForSelectedPeriod,
     rentalDistance,
     rentalDepreciation,
     expensesFor,
@@ -130,6 +131,8 @@ export function ExpensesPage({ context }: { context: PageContext }) {
     expenseAmountForPeriod,
     isManualFinanceEntry,
     insuranceCostForMonth,
+    insuranceBreakdownForMonth,
+    insurancePremiums,
     insuranceConfigured,
     totalVehicleKilometres,
     depreciationDescription,
@@ -173,6 +176,25 @@ export function ExpensesPage({ context }: { context: PageContext }) {
     finally { setRestoringExpenseId(null); }
   };
   const orderedExpenses = orderExpenses(visibleExpenses, sortMode);
+  const commitmentsMonth = month === "all" ? today().slice(0, 7) : month;
+  const monthlyCommitments = buildMonthlyVehicleCommitments({
+    cars,
+    expenses,
+    insurancePremiums,
+    month: commitmentsMonth,
+    vehicleFilter: carFilter,
+    insuranceFor: insuranceBreakdownForMonth,
+    loanFor: loanBreakdownForMonth,
+    expenseAppliesToMonth,
+    isManualFinanceEntry,
+  });
+  const unallocatedCommitments = carFilter === "all"
+    ? unallocatedMonthlyCommitmentRows(expenses, commitmentsMonth, expenseAppliesToMonth)
+    : [];
+  const grossCommitmentTotal = monthlyCommitments.reduce((sum, row) => sum + row.grossScheduledCommitment, 0)
+    + unallocatedCommitments.reduce((sum, row) => sum + row.amount, 0);
+  const ownerCommitmentTotal = monthlyCommitments.reduce((sum, row) => sum + row.totalScheduledOwnerCommitment, 0)
+    + unallocatedCommitments.reduce((sum, row) => sum + row.amount, 0);
   const selectedVisibleExpenses = orderedExpenses.filter((expense) => selectedExpenseIds.has(expense.identification));
   const allVisibleExpensesSelected = orderedExpenses.length > 0 && selectedVisibleExpenses.length === orderedExpenses.length;
   const runExpenseArchive = async (expenseIds: number[]) => {
@@ -345,18 +367,109 @@ export function ExpensesPage({ context }: { context: PageContext }) {
           </strong>
         </div>
       </div>
-      <details className="panel secondary-workflows" onToggle={(event) => { const open = event.currentTarget.open; setArchivedExpensesOpen(open); if (open) void loadArchivedExpenses(); }}>
-        <summary>Recently deleted expenses</summary>
-        <div className="secondary-workflows-content">
-          <p>Restoring makes the expense visible for review. Prior payments remain void and journal history is not changed.</p>
-          {archivedExpensesError && <p className="error-banner" role="alert">{archivedExpensesError}</p>}
-          {!archivedExpensesLoaded && !archivedExpensesError && <p className="cell-sub">Loading archived expenses…</p>}
-          {archivedExpensesLoaded && archivedExpenses.length === 0 && <p className="empty-inline">No archived expenses.</p>}
-          {archivedExpensesLoaded && archivedExpenses.length > 0 && <div className="table-panel"><table><thead><tr><th>Expense</th><th>Date</th><th>Amount</th><th>Archived</th><th>Action</th></tr></thead><tbody>
-            {archivedExpenses.map((expense) => <tr key={expense.identification}><td>{expense.description || expense.category}<span className="cell-sub">#{expense.identification} · {expense.category}</span></td><td>{expense.date}</td><td>{money(Math.abs(num(expense.amount)))}</td><td>{expense.deleted_at}</td><td><button type="button" className="secondary compact-button" disabled={restoringExpenseId !== null} onClick={() => void restoreArchivedExpense(expense)}>{restoringExpenseId === expense.identification ? "Restoring…" : "Restore expense"}</button></td></tr>)}
-          </tbody></table></div>}
+      <section className="panel expense-commitments-panel" aria-labelledby="expense-commitments-heading">
+        <div className="expense-commitments-heading">
+          <div>
+            <h3 id="expense-commitments-heading">Full monthly vehicle costs</h3>
+            <p>{commitmentsMonth} plan. The full cost includes all insurance, even when a renter pays the insurer directly. The smaller owner-share amount subtracts renter-covered insurance. These are estimates, and only posted payment records show money paid.</p>
+          </div>
+          <div className="expense-commitments-totals">
+            <strong>{money(grossCommitmentTotal)} / month full fleet cost</strong>
+            <small>{money(ownerCommitmentTotal)} / month owner share after renter coverage</small>
+          </div>
         </div>
-      </details>
+        <p className="cell-sub">Full vehicle cost includes insurance assigned to renters. Owner share subtracts that coverage, including amounts still owed. Neither total proves money was paid. Posted payments are shown separately in the ledger.</p>
+        {monthlyCommitments.map((row) => {
+          const vehicle = cars.find((candidate) => candidate.identification === row.vehicleIdentification);
+          const confirmedBookedRentalValue = monthRentals
+            .filter((rental) => rental.vehicle_identification === row.vehicleIdentification && rental.accounting_review_status === "confirmed")
+            .reduce((sum, rental) => sum + Number(rentalRevenueForSelectedPeriod(rental)), 0);
+          return <details className="expense-commitment-vehicle" key={row.vehicleIdentification}>
+            <summary>
+              <span>{row.vehicleName}</span>
+              <strong>{money(row.grossScheduledCommitment)} / month full cost including insurance</strong>
+              <small>{money(row.totalScheduledOwnerCommitment)} owner share after renter coverage · {money(row.renterCoveredInsurance)} renter-covered insurance</small>
+            </summary>
+            <div className="expense-commitment-breakdown">
+              <dl>
+                <div><dt>Scheduled loan installment{row.loanSplitMonth ? ` · due ${row.loanSplitMonth}` : " · vehicle loan settings"}</dt><dd>{money(row.loanPayment)}</dd></div>
+                <div><dt>Loan principal estimate{row.loanSplitMonth ? ` · ${row.loanSplitMonth}` : ""}</dt><dd>{row.loanSplitMonth ? money(row.loanPrincipal) : row.loanPayment > 0 ? "Unavailable" : money(0)}</dd></div>
+                <div><dt>Loan interest estimate{row.loanSplitMonth ? ` · ${row.loanSplitMonth}` : ""}</dt><dd>{row.loanSplitMonth ? money(row.loanInterest) : row.loanPayment > 0 ? "Unavailable" : money(0)}</dd></div>
+                <div><dt>Regular insurance premium · policy or planning amount</dt><dd>{money(row.regularInsuranceGross)}</dd></div>
+                {row.regularPolicyFees > 0 && <div><dt>Policy fees · monthly equivalent</dt><dd>{money(row.regularPolicyFees)}</dd></div>}
+                <div><dt>PD Protect premium cost</dt><dd>{money(row.pdProtectPremium)}</dd></div>
+                <div><dt>Gross insurance, including allocated policy fees</dt><dd>{money(row.insuranceGross)}</dd></div>
+                <div><dt>Insurance covered by renter or contract</dt><dd>{money(row.renterCoveredInsurance)}</dd></div>
+                <div><dt>Net owner insurance cost</dt><dd>{money(row.netOwnerInsurance)}</dd></div>
+                {row.pdProtectScheduledCash > 0 && <div><dt>PD Protect scheduled installment, included in planning total</dt><dd>{money(row.pdProtectScheduledCash)}</dd></div>}
+                {row.pdProtectFinancingInterest > 0 && <div><dt>PD Protect interest estimate, included in installment</dt><dd>{money(row.pdProtectFinancingInterest)}</dd></div>}
+                {row.regularPolicyFeeEquivalent > 0 && <div><dt>Normalized full-month policy-fee equivalent</dt><dd>{money(row.regularPolicyFeeEquivalent)}</dd></div>}
+                <div><dt>Owner insurance included in monthly total</dt><dd>{money(row.insuranceCashPlanning)}</dd></div>
+                <div><dt>Other recurring vehicle expenses</dt><dd>{money(row.recurringExpenses.reduce((sum, expense) => sum + expense.amount, 0))}</dd></div>
+                <div><dt>Confirmed booked rental value · service revenue, not cash</dt><dd>{money(confirmedBookedRentalValue)}</dd></div>
+                <div><dt>Planning surplus after net owner plan</dt><dd>{money(confirmedBookedRentalValue - row.totalScheduledOwnerCommitment)}</dd></div>
+              </dl>
+              <div className="expense-commitment-source-list">
+                <strong>Source records in this plan</strong>
+                {insurancePremiums.filter((premium: any) => Number(premium.vehicle_identification) === row.vehicleIdentification
+                  && premium.effective_start <= `${row.insuranceReferenceMonth}-31`
+                  && (!premium.effective_end || premium.effective_end >= `${row.insuranceReferenceMonth}-01`))
+                  .map((premium: any) => {
+                    const financedPdProtect = premium.coverage_type === "pd_protect" && Number(premium.financing_term_months) > 0;
+                    const pdProtectMonthlyPolicyCost = financedPdProtect && premium.total_policy_cost_cents != null
+                      ? Number(premium.total_policy_cost_cents) / 100 / Number(premium.financing_term_months)
+                      : Math.abs(Number(premium.actual_monthly_premium_cents || 0)) / 100;
+                    const pdProtectMonthlyInterest = financedPdProtect && premium.total_cost_of_credit_cents != null
+                      ? Number(premium.total_cost_of_credit_cents) / 100 / Number(premium.financing_term_months)
+                      : null;
+                    const installmentTotal = Number(premium.monthly_installment_cents || 0) / 100 * Number(premium.financing_term_months || 0);
+                    const scheduledDifference = premium.total_scheduled_payments_cents == null
+                      ? 0
+                      : installmentTotal - Number(premium.total_scheduled_payments_cents) / 100;
+                    return <p key={`policy-${premium.identification}`}>
+                      {premium.coverage_type === "pd_protect" ? "PD Protect policy" : "Regular insurance policy"} #{premium.identification} · {premium.effective_start}{premium.effective_end ? ` to ${premium.effective_end}` : " onward"} · {money(pdProtectMonthlyPolicyCost)} monthly policy-cost equivalent
+                      <small>Policy schedule only · this row is not evidence of a payment.</small>
+                      {financedPdProtect && premium.monthly_installment_cents != null && <small>Disclosed installment {money(Number(premium.monthly_installment_cents) / 100)} per month{pdProtectMonthlyInterest == null ? "" : ` · allocated disclosed financing interest ${money(pdProtectMonthlyInterest)} per month`}.</small>}
+                      {financedPdProtect && Math.abs(scheduledDifference) >= 0.01 && <small>Installment total differs from disclosed scheduled payments by {money(Math.abs(scheduledDifference))} over the term. Reconcile against the lender schedule.</small>}
+                    </p>;
+                  })}
+                {row.loanPayment > 0 && <p>Vehicle #{row.vehicleIdentification} loan settings · {money(row.loanPayment)} monthly installment
+                  <small>Scheduled amount only · this row is not evidence of a payment.</small>
+                </p>}
+                {insurancePremiums.filter((premium: any) => Number(premium.vehicle_identification) === row.vehicleIdentification
+                  && premium.effective_start <= `${row.insuranceReferenceMonth}-31`
+                  && (!premium.effective_end || premium.effective_end >= `${row.insuranceReferenceMonth}-01`)).length === 0
+                  && <p>No effective-dated policy record covers this month. The insurance line items above use recorded expenses or planning assumptions.</p>}
+              </div>
+              {row.insuranceReferenceMonth !== commitmentsMonth && <p className="cell-sub">Insurance and recurring expenses use {row.insuranceReferenceMonth} as the next full-month reference for this vehicle.</p>}
+              {row.recurringExpenses.length > 0 && <ul className="expense-commitment-sources">
+                {row.recurringExpenses.map((item) => {
+                  const sourceExpense = expenses.find((expense) => expense.identification === item.identification);
+                  return <li key={item.identification}>
+                    <span>{item.label} · record #{item.identification}
+                      <small>{item.scheduledStartDate ? `Recorded recurrence start ${item.scheduledStartDate} · not proof of a paid renewal` : "Recurring expense · next renewal date not recorded"}{item.endDate ? ` · ends ${item.endDate}` : ""} · {paymentStatusForExpense(item.identification)}</small>
+                      {item.possibleDuplicateSourceIds.length > 0 && <small className="accounting-warning">Possible duplicate source records {item.possibleDuplicateSourceIds.map((id) => `#${id}`).join(", ")}. Both remain visible until reviewed.</small>}
+                    </span>
+                    <strong>{money(item.amount)} / month</strong>
+                    {sourceExpense && <button type="button" className="secondary compact-button" onClick={() => openEdit("expense", sourceExpense)}>Edit source</button>}
+                  </li>;
+                })}
+              </ul>}
+              {row.provisionalInsurance && <p className="accounting-warning" role="status">Some insurance values are planning assumptions or provisional. They are not verified payment amounts.</p>}
+              {row.insuranceReviewNotes.map((note) => <p className="cell-sub" key={note}>{note}</p>)}
+              {vehicle && <button type="button" className="secondary compact-button" onClick={() => { setTab("Cars"); openEdit("car", vehicle); }}>Review vehicle financing and insurance sources</button>}
+            </div>
+          </details>;
+        })}
+        {unallocatedCommitments.map((item) => {
+          const sourceExpense = expenses.find((expense) => expense.identification === item.identification);
+          return <div className="expense-commitment-unallocated" key={item.identification}>
+            <span>Unallocated · {item.label} · record #{item.identification}</span>
+            <strong>{money(item.amount)} / month</strong>
+            {sourceExpense && <button type="button" className="secondary compact-button" onClick={() => openEdit("expense", sourceExpense)}>Edit source</button>}
+          </div>;
+        })}
+      </section>
       <div className="panel table-panel expense-table-panel">
         <p className="expense-table-hint">On smaller screens, swipe horizontally to see every column.</p>
         <div className="expense-table-scroll" role="region" aria-label="Expense records table" tabIndex={0}>
@@ -393,10 +506,12 @@ export function ExpensesPage({ context }: { context: PageContext }) {
                 </td>
                 <td>
                   <span
-                    className={`tag ${e.category === "Reimbursement — insurance received" ? "tag-green" : e.treatment === "loan_principal" ? "tag-orange" : "tag-blue"}`}
+                    className={`tag ${e.category === "Reimbursement — insurance received" ? "tag-green" : isManualFinanceEntry(e) || e.treatment === "loan_principal" ? "tag-orange" : "tag-blue"}`}
                   >
                     {e.category === "Reimbursement — insurance received"
                       ? "Insurance received"
+                      : isManualFinanceEntry(e)
+                      ? "Financing entry · split unverified"
                       : e.treatment === "loan_principal"
                       ? "Loan principal"
                       : e.treatment === "capital"
@@ -449,9 +564,24 @@ export function ExpensesPage({ context }: { context: PageContext }) {
         </table>
         </div>
         {visibleExpenses.length === 0 && (
-          <div className="empty-inline">No expenses match these filters.</div>
+          <div className="empty-inline">
+            No expense transactions are recorded for {carFilter === "all" ? "any vehicle" : carName(Number(carFilter))} in {month === "all" ? "all dates" : month === today().slice(0, 7) ? "this month" : month}.
+            {month !== "all" && " Choose All dates to see older records."} Current monthly costs by vehicle are listed above.
+          </div>
         )}
       </div>
+      <details className="panel secondary-workflows" onToggle={(event) => { const open = event.currentTarget.open; setArchivedExpensesOpen(open); if (open) void loadArchivedExpenses(); }}>
+        <summary>Recently deleted expenses</summary>
+        <div className="secondary-workflows-content">
+          <p>Restore an archived expense to return it to the ledger for review. Its previous payment history stays preserved.</p>
+          {archivedExpensesError && <p className="error-banner" role="alert">{archivedExpensesError}</p>}
+          {!archivedExpensesLoaded && !archivedExpensesError && <p className="cell-sub">Loading archived expenses…</p>}
+          {archivedExpensesLoaded && archivedExpenses.length === 0 && <p className="empty-inline">No archived expenses.</p>}
+          {archivedExpensesLoaded && archivedExpenses.length > 0 && <div className="table-panel"><table><thead><tr><th>Expense</th><th>Date</th><th>Amount</th><th>Archived</th><th>Action</th></tr></thead><tbody>
+            {archivedExpenses.map((expense) => <tr key={expense.identification}><td>{expense.description || expense.category}<span className="cell-sub">#{expense.identification} · {expense.category}</span></td><td>{expense.date}</td><td>{money(Math.abs(num(expense.amount)))}</td><td>{expense.deleted_at}</td><td><button type="button" className="secondary compact-button" disabled={restoringExpenseId !== null} onClick={() => void restoreArchivedExpense(expense)}>{restoringExpenseId === expense.identification ? "Restoring…" : "Restore expense"}</button></td></tr>)}
+          </tbody></table></div>}
+        </div>
+      </details>
       {paymentExpenseId !== null && <Modal title={`Expense payments · #${paymentExpenseId}`} onClose={() => setPaymentExpenseId(null)}>
         <ExpensePaymentPanel expenseId={paymentExpenseId} entities={entities as AccountingEntity[]} onChanged={refresh} />
       </Modal>}

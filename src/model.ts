@@ -140,6 +140,7 @@ export type Rental = {
   weekly_discount_percent?: number;
   use_weekly_package?: number | boolean;
   accounting_review_status?: string;
+  revenue_allocation_method?: "calendar_month" | "service_days";
 };
 export type VehiclePerformance = {
   car: Car;

@@ -397,7 +397,13 @@ function App() {
       setError("Could not restore backup: " + e.message);
     }
   };
+  const openRentalPayment = (rentalId: number) => {
+    setPaymentTarget("rental");
+    setPaymentRentalId(rentalId);
+    setModal("payment");
+  };
   const pageContext = {
+    openRentalPayment,
     month,
     reportMonthRange,
     setReportMonthRange,

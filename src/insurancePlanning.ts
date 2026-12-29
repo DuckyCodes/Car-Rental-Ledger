@@ -44,6 +44,7 @@ export type InsuranceCoverageRecord = {
 
 export type MonthlyInsuranceBreakdown = {
   regularGross: number;
+  regularPolicyFees: number;
   pdProtectGross: number;
   pdProtectFinancingCost: number;
   pdProtectScheduledCash: number;
@@ -81,7 +82,55 @@ const expenseAppliesOnDate = (expense: Expense, date: string) => {
   return String(expense.date || "") === date;
 };
 
+function regularPolicyFeeSchedule(premium: VehicleInsurancePremium) {
+  const policyFeeCents = Math.max(0, Number(premium.policy_fee_cents || 0));
+  const financedFeeCents = Math.max(0, Number(premium.financed_fees_cents || 0));
+  const basePremiumCents = Number(premium.base_premium_cents || 0);
+  const referralFeeCents = Math.max(0, Number(premium.referral_fee_cents || 0));
+  const disclosedTotalCents = Number(premium.total_policy_cost_cents || 0);
+  const totalReconciles = premium.base_premium_cents != null
+    && premium.total_policy_cost_cents != null
+    && Math.abs(disclosedTotalCents - basePremiumCents - referralFeeCents - policyFeeCents) <= 1;
+  const financedFeesReconcile = financedFeeCents === 0 || (
+    premium.financed_principal_cents != null
+    && premium.total_policy_cost_cents != null
+    && Math.abs(Number(premium.financed_principal_cents) - disclosedTotalCents - financedFeeCents) <= 1
+  );
+  const policyPeriodDays = premium.effective_end
+    ? Math.floor((dateValue(premium.effective_end) - dateValue(premium.effective_start)) / 86_400_000) + 1
+    : 0;
+  const policyPeriodMonths = policyPeriodDays > 0
+    ? Math.max(1, Math.round(policyPeriodDays / (365.2425 / 12)))
+    : 0;
+  const monthlyPremiumCents = Number(premium.actual_monthly_premium_cents || 0);
+  const premiumScheduleReconciles = policyPeriodMonths > 0 && monthlyPremiumCents > 0
+    && Math.abs(monthlyPremiumCents * policyPeriodMonths - basePremiumCents) <= policyPeriodMonths;
+  if (!totalReconciles || !financedFeesReconcile || !premiumScheduleReconciles || policyPeriodMonths <= 0) return null;
+  return { policyPeriodMonths, totalFeeCents: policyFeeCents + financedFeeCents };
+}
+
+function regularPolicyFeeForDate(premium: VehicleInsurancePremium, date: string) {
+  const schedule = regularPolicyFeeSchedule(premium);
+  const end = String(premium.effective_end || "");
+  if (!schedule || !schedule.totalFeeCents || date < premium.effective_start || date > end) return 0;
+  const monthlyCents = Math.floor(schedule.totalFeeCents / schedule.policyPeriodMonths);
+  const remainderCents = schedule.totalFeeCents - monthlyCents * schedule.policyPeriodMonths;
+  const month = monthOf(date);
+  const days = daysInMonth(month);
+  const ordinaryDailyFee = monthlyCents / 100 / days;
+  if (remainderCents === 0 || month !== monthOf(end)) return ordinaryDailyFee;
+  const finalMonthStart = month + "-01";
+  const activeStart = premium.effective_start > finalMonthStart ? premium.effective_start : finalMonthStart;
+  const activeDays = Math.floor((dateValue(end) - dateValue(activeStart)) / 86_400_000) + 1;
+  return ordinaryDailyFee + remainderCents / 100 / activeDays;
+}
+
 const normalizedText = (value: unknown) => String(value || "").trim().toLowerCase().replace(/\s+/g, " ");
+
+export function regularPolicyFeeMonthlyEquivalent(premium: VehicleInsurancePremium) {
+  const schedule = regularPolicyFeeSchedule(premium);
+  return schedule ? roundMoney(schedule.totalFeeCents / 100 / schedule.policyPeriodMonths) : 0;
+}
 
 /** Equal expense fields cannot prove duplication, so retain every row and flag candidates. */
 export function hasPotentiallyDuplicateInsuranceExpenseRecords(expenses: Expense[]) {
@@ -129,6 +178,7 @@ export function insuranceBreakdownForDateRange(input: {
   const { car } = input;
   const reviewNotes = new Set<string>();
   let regularGross = 0;
+  let regularPolicyFees = 0;
   let pdProtectGross = 0;
   let pdProtectFinancingCost = 0;
   let pdProtectScheduledCash = 0;
@@ -187,6 +237,13 @@ export function insuranceBreakdownForDateRange(input: {
       policyRegularGrossForDate = Number(chosen.actual_monthly_premium_cents || 0) / 100 / daysThisMonth;
       recordedRegularGrossForDate = policyRegularGrossForDate;
       regularGross += policyRegularGrossForDate;
+      const scheduledDailyPolicyFee = regularPolicyFeeForDate(chosen, date);
+      if (scheduledDailyPolicyFee > 0) {
+        regularPolicyFees += scheduledDailyPolicyFee;
+        policyBackedGrossForDate += scheduledDailyPolicyFee;
+      } else if (Number(chosen.policy_fee_cents || 0) > 0 || Number(chosen.financed_fees_cents || 0) > 0) {
+        reviewNotes.add("Fees on premium record #" + String(chosen.identification ?? "unknown") + " were not added to insurance cost because the disclosed premium, policy totals, or financing totals do not reconcile.");
+      }
       policyBackedGrossForDate += policyRegularGrossForDate;
       regularSource = "policy";
       provisional ||= /\bprovisional\b|\b(?:unverified|pending) (?:premium|insurance amount)\b/i.test(chosen.notes || "");
@@ -264,6 +321,7 @@ export function insuranceBreakdownForDateRange(input: {
   }
 
   regularGross = roundMoney(regularGross);
+  regularPolicyFees = roundMoney(regularPolicyFees);
   pdProtectGross = roundMoney(pdProtectGross);
   pdProtectFinancingCost = roundMoney(pdProtectFinancingCost);
   pdProtectScheduledCash = roundMoney(pdProtectScheduledCash);
@@ -271,7 +329,7 @@ export function insuranceBreakdownForDateRange(input: {
   policyBackedRenterCovered = roundMoney(policyBackedRenterCovered);
   recordedRenterCovered = roundMoney(recordedRenterCovered);
   policyBackedFinancingCost = roundMoney(policyBackedFinancingCost);
-  const gross = roundMoney(regularGross + pdProtectGross);
+  const gross = roundMoney(regularGross + regularPolicyFees + pdProtectGross);
   const covered = roundMoney(Math.min(regularGross, renterCovered));
   if (usedDefaultRegularInsurance) {
     provisional = true;
@@ -281,7 +339,15 @@ export function insuranceBreakdownForDateRange(input: {
     provisional = true;
     reviewNotes.add("The PD Protect total includes the $78.05/month planning fallback where no effective vehicle policy or expense is recorded. It is not a confirmed historical payment.");
   }
-  return { regularGross, pdProtectGross, pdProtectFinancingCost, pdProtectScheduledCash, policyBackedGross, policyBackedRenterCovered, recordedRenterCovered, policyBackedFinancingCost, gross, renterCovered: covered, netBusiness: Math.max(0, roundMoney(gross - covered)), provisional, regularSource, reviewNotes: [...reviewNotes] };
+  return { regularGross, regularPolicyFees, pdProtectGross, pdProtectFinancingCost, pdProtectScheduledCash, policyBackedGross, policyBackedRenterCovered, recordedRenterCovered, policyBackedFinancingCost, gross, renterCovered: covered, netBusiness: Math.max(0, roundMoney(gross - covered)), provisional, regularSource, reviewNotes: [...reviewNotes] };
+}
+
+export function withCommercialInsuranceAdjustment(base: MonthlyInsuranceBreakdown, adjustment: number): MonthlyInsuranceBreakdown {
+  if (adjustment <= 0) return base;
+  const regularGross = roundMoney(base.regularGross + adjustment);
+  const gross = roundMoney(regularGross + base.regularPolicyFees + base.pdProtectGross);
+  const renterCovered = roundMoney(Math.min(regularGross, base.renterCovered));
+  return { ...base, regularGross, gross, renterCovered, netBusiness: Math.max(0, roundMoney(gross - renterCovered)) };
 }
 
 export function monthlyInsuranceBreakdown(input: {

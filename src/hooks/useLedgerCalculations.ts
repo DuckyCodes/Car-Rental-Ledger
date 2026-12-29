@@ -7,7 +7,7 @@ import { today, money, num, dateDiff, monthKey } from "../model";
 import type { Car, Rental, Expense, Valuation, VehicleFinancingLedger } from "../model";
 import { calculateMonthlyContractTotal, calculateShortTermPrice } from "../rentalModels";
 import { decliningBalanceBookValueCentsAtAgeDays, rentalIntervalDepreciationCents, timeBasedVehicleDepreciationCents } from "../vehicleDepreciation";
-import { insuranceBreakdownForDateRange as calculateInsuranceBreakdownForDateRange, type MonthlyInsuranceBreakdown, type VehicleInsurancePremium } from "../insurancePlanning";
+import { insuranceBreakdownForDateRange as calculateInsuranceBreakdownForDateRange, withCommercialInsuranceAdjustment, type MonthlyInsuranceBreakdown, type VehicleInsurancePremium } from "../insurancePlanning";
 import {
   insuranceReimbursementsForPeriod,
   insuranceReceiptsForCashMonth,
@@ -27,6 +27,7 @@ import {
   recurringExpenseAppliesToMonth,
   recurringExpenseMonthCount,
   rentalAssignmentSegments,
+  assignedRentalRevenueForPeriodCents,
 } from "../financialCalculations";
 
 type Inputs = {
@@ -156,13 +157,22 @@ export function useLedgerCalculations({
   const rentalRevenue = (r: Rental) => "__base_rental" in r
     ? Number((r as any).allocatedRevenueCents || 0) / 100
     : Math.max(0, rentalGrossRevenue(r) - rentalTuroAdjustments(r));
-  const assignmentExpansions = rentals.map((rental) => rentalAssignmentSegments(rental, new Set(cars.map((car) => car.identification)), Math.round(rentalRevenue(rental) * 100)));
-  const performanceRentals = assignmentExpansions.flatMap((expansion) => expansion.segments)
-    .filter((rental) => vehicleFilter === "all" || String(rental.vehicle_identification) === vehicleFilter);
-  const assignmentReviewRows = assignmentExpansions.flatMap((expansion, index) => expansion.validationError
-    ? [{ rental_identification: rentals[index].identification, reason: expansion.validationError, unallocated_revenue_cents: expansion.unallocatedRevenueCents }]
-    : []);
-  const assignmentMileageReviewRows = assignmentExpansions.flatMap((expansion, index) => {
+  const assignmentExpansions = useMemo(
+    () => rentals.map((rental) => rentalAssignmentSegments(rental, new Set(cars.map((car) => car.identification)), Math.round(rentalRevenue(rental) * 100))),
+    [rentals, cars],
+  );
+  const performanceRentals = useMemo(
+    () => assignmentExpansions.flatMap((expansion) => expansion.segments)
+      .filter((rental) => vehicleFilter === "all" || String(rental.vehicle_identification) === vehicleFilter),
+    [assignmentExpansions, vehicleFilter],
+  );
+  const assignmentReviewRows = useMemo(
+    () => assignmentExpansions.flatMap((expansion, index) => expansion.validationError
+      ? [{ rental_identification: rentals[index].identification, reason: expansion.validationError, unallocated_revenue_cents: expansion.unallocatedRevenueCents }]
+      : []),
+    [assignmentExpansions, rentals],
+  );
+  const assignmentMileageReviewRows = useMemo(() => assignmentExpansions.flatMap((expansion, index) => {
     const discrepancy = expansion.mileageDiscrepancyKilometres;
     if (discrepancy == null || Math.abs(discrepancy) <= 0.01) return [];
     const byVehicle = new Map<number, { kilometres: number; estimated: boolean }>();
@@ -181,7 +191,7 @@ export function useLedgerCalculations({
       vehicle_segment_kilometres: segment.kilometres,
       vehicle_segment_estimated: segment.estimated,
     }));
-  });
+  }), [assignmentExpansions, rentals]);
   const rentalEarnings = (r: Rental) => rentalRevenue(r);
   const rentalPlatformCosts = (_r: Rental) => 0;
   // A recurring expense applies once per month from its recorded start date
@@ -279,6 +289,10 @@ export function useLedgerCalculations({
   const rentalDaysInMonth = (r: Rental, monthKeyValue: string) => {
     return rentalDaysWithinMonth(r.start_date, r.end_date, monthKeyValue);
   };
+  const nextMonthKey = (monthKeyValue: string) => {
+    const [year, monthNumber] = monthKeyValue.split("-").map(Number);
+    return new Date(Date.UTC(year, monthNumber, 1)).toISOString().slice(0, 7);
+  };
   const rentalAmountForSelectedPeriod = (r: Rental, amount: number, unitsPerValue = 100) =>
     isCustomMonthRange
       ? customRangeMonths.reduce((sum, key) => sum + allocateAmountToMonthByServiceDays(amount, r.start_date, r.end_date, key, unitsPerValue), 0)
@@ -286,7 +300,11 @@ export function useLedgerCalculations({
         ? amount
         : allocateAmountToMonthByServiceDays(amount, r.start_date, r.end_date, month, unitsPerValue);
   const rentalRevenueForSelectedPeriod = (r: Rental) =>
-    Math.round(rentalAmountForSelectedPeriod(r, rentalRevenue(r)) * 100) / 100;
+    "__base_rental" in r && month !== "all"
+      ? (isCustomMonthRange
+        ? customRangeMonths.reduce((sum, key) => sum + assignedRentalRevenueForPeriodCents(r as any, `${key}-01`, `${nextMonthKey(key)}-01`) / 100, 0)
+        : assignedRentalRevenueForPeriodCents(r as any, `${month}-01`, `${nextMonthKey(month)}-01`) / 100)
+      : Math.round(rentalAmountForSelectedPeriod(r, rentalRevenue(r)) * 100) / 100;
   const rentalDistanceForSelectedPeriod = (r: Rental) =>
     rentalAmountForSelectedPeriod(r, rentalDistance(r), 1000);
   const rentalDaysForSelectedPeriod = (r: Rental) =>
@@ -344,9 +362,7 @@ export function useLedgerCalculations({
     }
     const commercialAdjustment = commercialRentalDays * (commercialDaily - personalDaily);
     if (commercialAdjustment <= 0) return base;
-    const regularGross = base.regularGross + commercialAdjustment;
-    const gross = regularGross + base.pdProtectGross;
-    return { ...base, regularGross, gross, renterCovered: Math.min(gross, base.renterCovered), netBusiness: Math.max(0, gross - base.renterCovered) };
+    return withCommercialInsuranceAdjustment(base, commercialAdjustment);
   };
   const insuranceBreakdownForDateRange = (c: Car, startDate: string, endDate: string) => calculateInsuranceBreakdownForDates(c, startDate, endDate);
   const insuranceCostForMonth = (c: Car, monthKeyValue: string) => insuranceBreakdownForMonth(c, monthKeyValue).netBusiness;
@@ -1113,9 +1129,26 @@ export function useLedgerCalculations({
     ) {
       dates.push(cursor.toISOString().slice(0, 10));
     }
+    const recurringAndAutomaticCostsByMonth = new Map<string, number>();
     return dates.map((date) => {
       const key = monthKey(date);
-      const days = daysInMonth(key);
+      let recurringAndAutomaticCosts = recurringAndAutomaticCostsByMonth.get(key);
+      if (recurringAndAutomaticCosts == null) {
+        const days = daysInMonth(key);
+        const recurringCosts = performanceExpenses
+          .filter(
+            (e) => e.recurring_monthly && expenseAppliesToMonth(e, key)
+              && !isManualFinanceEntry(e) && !isInsuranceExpense(e) && !isManualPrincipalEntry(e)
+              && e.treatment !== "loan_principal" && e.treatment !== "capital",
+          )
+          .reduce((sum, expense) => sum + expenseAmountForPeriod(expense, key) / days, 0);
+        const automaticCosts = (
+          performanceCars.reduce((sum, car) => sum + insuranceCostForMonth(car, key), 0)
+          + performanceCars.reduce((sum, car) => sum + automaticLoanBreakdownForMonth(car, key).interest, 0)
+        ) / days;
+        recurringAndAutomaticCosts = recurringCosts + automaticCosts;
+        recurringAndAutomaticCostsByMonth.set(key, recurringAndAutomaticCosts);
+      }
       const rs = performanceRentals.filter(
         (r) =>
           r.end_date <= today() &&
@@ -1131,31 +1164,17 @@ export function useLedgerCalculations({
         .filter(
           (e) =>
             expenseAppliesToMonth(e, key) &&
+            !e.recurring_monthly &&
             !isManualFinanceEntry(e) &&
             !isInsuranceExpense(e) &&
             !isManualPrincipalEntry(e) &&
             e.treatment !== "loan_principal" &&
             e.treatment !== "capital" &&
-            (e.recurring_monthly || e.date === date),
+            e.date === date,
         )
-        .reduce(
-          (s, e) =>
-            s +
-            (e.recurring_monthly
-              ? expenseAmountForPeriod(e, key) / days
-              : expenseAmountForPeriod(e, date)),
-          0,
-        );
-      const automaticCosts =
-        (performanceCars.reduce((s, c) => s + insuranceCostForMonth(c, key), 0) +
-          performanceCars.reduce(
-            (s, c) => s + automaticLoanBreakdownForMonth(c, key).interest,
-            0,
-          )) /
-        days;
+        .reduce((sum, expense) => sum + expenseAmountForPeriod(expense, date), 0);
       const cost =
-        recordedCosts +
-        automaticCosts +
+        recordedCosts + recurringAndAutomaticCosts +
         rs.reduce(
           (s, r) =>
             s +
