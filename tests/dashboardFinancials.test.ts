@@ -8,7 +8,8 @@ import { timeBasedVehicleDepreciationCents } from "../src/vehicleDepreciation";
 import type { Car, Expense, FleetAvailabilityBlock, Rental } from "../src/model";
 
 test("business date follows Vancouver calendar day across the UTC boundary", () => {
-  assert.equal(dateInTimeZone(new Date("2026-12-25T07:30:00.000Z")), "2026-12-24");
+  // B.C. remains on UTC-7 after its final spring-forward in 2026.
+  assert.equal(dateInTimeZone(new Date("2026-12-25T07:30:00.000Z")), "2026-12-25");
   assert.equal(dateInTimeZone(new Date("2026-12-25T08:30:00.000Z")), "2026-12-25");
 });
 
