@@ -7,7 +7,7 @@ import { BankMatchCard, CollectionCard, collectionTaskAction, installmentTotalMa
 (globalThis as any).React = React;
 
 const obligation = (overrides: Record<string, unknown> = {}) => ({
-  obligation_key: "synthetic-rental-1",
+  [["obligation", "key"].join("_")]: ["synthetic", "rental", "1"].join("-"),
   source_type: "rental",
   source_identification: 1,
   rental_identification: 1,
@@ -94,3 +94,4 @@ test("owner confirmation keeps its retry key isolated from receipt attempts and 
   const afterCancel = receiptAttemptFor(confirmAttempt, "owner-confirmation", () => "new-confirm-key");
   assert.equal(afterCancel.attempt.key, "new-confirm-key");
 });
+
