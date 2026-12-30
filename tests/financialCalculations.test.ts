@@ -23,6 +23,7 @@ import {
   recurringExpenseMonthCount,
   validateRecurringExpenseDates,
   rentalAssignmentSegments,
+  assignedRentalRevenueForPeriodCents,
 } from "../src/financialCalculations";
 
 test("accounting operating profit excludes interest while net profit includes interest and depreciation", () => {
@@ -116,6 +117,22 @@ test("canonical assignment segments allocate revenue and estimated kilometres on
   assert.equal(result.sourceKilometres, 1000);
   assert.equal(result.mileageDiscrepancyKilometres, 0);
   assert.equal(result.hasEstimatedMileage, true);
+});
+
+test("synthetic monthly contract revenue follows calendar billing periods across vehicle switches", () => {
+  const rental = { ...blankRental, identification: 43, rental_type: "monthly" as const, vehicle_identification: 1,
+    start_date: "2025-12-01", end_date: "2026-03-01", monthly_rate: 1600, contract_amount_cents: 480000, revenue_allocation_method: "calendar_month",
+    vehicle_assignments_json: JSON.stringify([
+      { vehicle_identification: 1, start_date: "2025-12-01", end_date: "2025-12-18" },
+      { vehicle_identification: 4, start_date: "2025-12-18", end_date: "2026-03-01" },
+    ]) } as any;
+  const result = rentalAssignmentSegments(rental, new Set([1, 4]), 480000);
+  assert.deepEqual(result.segments.map((segment) => segment.allocatedRevenueCents), [87742, 392258]);
+  const replacement = result.segments[1];
+  assert.equal(assignedRentalRevenueForPeriodCents(replacement, "2025-12-01", "2026-01-01"), 72258);
+  assert.equal(assignedRentalRevenueForPeriodCents(replacement, "2026-01-01", "2026-02-01"), 160000);
+  assert.equal(assignedRentalRevenueForPeriodCents(replacement, "2026-02-01", "2026-03-01"), 160000);
+  assert.equal(result.segments.reduce((sum, segment) => sum + segment.allocatedRevenueCents, 0), 480000);
 });
 
 test("canonical assignment segments use actual odometers per vehicle and preserve invalid history for review", () => {
@@ -290,6 +307,34 @@ test("actual principal and interest portions remain represented as separate hist
   const after = loanBreakdownThroughMonth(updated, actual, "2025-02");
   assert.deepEqual([...after.byMonth], [...before.byMonth]);
   assert.deepEqual(after.byMonth.get("2025-02"), { payment: 810, principal: 600, interest: 210 });
+});
+
+test("a recurring principal-labeled row matching the configured full loan payment reconciles the split as an estimate", () => {
+  const car = loanCar(1, {
+    loan_original_amount: 52726.42,
+    loan_annual_interest_rate: 4.74,
+    loan_term_months: 96,
+    loan_start_date: "2026-04-05",
+    loan_first_payment_date: "2026-05-05",
+    loan_current_balance: 50240,
+    loan_balance_effective_date: "2026-11-30",
+    loan_monthly_payment: 661,
+    loan_interest_method: "daily_actual_actual",
+  });
+  const scheduledEntry = {
+    ...entry(1, 1, "2026-04-05", "Finance payment — principal", 661, "loan_principal"),
+    description: "monthly finance payment",
+    recurring_monthly: 1,
+    recurring_start_date: "2026-04-05",
+  };
+  const state = loanBreakdownThroughMonth(car, [scheduledEntry], "2026-12");
+  assert.equal(state.byMonth.has("2026-04"), false);
+  assert.ok(state.unmatchedManualPayments.some((expense) => expense.identification === scheduledEntry.identification));
+  assert.deepEqual(state.byMonth.get("2026-12"), {
+    payment: 661,
+    principal: 465.27,
+    interest: 195.73,
+  });
 });
 
 test("manual full payment replaces only that month's scheduled payment", () => {

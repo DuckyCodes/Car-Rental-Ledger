@@ -8,10 +8,55 @@ export type RentalAssignmentSegment = Rental & {
   assignment: VehicleAssignment;
   revenueShare: number;
   allocatedRevenueCents: number;
+  allocatedRevenueByMonthCents?: Record<string, number>;
   assignedKilometres: number;
   mileageEstimated: boolean;
   validationError: string | null;
 };
+
+const utcDay = (value: string) => Date.parse(`${value}T00:00:00Z`);
+const dateFromUtcDay = (value: number) => new Date(value).toISOString().slice(0, 10);
+const daysInCalendarMonth = (month: string) => {
+  const [year, number] = month.split("-").map(Number);
+  return new Date(Date.UTC(year, number, 0)).getUTCDate();
+};
+const monthAfter = (month: string) => {
+  const [year, number] = month.split("-").map(Number);
+  return new Date(Date.UTC(year, number, 1)).toISOString().slice(0, 7);
+};
+const monthStart = (month: string) => `${month}-01`;
+const overlapDays = (start: string, end: string, otherStart: string, otherEnd: string) =>
+  Math.max(0, Math.round((Math.min(utcDay(end), utcDay(otherEnd)) - Math.max(utcDay(start), utcDay(otherStart))) / 86_400_000));
+
+/** Revenue earned over a period for an assigned rental segment. Monthly contracts
+ * follow calendar-month billing, while an explicit segment amount remains exact. */
+export function assignedRentalRevenueForPeriodCents(
+  rental: RentalAssignmentSegment,
+  startDate: string,
+  endDateExclusive: string,
+  amountCents = rental.allocatedRevenueCents,
+) {
+  if (rental.start_date === rental.end_date)
+    return amountCents > 0 && startDate <= rental.start_date
+      && (rental.start_date < endDateExclusive || startDate === endDateExclusive && startDate === rental.start_date) ? amountCents : 0;
+  if (endDateExclusive <= startDate || amountCents <= 0) return 0;
+  if (rental.allocatedRevenueByMonthCents) {
+    let total = 0;
+    for (const [month, rawMonthAmount] of Object.entries(rental.allocatedRevenueByMonthCents)) {
+      const first = monthStart(month);
+      const next = monthAfter(month) + "-01";
+      const segmentDays = overlapDays(rental.start_date, rental.end_date, first, next);
+      const periodDays = overlapDays(startDate, endDateExclusive, rental.start_date > first ? rental.start_date : first, rental.end_date < next ? rental.end_date : next);
+      if (segmentDays > 0 && periodDays > 0) total += Math.round(Number(rawMonthAmount) * periodDays / segmentDays);
+    }
+    if (amountCents !== rental.allocatedRevenueCents && rental.allocatedRevenueCents > 0)
+      return Math.round(total * amountCents / rental.allocatedRevenueCents);
+    return total;
+  }
+  const segmentDays = Math.max(1, overlapDays(rental.start_date, rental.end_date, rental.start_date, rental.end_date));
+  const periodDays = overlapDays(startDate, endDateExclusive, rental.start_date, rental.end_date);
+  return Math.round(amountCents * Math.min(1, periodDays / segmentDays));
+}
 export type RentalAssignmentExpansion = {
   segments: RentalAssignmentSegment[];
   validationError: string | null;
@@ -53,11 +98,60 @@ export function rentalAssignmentSegments(
   const unknownDays = assignments.reduce((sum, a) => sum + (a.kilometres == null && (a.start_km == null || a.end_km == null) ? assignmentDays(a) : 0), 0);
   const estimatedPool = assignments.some((a) => a.kilometres != null || a.start_km != null && a.end_km != null) ? Math.max(0, sourceKm - knownKilometres) : sourceKm;
   let elapsedDays = 0; let elapsedCents = 0; let estimatedDays = 0; let estimatedAllocated = 0;
+  const monthlyRevenue = new Map<string, number>();
+  if (rental.rental_type === "monthly" && rental.revenue_allocation_method === "calendar_month" && assignments.length > 0) {
+    const monthlyRateCents = Math.max(0, Math.round((Number(rental.monthly_rate || 0)
+      + (Number(rental.fsd_monthly_charge_cents || 0) + Number(rental.premium_connectivity_monthly_charge_cents || 0)
+        + Number(rental.other_recurring_monthly_charge_cents || 0)
+        + (rental.insurance_arrangement === "fixed_contribution" ? Number(rental.insurance_fixed_monthly_contribution_cents || 0) : 0)) / 100) * 100));
+    let cursor = rental.start_date.slice(0, 7);
+    let previousTarget = 0;
+    const lastMonth = dateFromUtcDay(utcDay(rental.end_date) - 1).slice(0, 7);
+    const weights: { month: string; weight: number }[] = [];
+    while (cursor <= lastMonth) {
+      const next = monthAfter(cursor) + "-01";
+      const days = overlapDays(rental.start_date, rental.end_date, monthStart(cursor), next);
+      if (days > 0) weights.push({ month: cursor, weight: monthlyRateCents * days / daysInCalendarMonth(cursor) });
+      cursor = monthAfter(cursor);
+    }
+    const weightTotal = weights.reduce((sum, item) => sum + item.weight, 0);
+    if (weightTotal > 0) {
+      let priorDays = 0;
+      for (const [index, item] of weights.entries()) {
+        priorDays += item.weight;
+        const target = index === weights.length - 1 ? Math.max(0, Math.round(totalRevenueCents)) : Math.round(Math.round(totalRevenueCents) * priorDays / weightTotal);
+        monthlyRevenue.set(item.month, target - previousTarget);
+        previousTarget = target;
+      }
+    }
+  }
+  const perSegmentMonthRevenue = assignments.map(() => ({} as Record<string, number>));
+  for (const [month, monthCents] of monthlyRevenue) {
+    let cumulativeDays = 0;
+    let cumulativeCents = 0;
+    const next = monthAfter(month) + "-01";
+    const monthDays = daysInCalendarMonth(month);
+    let finalOverlappingAssignment = assignments.length - 1;
+    while (finalOverlappingAssignment > 0 && overlapDays(assignments[finalOverlappingAssignment].start_date, assignments[finalOverlappingAssignment].end_date, monthStart(month), next) === 0)
+      finalOverlappingAssignment -= 1;
+    for (const [index, assignment] of assignments.entries()) {
+      const days = overlapDays(assignment.start_date, assignment.end_date, monthStart(month), next);
+      cumulativeDays += days;
+      const target = index === finalOverlappingAssignment ? monthCents : Math.round(monthCents * cumulativeDays / monthDays);
+      const allocated = target - cumulativeCents;
+      cumulativeCents = target;
+      if (allocated !== 0) perSegmentMonthRevenue[index][month] = allocated;
+    }
+  }
   const segments = assignments.map((assignment, index) => {
     const days = assignmentDays(assignment); elapsedDays += days;
     const share = days / rentalDays;
     const cumulativeTargetCents = index === assignments.length - 1 ? Math.max(0, Math.round(totalRevenueCents)) : Math.round(Math.round(totalRevenueCents) * elapsedDays / rentalDays);
-    const allocatedRevenueCents = cumulativeTargetCents - elapsedCents; elapsedCents += allocatedRevenueCents;
+    const monthlyAllocation = perSegmentMonthRevenue[index];
+    const allocatedRevenueCents = Object.keys(monthlyAllocation).length
+      ? Object.values(monthlyAllocation).reduce((sum, value) => sum + value, 0)
+      : cumulativeTargetCents - elapsedCents;
+    elapsedCents += allocatedRevenueCents;
     const mileageEstimated = assignment.kilometres == null && (assignment.start_km == null || assignment.end_km == null);
     if (mileageEstimated) estimatedDays += days;
     const cumulativeKmTarget = !mileageEstimated ? estimatedAllocated : estimatedDays === unknownDays ? estimatedPool : Math.round(estimatedPool * estimatedDays / Math.max(1, unknownDays) * 100) / 100;
@@ -65,7 +159,8 @@ export function rentalAssignmentSegments(
     estimatedAllocated += estimateKm;
     const assignedKilometres = assignment.kilometres != null ? assignment.kilometres : assignment.start_km != null && assignment.end_km != null ? assignment.end_km - assignment.start_km : estimateKm;
     return { ...rental, vehicle_identification: assignment.vehicle_identification, start_date: assignment.start_date, end_date: assignment.end_date, __base_rental: rental,
-      assignment, revenueShare: share, allocatedRevenueCents,
+      assignment, revenueShare: totalRevenueCents > 0 ? allocatedRevenueCents / totalRevenueCents : share, allocatedRevenueCents,
+      ...(Object.keys(monthlyAllocation).length ? { allocatedRevenueByMonthCents: monthlyAllocation } : {}),
       assignedKilometres, mileageEstimated, validationError: null };
   });
   const assignedKilometres = segments.reduce((sum, segment) => sum + segment.assignedKilometres, 0);
@@ -352,9 +447,21 @@ const loanRowsForMonth = (
         : monthKey(expense.date) === month) &&
       isManualFinanceEntry(expense),
   );
-  const fullPayments = records.filter(isManualFullPaymentEntry);
+  // Legacy recurring rows sometimes label the full configured payment as
+  // principal. When the description identifies a monthly finance payment and
+  // the amount exactly matches the contract payment, use it as a scheduled
+  // full-payment input so estimated principal and interest still reconcile.
+  // This remains a schedule estimate and does not establish a paid transaction.
+  const recurringFullPaymentSource = (expense: Expense) => expense.recurring_monthly
+    && isManualPrincipalEntry(expense)
+    && /monthly\s+(?:finance|loan)\s+payment/i.test(String(expense.description || ""))
+    && Math.abs(amountCents(expense) - regularPayment) <= 1;
+  const firstPaymentMonth = String(car.loan_first_payment_date || car.loan_start_date || "").slice(0, 7);
+  const fullPaymentMisclassifiedAsPrincipal = (expense: Expense) => recurringFullPaymentSource(expense)
+    && (!firstPaymentMonth || month >= firstPaymentMonth);
+  const fullPayments = records.filter((expense) => isManualFullPaymentEntry(expense) || fullPaymentMisclassifiedAsPrincipal(expense));
   const principalRecords = records.filter(
-    (expense) => isManualPrincipalEntry(expense) && !isExtraPrincipalEntry(expense),
+    (expense) => isManualPrincipalEntry(expense) && !isExtraPrincipalEntry(expense) && !recurringFullPaymentSource(expense),
   );
   const interestRecords = records.filter(isManualInterestEntry);
   const extraRecords = records.filter(isExtraPrincipalEntry);

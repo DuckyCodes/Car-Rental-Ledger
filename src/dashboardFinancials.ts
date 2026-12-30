@@ -1,5 +1,5 @@
 import type { Car, Expense, FleetAvailabilityBlock, Rental, VehicleFinancingLedger } from "./model";
-import { contractualLoanPaymentSchedule, isInsuranceExpense, rentalAssignmentSegments } from "./financialCalculations";
+import { assignedRentalRevenueForPeriodCents, contractualLoanPaymentSchedule, isInsuranceExpense, rentalAssignmentSegments } from "./financialCalculations";
 import { assignmentDays } from "./rentalAssignments";
 import { unavailableVehicleDays } from "./availabilityAccounting";
 import { hasPotentiallyDuplicateInsuranceExpenseRecords } from "./insurancePlanning";
@@ -9,7 +9,7 @@ export type DashboardTransaction = {
   transaction_date: string;
   type: string;
   amount_cents: number;
-  source_type: "rental" | "expense" | "insurance";
+  source_type: "rental" | "expense" | "insurance" | "customer_reimbursement";
   source_id: number;
   vehicle_identification: number | null;
   status: string;
@@ -192,10 +192,11 @@ export function calculateDashboardFinancials(input: {
     : t.vehicle_identification == null || carIds.has(t.vehicle_identification)));
   const intersectDays = (r: Rental, endCap: string) => overlapDays(r.start_date, r.end_date, bounds.start, bounds.end < endCap ? bounds.end : endCap);
   const overlapFor = (r: Rental) => input.period === "all" ? rentalDays(r) : intersectDays(r, bounds.end);
-  const earnedDays = (r: Rental) => intersectDays(r, bounds.dayLimit);
   const totalFor = (r: Rental) => "__assigned_revenue_cents" in r ? (r as any).__assigned_revenue_cents : Math.max(0, dollarsToCents(input.rentalValue(r)));
   const distanceFor = (r: Rental) => "__assigned_km" in r ? (r as any).__assigned_km : distance(r);
-  const allocated = (r: Rental, days: number) => Math.round(totalFor(r) * Math.min(1, days / rentalDays(r)));
+  const allocated = (r: Rental, start: string, end: string) => "__base_rental" in r
+    ? assignedRentalRevenueForPeriodCents(r as any, start, end, totalFor(r))
+    : Math.round(totalFor(r) * Math.min(1, overlapDays(r.start_date, r.end_date, start, end) / rentalDays(r)));
   const recognizedRows = (input.recognizedRentalRevenue || []).filter((row) => !row.posted_through_date || row.posted_through_date <= input.today);
   const recognizedByKey = new Map<string, number>();
   for (const row of recognizedRows) {
@@ -209,7 +210,7 @@ export function calculateDashboardFinancials(input: {
       const rentalMonthKey = `${r.identification}|${input.period}`;
       const posted = recognizedFor(r, input.period);
       if (posted != null) return posted;
-      return allocated(r, earnedDays(r));
+      return allocated(r, bounds.start, bounds.dayLimit);
     }
     const serviceStartMonth = r.start_date.slice(0, 7);
     const cutoff = input.period === "all" ? todayExclusive : bounds.dayLimit;
@@ -221,8 +222,7 @@ export function calculateDashboardFinancials(input: {
       const monthStart = `${cursor}-01`;
       const nextMonth = dateAt(Date.UTC(year, month, 1));
       const monthEnd = nextMonth < serviceEnd ? nextMonth : serviceEnd;
-      const serviceDays = overlapDays(r.start_date, r.end_date, monthStart, monthEnd);
-      earnedCents += posted != null ? posted : allocated(r, serviceDays);
+      earnedCents += posted != null ? posted : allocated(r, monthStart, monthEnd);
       cursor = nextMonth.slice(0, 7);
     }
     return earnedCents;
@@ -230,7 +230,7 @@ export function calculateDashboardFinancials(input: {
   const estimatedEarnedForPeriod = (r: Rental) => {
     if (input.period !== "all") {
       if (recognizedFor(r, input.period) != null) return 0;
-      return allocated(r, earnedDays(r));
+      return allocated(r, bounds.start, bounds.dayLimit);
     }
     const cutoff = input.allThroughToday ? bounds.dayLimit : todayExclusive;
     const serviceEnd = dateAt(Math.min(utc(r.end_date), utc(cutoff)));
@@ -240,7 +240,7 @@ export function calculateDashboardFinancials(input: {
       const nextMonth = dateAt(Date.UTC(year, month, 1));
       const monthEnd = nextMonth < serviceEnd ? nextMonth : serviceEnd;
       if (recognizedFor(r, cursor) == null)
-        estimatedCents += allocated(r, overlapDays(r.start_date, r.end_date, `${cursor}-01`, monthEnd));
+        estimatedCents += allocated(r, `${cursor}-01`, monthEnd);
       cursor = nextMonth.slice(0, 7);
     }
     return estimatedCents;
@@ -259,19 +259,21 @@ export function calculateDashboardFinancials(input: {
         foundApplicableMonth = true;
         const posted = recognizedFor(r, cursor);
         if (posted != null) earnedCents += posted;
-        else earnedCents += allocated(r, days);
+        else earnedCents += allocated(r, monthStart, days > 0 ? (monthEnd < serviceEnd ? monthEnd : serviceEnd) : monthStart);
       }
       cursor = monthEnd.slice(0, 7);
     }
-    return foundApplicableMonth ? earnedCents : allocated(r, elapsed);
+    return foundApplicableMonth ? earnedCents : allocated(r, r.start_date, serviceEnd);
   };
   const earnedToDate = (r: Rental) => earnedAsOf(r, todayExclusive);
 
   const relevantRentals = rentals.filter((r) => overlapFor(r) > 0);
   const relevantBookingCount = new Set(relevantRentals.map((r) => r.identification)).size;
-  const bookedCents = relevantRentals.reduce((sum, r) => sum + allocated(r, overlapFor(r)), 0);
+  const bookingPeriodStart = (r: Rental) => input.period === "all" ? r.start_date : bounds.start;
+  const bookingPeriodEnd = (r: Rental) => input.period === "all" ? r.end_date : bounds.end;
+  const bookedCents = relevantRentals.reduce((sum, r) => sum + allocated(r, bookingPeriodStart(r), bookingPeriodEnd(r)), 0);
   const confirmedBookedCents = relevantRentals.filter((r) => r.accounting_review_status === "confirmed")
-    .reduce((sum, r) => sum + allocated(r, overlapFor(r)), 0);
+    .reduce((sum, r) => sum + allocated(r, bookingPeriodStart(r), bookingPeriodEnd(r)), 0);
   const earnedCents = rentals.reduce((sum, r) => sum + earnedForPeriod(r), 0);
   const estimatedEarnedCents = rentals.reduce((sum, r) => sum + estimatedEarnedForPeriod(r), 0);
   const activeRentals = rentals.filter((r) => r.start_date <= input.today && (r.end_date > input.today || r.start_date === r.end_date && r.start_date === input.today));
@@ -414,6 +416,8 @@ export function calculateDashboardFinancials(input: {
   const depositsCents = txPeriod.filter((t) => t.source_type === "rental" && ["deposit_receipt", "deposit_refund"].includes(t.type))
     .reduce((sum, t) => sum + (t.type === "deposit_refund" ? -1 : 1) * cents(t.amount_cents), 0);
   const insuranceReceipts = txPeriod.filter((t) => t.source_type === "insurance")
+    .reduce((sum, t) => sum + cents(t.amount_cents), 0);
+  const customerReimbursementReceipts = txPeriod.filter((t) => t.source_type === "customer_reimbursement" && t.status === "posted")
     .reduce((sum, t) => sum + cents(t.amount_cents), 0);
   const actualExpensePayments = txPeriod.filter((t) => t.source_type === "expense" && (t.funding_source || "business_account") === "business_account");
   const postedExpensePayments = txPeriod.filter((t) => t.source_type === "expense");
@@ -626,12 +630,7 @@ export function calculateDashboardFinancials(input: {
   };
   const futureRentals = rentals.filter((r) => r.end_date > forecastStart && r.start_date < forecastEnd);
   const forecastRevenueFor = (rows:Rental[]) => rows.reduce((sum, r) => {
-    const days = overlapDays(r.start_date, r.end_date, forecastStart, forecastEnd);
-    const futureStart = r.start_date > forecastStart ? r.start_date : forecastStart;
-    const remainingServiceDays = dayCount(futureStart, r.end_date);
-    const remainingValue = Math.max(0, totalFor(r) - earnedToDate(r));
-    const forecastAmount=remainingServiceDays ? Math.round(remainingValue * Math.min(1, days / remainingServiceDays)) : 0;
-    return sum+forecastAmount;
+    return sum + allocated(r, forecastStart, forecastEnd);
   }, 0);
   const forecastRevenueCents=forecastRevenueFor(futureRentals.filter(r=>r.accounting_review_status==="confirmed"));
   const forecastUnconfirmedRevenueCents=forecastRevenueFor(futureRentals.filter(r=>r.accounting_review_status!=="confirmed"));
@@ -641,16 +640,8 @@ export function calculateDashboardFinancials(input: {
   const confirmedFutureRevenueCents = rentals
     .filter((r) => r.accounting_review_status === "confirmed")
     .reduce((sum, r) => {
-      const days = r.start_date === r.end_date
-        ? (r.start_date >= futureWindowStart && (input.period === "all" || r.start_date < bounds.end) ? 1 : 0)
-        : dayCount(
-          r.start_date > futureWindowStart ? r.start_date : futureWindowStart,
-          input.period === "all" || r.end_date < bounds.end ? r.end_date : bounds.end,
-        );
-      if (days <= 0) return sum;
-      const serviceDays = rentalDays(r);
-      const amount = days >= serviceDays ? totalFor(r) : Math.round(totalFor(r) * days / serviceDays);
-      return sum + amount;
+      const windowEnd = input.period === "all" || r.end_date < bounds.end ? r.end_date : bounds.end;
+      return sum + allocated(r, futureWindowStart, windowEnd);
     }, 0);
   const forecastRecurringCents = expenses.filter((e) => {
     const recurringStart = e.recurring_start_date || e.date;
@@ -929,7 +920,7 @@ export function calculateDashboardFinancials(input: {
     }, 0)
     : rentalCollectedCents;
   const deposits = isSingleVehicleView ? null : depositsCents;
-  const netCashFlowCents = isSingleVehicleView ? null : rentalCollectedCents + insuranceReceipts + depositsCents + otherCashFlowCents - operatingPaid - businessInterestPaid - businessPrincipalPaid - businessOtherFinancingPaid - capitalPaid;
+  const netCashFlowCents = isSingleVehicleView ? null : rentalCollectedCents + insuranceReceipts + customerReimbursementReceipts + depositsCents + otherCashFlowCents - operatingPaid - businessInterestPaid - businessPrincipalPaid - businessOtherFinancingPaid - capitalPaid;
 
   return {
     bounds, activeRows, activeCount: activeRentalIds.size, assignmentReviewRows, assignmentMileageReviewRows,
@@ -951,7 +942,7 @@ export function calculateDashboardFinancials(input: {
     operatingProfitCents: earnedCents + otherRentalIncomeCents - operatingExpenseCents,
     depreciationCents,
     netOperatingResultCents: earnedCents + otherRentalIncomeCents - operatingExpenseCents - interestExpenseCents - depreciationCents,
-    rentalCollected, deposits, insuranceReceipts,
+    rentalCollected, deposits, insuranceReceipts, customerReimbursementReceipts,
     operatingPaidCents: operatingPaid, interestPaidCents: interestPaid, principalPaidCents: principalPaid,
     otherFinancingPaidCents: otherFinancingPaid, businessInterestPaidCents: businessInterestPaid,
     businessPrincipalPaidCents: businessPrincipalPaid, businessOtherFinancingPaidCents: businessOtherFinancingPaid,

@@ -9,6 +9,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { ensureRentalBaseContractTerm, installAccountingSchema, recordRentalPayment } from "../server/accounting";
+import { dateInTimeZone } from "../src/businessDate";
 
 async function freePort() {
   const probe = createServer();
@@ -150,7 +151,12 @@ test("synthetic corrections split an existing receipt atomically and reconcile i
   const revenueDb=new Database(databasePath,{readonly:true});
   const accruedBeforeRestore=Number((revenueDb.prepare("SELECT -SUM(jl.debit_cents-jl.credit_cents) AS n FROM journal_lines jl JOIN journal_entries je ON je.identification=jl.journal_entry_identification JOIN accounts a ON a.identification=jl.account_identification WHERE a.code='4000' AND je.entity_identification=1 AND jl.rental_identification=21").get() as any).n);
   revenueDb.close();
-  assert.equal(accruedBeforeRestore,20714);
+  const asOfDate=dateInTimeZone(new Date(),"America/Vancouver");
+  const serviceStart="2026-12-21",serviceEnd="2027-03-01";
+  const totalServiceDays=(Date.parse(`${serviceEnd}T00:00:00Z`)-Date.parse(`${serviceStart}T00:00:00Z`))/86_400_000;
+  const elapsedServiceDays=Math.max(0,Math.min(totalServiceDays,(Date.parse(`${asOfDate}T00:00:00Z`)-Date.parse(`${serviceStart}T00:00:00Z`))/86_400_000+1));
+  const expectedAccruedRevenue=Math.round(290000*elapsedServiceDays/totalServiceDays);
+  assert.equal(accruedBeforeRestore,expectedAccruedRevenue);
 
   const exportResponse=await fetch(`${base}/api/backup`);
   assert.equal(exportResponse.status,200);
@@ -176,7 +182,7 @@ test("synthetic corrections split an existing receipt atomically and reconcile i
   assert.equal(Number((check.prepare("SELECT COUNT(*) AS n FROM rental_schedule_reconciliations").get() as any).n),1);
   assert.equal(Number((check.prepare("SELECT COUNT(*) AS n FROM rental_assignment_balance_reconciliation_actions").get() as any).n),1);
   assert.equal(Number((check.prepare("SELECT COUNT(*) AS n FROM rental_revenue_allocation_actions").get() as any).n),1);
-  assert.equal(Number((check.prepare("SELECT -SUM(jl.debit_cents-jl.credit_cents) AS n FROM journal_lines jl JOIN journal_entries je ON je.identification=jl.journal_entry_identification JOIN accounts a ON a.identification=jl.account_identification WHERE a.code='4000' AND je.entity_identification=1 AND jl.rental_identification=21").get() as any).n),20714);
+  assert.equal(Number((check.prepare("SELECT -SUM(jl.debit_cents-jl.credit_cents) AS n FROM journal_lines jl JOIN journal_entries je ON je.identification=jl.journal_entry_identification JOIN accounts a ON a.identification=jl.account_identification WHERE a.code='4000' AND je.entity_identification=1 AND jl.rental_identification=21").get() as any).n),expectedAccruedRevenue);
   assert.equal(Number((check.prepare("SELECT COALESCE(SUM(jl.debit_cents-jl.credit_cents),0) AS n FROM journal_lines jl JOIN journal_entries je ON je.identification=jl.journal_entry_identification JOIN accounts a ON a.identification=jl.account_identification WHERE a.code='1100' AND je.entity_identification=1 AND jl.rental_identification=20 AND jl.vehicle_identification=4").get() as any).n),0);
   assert.equal(Number((check.prepare("SELECT -COALESCE(SUM(jl.debit_cents-jl.credit_cents),0) AS n FROM journal_lines jl JOIN journal_entries je ON je.identification=jl.journal_entry_identification JOIN accounts a ON a.identification=jl.account_identification WHERE a.code='2100' AND je.entity_identification=1 AND jl.rental_identification=20 AND jl.vehicle_identification=4").get() as any).n),fromDeferred-toReceivable+toDeferred);
   assert.equal(Number((check.prepare("SELECT COUNT(*) AS n FROM journal_entries je WHERE (SELECT SUM(debit_cents-credit_cents) FROM journal_lines WHERE journal_entry_identification=je.identification)!=0").get() as any).n),0);
