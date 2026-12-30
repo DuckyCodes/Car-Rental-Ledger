@@ -67,7 +67,7 @@ function App() {
   const [insurancePremiums, setInsurancePremiums] = useState<VehicleInsurancePremium[]>([]);
   const [insuranceReimbursementTransactions, setInsuranceReimbursementTransactions] = useState<any[]>([]);
   const [insuranceCashPayments, setInsuranceCashPayments] = useState<any[]>([]);
-  const [dashboardCashData, setDashboardCashData] = useState<{ transactions: any[]; cancelledRentalIds: number[]; recognizedRentalRevenue: any[]; switchPriceTerms: any[]; otherCashFlows: any[]; rentalInstallments: any[]; rentalBalances: any[]; confirmedRentalReceipts: any[]; managementBalanceConfirmations: any[] }>({ transactions: [], cancelledRentalIds: [], recognizedRentalRevenue: [], switchPriceTerms: [], otherCashFlows: [], rentalInstallments: [], rentalBalances: [], confirmedRentalReceipts: [], managementBalanceConfirmations: [] });
+  const [dashboardCashData, setDashboardCashData] = useState<{ transactions: any[]; cancelledRentalIds: number[]; recognizedRentalRevenue: any[]; switchPriceTerms: any[]; otherCashFlows: any[]; rentalInstallments: any[]; rentalBalances: any[]; confirmedRentalReceipts: any[]; managementBalanceConfirmations: any[]; ownerConfirmedInsuranceReimbursementCollections: any[] }>({ transactions: [], cancelledRentalIds: [], recognizedRentalRevenue: [], switchPriceTerms: [], otherCashFlows: [], rentalInstallments: [], rentalBalances: [], confirmedRentalReceipts: [], managementBalanceConfirmations: [], ownerConfirmedInsuranceReimbursementCollections: [] });
   const [valuations, setValuations] = useState<Valuation[]>([]);
   const [availabilityBlocks, setAvailabilityBlocks] = useState<FleetAvailabilityBlock[]>([]);
   const [entities, setEntities] = useState<AccountingEntity[]>([]);
@@ -79,6 +79,8 @@ function App() {
   const [editing, setEditing] = useState<any>(null);
   const [newRentalDraft, setNewRentalDraft] = useState<any>(null);
   const [paymentRentalId, setPaymentRentalId] = useState<number | null>(null);
+  const [paymentEntryInitiallyOpen, setPaymentEntryInitiallyOpen] = useState(false);
+  const [insuranceRecordToReview, setInsuranceRecordToReview] = useState<number | null>(null);
   const [paymentTarget, setPaymentTarget] = useState<"rental" | "expense">("rental");
   const [search, setSearch] = useState("");
   const [month, setMonth] = useState(today().slice(0, 7));
@@ -223,7 +225,7 @@ function App() {
         api<VehicleInsurancePremium[]>("/vehicle-insurance-premiums"),
         api<any[]>("/insurance-reimbursement-transactions"),
         api<any[]>("/insurance-cash-payments"),
-        api<{ transactions: any[]; cancelledRentalIds: number[]; recognizedRentalRevenue: any[]; switchPriceTerms: any[]; otherCashFlows: any[]; rentalInstallments: any[]; rentalBalances: any[]; confirmedRentalReceipts: any[]; managementBalanceConfirmations: any[] }>("/dashboard/cash-transactions"),
+        api<{ transactions: any[]; cancelledRentalIds: number[]; recognizedRentalRevenue: any[]; switchPriceTerms: any[]; otherCashFlows: any[]; rentalInstallments: any[]; rentalBalances: any[]; confirmedRentalReceipts: any[]; managementBalanceConfirmations: any[]; ownerConfirmedInsuranceReimbursementCollections: any[] }>("/dashboard/cash-transactions"),
         api<FleetAvailabilityBlock[]>("/availability-blocks"),
       ]);
       setCars(c);
@@ -285,6 +287,17 @@ function App() {
     if (!requestModalClose()) return;
     setTab(nextTab);
   };
+  useEffect(() => {
+    if (tab !== "Rentals" || insuranceRecordToReview === null) return;
+    const section = document.getElementById("insurance-management") as HTMLDetailsElement | null;
+    const row = document.querySelector<HTMLElement>(`[data-insurance-record-id="${insuranceRecordToReview}"]`);
+    if (section && row) {
+      section.open = true;
+      row.scrollIntoView({ behavior: "smooth", block: "center" });
+      row.focus({ preventScroll: true });
+    }
+    setInsuranceRecordToReview(null);
+  }, [tab, insuranceRecordToReview]);
   async function save(table: string, data: any) {
     try {
       if (editing?.identification)
@@ -397,13 +410,15 @@ function App() {
       setError("Could not restore backup: " + e.message);
     }
   };
-  const openRentalPayment = (rentalId: number) => {
+  const openRentalPayment = (rentalId: number, options?: { startWithEntry?: boolean }) => {
     setPaymentTarget("rental");
     setPaymentRentalId(rentalId);
+    setPaymentEntryInitiallyOpen(Boolean(options?.startWithEntry));
     setModal("payment");
   };
   const pageContext = {
     openRentalPayment,
+    openInsuranceRecord: (insuranceId: number) => { setInsuranceRecordToReview(insuranceId); navigateToTab("Rentals"); },
     month,
     reportMonthRange,
     setReportMonthRange,
@@ -643,6 +658,7 @@ function App() {
             setEditing(null);
             setNewRentalDraft(null);
             setPaymentRentalId(null);
+            setPaymentEntryInitiallyOpen(false);
             setPaymentTarget("rental");
           }}
         >
@@ -726,7 +742,7 @@ function App() {
                 </label>
                 {paymentRentalId === null
                   ? <p className="cell-sub">{rentals.length ? "Choose the booking to view its payment ledger." : "Add a booking before recording a payment."}</p>
-                  : <RentalPaymentPanel key={paymentRentalId} rentalId={paymentRentalId} entities={entities} onChanged={refresh} />}
+                  : <RentalPaymentPanel key={paymentRentalId} rentalId={paymentRentalId} entities={entities} onChanged={refresh} initiallyOpen={paymentEntryInitiallyOpen} />}
               </> : <ExpensePaymentSelector expenses={expenses} entities={entities} onChanged={refresh} />}
             </div>
           ) : (
