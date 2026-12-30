@@ -24,13 +24,21 @@ test("vehicle economics renders the calculated net result instead of an undefine
         date: "2026-12-20", incurred_date: "2026-12-20", category: "Supplies", description: "Synthetic expense",
         amount: 20, treatment: "operating", recurring_monthly: 0 }], valuations: [], monthRentals: [], visibleExpenses: [],
       expensesFor: () => [], today: () => "2026-12-25", month: "2026-12", allTimeBasis: "through-today",
-      vehicleFilter: "all", vehicleFinancingLedgers: {}, dashboardCashData: { transactions: [], cancelledRentalIds: [] },
+      vehicleFilter: "all", vehicleFinancingLedgers: {},
+      insuranceRecords: [{ identification: 8, vehicle_identification: 1, responsibility: "business", reimbursement_expected_cents: 2345 }],
+      dashboardCashData: { transactions: [], cancelledRentalIds: [], ownerConfirmedInsuranceReimbursementCollections: [
+        { identification: 3, insurance_identification: 8, rental_identification: 22, vehicle_identification: 1,
+          amount_cents: 2345, paid_amount_cents: 0, remaining_amount_cents: 2345 },
+      ] },
       availabilityBlocks: [], rentalRevenue: () => 0,
     } as any }));
     assert.match(html, /Net result after interest and depreciation \(estimate\)/);
     assert.match(html, /Management P&amp;L estimate/);
+    assert.match(html, /Owner-confirmed insurance reimbursements · forecast only/);
+    assert.match(html, /not actual cash, posted A\/R, or a receipt/);
     assert.match(html, /1 have no linked payment row/);
-    assert.match(html, /\$0\.00/);
+    assert.match(html, /\$23\.45/);
+    assert.doesNotMatch(html, /\$46\.90/);
     assert.doesNotMatch(html, /NaN/);
   } finally {
     (globalThis as any).window = previousWindow;

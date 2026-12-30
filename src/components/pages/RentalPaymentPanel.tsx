@@ -57,10 +57,12 @@ export function RentalPaymentPanel({
   rentalId,
   entities,
   onChanged,
+  initiallyOpen = false,
 }: {
   rentalId: number;
   entities: AccountingEntity[];
   onChanged: () => void;
+  initiallyOpen?: boolean;
 }) {
   const [payments, setPayments] = useState<Payment[]>([]);
   const [reimbursementReceipts,setReimbursementReceipts]=useState<ReimbursementReceiptRow[]>([]);
@@ -88,7 +90,7 @@ export function RentalPaymentPanel({
   const [resolvePaymentIds,setResolvePaymentIds]=useState<Record<number,string>>({});
   const [clearingMatchDrafts,setClearingMatchDrafts]=useState<Record<number,{transaction_date:string;payment_method:string;transaction_reference:string}>>({});
   const [odometerDraft,setOdometerDraft]=useState({period_start:"",period_end:"",reading_date:today(),odometer_km:"",adjustment_reason:""});
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(initiallyOpen);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [draft, setDraft] = useState({

@@ -5,6 +5,7 @@ export type CollectionObligation = {
   obligation_key: string;
   source_type: "rental_balance" | "rental_installment" | "management_balance" | "insurance_reimbursement" | "bank_reconciliation" | "classification_review";
   source_identification: number;
+  insurance_identification?: number | null;
   rental_identification: number | null;
   renter: string;
   vehicle_identification: number | null;
@@ -12,6 +13,7 @@ export type CollectionObligation = {
   original_amount_cents: number;
   paid_amount_cents: number;
   remaining_amount_cents: number;
+  confirmed_amount_cents?: number | null;
   due_date: string | null;
   last_payment_date: string | null;
   last_payment_status?: "posted" | "confirmed_unreconciled" | null;

@@ -30,6 +30,15 @@ export type ForecastInstallment = { rental_identification:number; due_date:strin
 export type ForecastRentalBalance = { rental_identification:number; remaining_balance_cents:number|null; contract_amount_cents:number|null; installment_count:number };
 export type ForecastConfirmedRentalReceipt = { reconciliation_identification:number; rental_identification:number; amount_cents:number; status:string; confirmation_type?:string; payment_type?:string; clearing_status?:string|null; applies_to_reconciliation_identification?:number|null };
 export type ForecastManagementBalance = { identification:number; rental_identification:number; amount_cents:number; status:string; confirmation_type:string };
+export type ForecastOwnerConfirmedInsuranceReimbursement = {
+  identification:number;
+  insurance_identification:number;
+  rental_identification:number;
+  vehicle_identification:number|null;
+  amount_cents:number;
+  paid_amount_cents:number;
+  remaining_amount_cents:number;
+};
 
 const dayMs = 86_400_000;
 const utc = (date: string) => Date.parse(`${date}T00:00:00Z`);
@@ -114,6 +123,7 @@ export function calculateDashboardFinancials(input: {
   rentalBalances?: ForecastRentalBalance[];
   confirmedRentalReceipts?: ForecastConfirmedRentalReceipt[];
   managementBalanceConfirmations?: ForecastManagementBalance[];
+  ownerConfirmedInsuranceReimbursementCollections?: ForecastOwnerConfirmedInsuranceReimbursement[];
   insuranceRecords?: { identification:number; vehicle_identification?:number; responsibility:string; reimbursement_expected_cents?:number; legacy_reimbursement_cents?:number }[];
   insuranceReimbursementTransactions?: { insurance_identification:number; amount_cents:number; status:string }[];
   availabilityBlocks?: FleetAvailabilityBlock[];
@@ -856,13 +866,19 @@ export function calculateDashboardFinancials(input: {
     return sum+amountForSelectedVehicle(row.rental_identification,Math.max(0,cents(row.amount_cents)-applied));
   },0);
   forecastUndatedCollectionsCents+=forecastManagementBalanceRemainingCents;
-  const forecastOutstandingInsuranceReimbursementsCents=(input.insuranceRecords||[]).filter(record=>
-    Number(record.reimbursement_expected_cents||0)>0&&(!record.vehicle_identification||carIds.has(Number(record.vehicle_identification))))
+  const ownerConfirmedInsuranceReimbursementCollections=(input.ownerConfirmedInsuranceReimbursementCollections||[])
+    .filter(row=>row.vehicle_identification==null||carIds.has(Number(row.vehicle_identification)));
+  const ownerConfirmedInsuranceInsuranceIds=new Set(ownerConfirmedInsuranceReimbursementCollections.map(row=>Number(row.insurance_identification)));
+  const forecastOwnerConfirmedInsuranceReimbursementCents=ownerConfirmedInsuranceReimbursementCollections
+    .reduce((sum,row)=>sum+Math.max(0,cents(row.remaining_amount_cents)),0);
+  const forecastLegacyInsuranceReimbursementsCents=(input.insuranceRecords||[]).filter(record=>
+    Number(record.reimbursement_expected_cents||0)>0&&!ownerConfirmedInsuranceInsuranceIds.has(Number(record.identification))&&(!record.vehicle_identification||carIds.has(Number(record.vehicle_identification))))
     .reduce((sum,record)=>{
       const paid=(input.insuranceReimbursementTransactions||[]).filter(tx=>tx.insurance_identification===record.identification&&tx.status==="posted")
         .reduce((total,tx)=>total+Math.max(0,cents(tx.amount_cents)),0);
       return sum+Math.max(0,cents(record.reimbursement_expected_cents)-paid-cents(record.legacy_reimbursement_cents));
     },0);
+  const forecastOutstandingInsuranceReimbursementsCents=forecastLegacyInsuranceReimbursementsCents+forecastOwnerConfirmedInsuranceReimbursementCents;
   forecastUndatedCollectionsCents+=forecastOutstandingInsuranceReimbursementsCents;
   const forecastConfirmedReceiptsAwaitingBankCents=activeConfirmedReceipts.reduce((sum,row)=>sum+(row.clearing_status==="matched"?0:Math.max(0,cents(row.amount_cents))),0);
   const forecastDatedLoanPaymentsCents=Math.max(0,scheduledLoanCents-forecastLoanPaymentDateUncertainCents);
@@ -973,6 +989,7 @@ export function calculateDashboardFinancials(input: {
     forecastDatedCashFlowCents,
     forecastUndatedCollectionsCents,
     forecastOutstandingInsuranceReimbursementsCents,
+    forecastOwnerConfirmedInsuranceReimbursementCents,
     forecastManagementBalanceRemainingCents,
     forecastConfirmedReceiptsAwaitingBankCents,
     forecastUndatedObligationsCents,

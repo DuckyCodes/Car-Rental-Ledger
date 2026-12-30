@@ -14,7 +14,7 @@ type Props = {
   rentals: Rental[];
   expenses: Expense[];
   availabilityBlocks: FleetAvailabilityBlock[];
-  dashboardCashData: { transactions?: any[]; cancelledRentalIds?: number[]; recognizedRentalRevenue?: any[]; switchPriceTerms?: any[]; otherCashFlows?: any[]; rentalInstallments?:any[]; rentalBalances?:any[]; confirmedRentalReceipts?:any[]; managementBalanceConfirmations?:any[] };
+  dashboardCashData: { transactions?: any[]; cancelledRentalIds?: number[]; recognizedRentalRevenue?: any[]; switchPriceTerms?: any[]; otherCashFlows?: any[]; rentalInstallments?:any[]; rentalBalances?:any[]; confirmedRentalReceipts?:any[]; managementBalanceConfirmations?:any[]; ownerConfirmedInsuranceReimbursementCollections?:any[] };
   insuranceRecords?: any[];
   insuranceReimbursementTransactions?: any[];
   vehicleLoanLedgers?: Record<number, VehicleFinancingLedger>;
@@ -86,6 +86,7 @@ export function BusinessPlanningPanel(props: Props) {
       switchPriceTerms: dashboardCashData.switchPriceTerms || [],
       otherCashFlows: dashboardCashData.otherCashFlows || [], availabilityBlocks,
       rentalInstallments:dashboardCashData.rentalInstallments||[],rentalBalances:dashboardCashData.rentalBalances||[],confirmedRentalReceipts:dashboardCashData.confirmedRentalReceipts||[],managementBalanceConfirmations:dashboardCashData.managementBalanceConfirmations||[],
+      ownerConfirmedInsuranceReimbursementCollections:dashboardCashData.ownerConfirmedInsuranceReimbursementCollections||[],
       insuranceRecords:props.insuranceRecords||[],insuranceReimbursementTransactions:props.insuranceReimbursementTransactions||[],
       vehicleLoanLedgers,
       cancelledRentalIds: dashboardCashData.cancelledRentalIds || [], today, vehicleId, rentalValue: rentalRevenue,
