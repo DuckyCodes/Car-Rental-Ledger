@@ -36,6 +36,7 @@ export function OverviewMetrics({ context }: { context: PageContext }) {
     switchPriceTerms: cashData.switchPriceTerms,
     otherCashFlows: cashData.otherCashFlows,
     rentalInstallments:cashData.rentalInstallments||[],rentalBalances:cashData.rentalBalances||[],confirmedRentalReceipts:cashData.confirmedRentalReceipts||[],managementBalanceConfirmations:cashData.managementBalanceConfirmations||[],
+    ownerConfirmedInsuranceReimbursementCollections:cashData.ownerConfirmedInsuranceReimbursementCollections||[],
     insuranceRecords:context.insuranceRecords||[],insuranceReimbursementTransactions:context.insuranceReimbursementTransactions||[],
     availabilityBlocks: context.availabilityBlocks || [],
     period: context.month, today: context.today(), allThroughToday: context.allTimeBasis === "through-today",
@@ -159,6 +160,7 @@ export function OverviewMetrics({ context }: { context: PageContext }) {
         <Metric label="Undated expected collections" amount={dollars(report.forecastUndatedCollectionsCents)} note="Known remaining amounts with no supported collection date, including management-confirmed balances. Not posted A/R." />
         <Metric label="Confirmed management balances still due" amount={dollars(report.forecastManagementBalanceRemainingCents)} note="Open management-confirmed balance snapshots after linked confirmed receipts. Kept separate from contract rental A/R and posted cash." />
         <Metric label="Outstanding insurance reimbursements" amount={dollars(report.forecastOutstandingInsuranceReimbursementsCents)} note="Explicit expected reimbursement balances less posted receipts. Renter-direct records without a business reimbursement are excluded. Payer conflicts are flagged separately. These amounts are not cash received." />
+        <Metric label="Owner-confirmed insurance reimbursements · forecast only" amount={dollars(report.forecastOwnerConfirmedInsuranceReimbursementCents)} note="Remaining owner-confirmed customer obligations only. This is a forecast collection, not actual cash, posted A/R, or a receipt." />
         <Metric label="Overdue rental collections" amount={dollars(report.forecastOverdueRentalCollectionsCents)} note="Unpaid installments dated before this forecast window. Included in undated collections because no new expected receipt date is recorded." />
         <Metric label="Confirmed receipts awaiting bank reconciliation" amount={dollars(report.forecastConfirmedReceiptsAwaitingBankCents)} note="Confirmed receipt records are separate from future collections and bank-reconciled cash." />
         <Metric label="Gross insurance premium estimate" amount={dollars(report.forecastInsuranceGrossCents)} note="Recorded costs and planning assumptions. Scheduled installments are not proof of payment." />

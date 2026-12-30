@@ -57,6 +57,7 @@ const calc = (options: { rentals?: Rental[]; expenses?: Expense[]; transactions?
   insuranceBreakdownForDateRange?: (car: Car, startDate: string, endDate: string) => ReturnType<typeof insuranceBreakdownForDateRange>;
   insurancePremiums?: { vehicle_identification: number; effective_start: string; effective_end?: string | null; coverage_type?: "regular" | "pd_protect" }[];
   rentalInstallments?: any[]; rentalBalances?: any[]; confirmedRentalReceipts?: any[]; managementBalanceConfirmations?: any[];
+  ownerConfirmedInsuranceReimbursementCollections?: any[];
   insuranceRecords?: any[]; insuranceReimbursementTransactions?: any[];
 } = {}) => calculateDashboardFinancials({
   cars: options.cars || [car()], rentals: options.rentals || [rental()], expenses: options.expenses || [], transactions: options.transactions || [],
@@ -71,7 +72,7 @@ const calc = (options: { rentals?: Rental[]; expenses?: Expense[]; transactions?
   insuranceCostForMonth: options.insuranceCostForMonth,
   insuranceBreakdownForDateRange: options.insuranceBreakdownForDateRange,
   insurancePremiums: options.insurancePremiums,
-  rentalInstallments:options.rentalInstallments,rentalBalances:options.rentalBalances,confirmedRentalReceipts:options.confirmedRentalReceipts,managementBalanceConfirmations:options.managementBalanceConfirmations,
+  rentalInstallments:options.rentalInstallments,rentalBalances:options.rentalBalances,confirmedRentalReceipts:options.confirmedRentalReceipts,managementBalanceConfirmations:options.managementBalanceConfirmations,ownerConfirmedInsuranceReimbursementCollections:options.ownerConfirmedInsuranceReimbursementCollections,
   insuranceRecords:options.insuranceRecords,insuranceReimbursementTransactions:options.insuranceReimbursementTransactions,
 });
 
@@ -931,6 +932,30 @@ test("explicit insurance reimbursement balance is forecast even when payer class
   assert.equal(result.forecastOutstandingInsuranceReimbursementsCents, 53_703);
   assert.equal(result.forecastUndatedCollectionsCents, 53_703);
   assert.ok(result.insurancePolicyReviewNotes.some(note => /payer arrangement must be reconciled/i.test(note)));
+});
+
+test("owner-confirmed insurance obligation overrides linked expectation without becoming actual cash or posted AR", () => {
+  const result = calc({ insuranceRecords: [{ identification: 2, vehicle_identification: 1, responsibility: "renter",
+    reimbursement_expected_cents: 53_703, legacy_reimbursement_cents: 0 }], insuranceReimbursementTransactions: [],
+    ownerConfirmedInsuranceReimbursementCollections: [{ identification: 7, insurance_identification: 2, rental_identification: 9,
+      vehicle_identification: 1, amount_cents: 53_703, paid_amount_cents: 20_000, remaining_amount_cents: 33_703 }] });
+  assert.equal(result.forecastOwnerConfirmedInsuranceReimbursementCents, 33_703);
+  assert.equal(result.forecastOutstandingInsuranceReimbursementsCents, 33_703, "the linked insurance expected balance is not forecast a second time");
+  assert.equal(result.forecastUndatedCollectionsCents, 33_703);
+  assert.equal(result.netCashFlowCents, 0, "forecast obligation is not an actual cash receipt");
+  assert.equal(result.insuranceReceipts, 0, "forecast obligation is not an actual insurance receipt");
+});
+
+test("fully confirmed-unreconciled owner obligation suppresses legacy forecast without creating cash", () => {
+  const result = calc({ insuranceRecords: [{ identification: 2, vehicle_identification: 1, responsibility: "renter",
+    reimbursement_expected_cents: 53_703, legacy_reimbursement_cents: 0 }], insuranceReimbursementTransactions: [],
+    ownerConfirmedInsuranceReimbursementCollections: [{ identification: 7, insurance_identification: 2, rental_identification: 9,
+      vehicle_identification: 1, amount_cents: 53_703, paid_amount_cents: 53_703, remaining_amount_cents: 0 }] });
+  assert.equal(result.forecastOwnerConfirmedInsuranceReimbursementCents, 0);
+  assert.equal(result.forecastOutstandingInsuranceReimbursementsCents, 0, "zero balance remains authoritative over the old expected amount");
+  assert.equal(result.forecastUndatedCollectionsCents, 0);
+  assert.equal(result.netCashFlowCents, 0);
+  assert.equal(result.insuranceReceipts, 0, "confirmed-unreconciled payment is not treated as posted cash");
 });
 
 test("vehicle economics uses statement balances or clearly labelled estimates and never counts schedule dates as payments", () => {

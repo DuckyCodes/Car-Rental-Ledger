@@ -79,8 +79,111 @@ export function installInsuranceSchema(db: Database.Database) {
     for (const [name, definition] of premiumFields) {
       if (!premiumColumns.some((column) => column.name === name)) db.exec(`ALTER TABLE vehicle_insurance_premiums ADD COLUMN ${name} ${definition}`);
     }
-    db.exec("CREATE INDEX IF NOT EXISTS vehicle_insurance_premiums_type_effective_idx ON vehicle_insurance_premiums(vehicle_identification,coverage_type,effective_start,effective_end); INSERT OR IGNORE INTO schema_migrations(version,name) VALUES (4,'effective-dated regular and PD Protect policy terms');");
+    db.exec(`CREATE INDEX IF NOT EXISTS vehicle_insurance_premiums_type_effective_idx ON vehicle_insurance_premiums(vehicle_identification,coverage_type,effective_start,effective_end);
+    CREATE TABLE IF NOT EXISTS insurance_reimbursement_obligations (
+      identification INTEGER PRIMARY KEY,
+      insurance_identification INTEGER NOT NULL UNIQUE REFERENCES insurance_records(identification) ON DELETE RESTRICT,
+      rental_identification INTEGER NOT NULL REFERENCES rentals(identification) ON DELETE RESTRICT,
+      amount_cents INTEGER NOT NULL CHECK(amount_cents>0),
+      status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','cancelled')),
+      idempotency_key TEXT NOT NULL UNIQUE,
+      confirmation_reason TEXT NOT NULL,
+      confirmed_by TEXT NOT NULL DEFAULT '',
+      confirmed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE INDEX IF NOT EXISTS insurance_reimbursement_obligations_rental_idx ON insurance_reimbursement_obligations(rental_identification,status,identification);
+    CREATE TABLE IF NOT EXISTS insurance_reimbursement_receipt_confirmations (
+      identification INTEGER PRIMARY KEY,
+      obligation_identification INTEGER NOT NULL REFERENCES insurance_reimbursement_obligations(identification) ON DELETE RESTRICT,
+      amount_cents INTEGER NOT NULL CHECK(amount_cents>0),
+      confirmed_transaction_date TEXT,
+      confirmed_payment_method TEXT NOT NULL DEFAULT '',
+      confirmed_reference TEXT NOT NULL DEFAULT '',
+      notes TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'confirmed_unreconciled' CHECK(status IN ('confirmed_unreconciled','matched','voided')),
+      matched_reimbursement_identification INTEGER UNIQUE REFERENCES insurance_reimbursements(identification) ON DELETE RESTRICT,
+      idempotency_key TEXT NOT NULL UNIQUE,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      resolved_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS insurance_reimbursement_receipts_obligation_idx ON insurance_reimbursement_receipt_confirmations(obligation_identification,status,identification);
+    CREATE TABLE IF NOT EXISTS insurance_reimbursement_collection_events (
+      identification INTEGER PRIMARY KEY,
+      obligation_identification INTEGER NOT NULL REFERENCES insurance_reimbursement_obligations(identification) ON DELETE RESTRICT,
+      event_type TEXT NOT NULL CHECK(event_type IN ('owner_confirmed','receipt_confirmed','receipt_matched','plan_saved')),
+      detail TEXT NOT NULL DEFAULT '',
+      idempotency_key TEXT NOT NULL UNIQUE,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE TABLE IF NOT EXISTS insurance_reimbursement_collection_plans (
+      identification INTEGER PRIMARY KEY,
+      obligation_identification INTEGER NOT NULL REFERENCES insurance_reimbursement_obligations(identification) ON DELETE RESTRICT,
+      current_version INTEGER NOT NULL DEFAULT 0,
+      status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','completed','cancelled')),
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS insurance_reimbursement_collection_plans_one_active_idx
+      ON insurance_reimbursement_collection_plans(obligation_identification) WHERE status='active';
+    CREATE TABLE IF NOT EXISTS insurance_reimbursement_collection_plan_versions (
+      identification INTEGER PRIMARY KEY,
+      plan_identification INTEGER NOT NULL REFERENCES insurance_reimbursement_collection_plans(identification) ON DELETE RESTRICT,
+      version INTEGER NOT NULL CHECK(version>0),
+      total_cents INTEGER NOT NULL CHECK(total_cents>0),
+      request_hash TEXT NOT NULL,
+      idempotency_key TEXT NOT NULL UNIQUE,
+      reason TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE(plan_identification,version)
+    );
+    CREATE TABLE IF NOT EXISTS insurance_reimbursement_collection_plan_installments (
+      identification INTEGER PRIMARY KEY,
+      plan_version_identification INTEGER NOT NULL REFERENCES insurance_reimbursement_collection_plan_versions(identification) ON DELETE RESTRICT,
+      installment_ordinal INTEGER NOT NULL CHECK(installment_ordinal>0),
+      amount_cents INTEGER NOT NULL CHECK(amount_cents>0),
+      due_date TEXT,
+      UNIQUE(plan_version_identification,installment_ordinal)
+    );
+    CREATE TABLE IF NOT EXISTS insurance_reimbursement_collection_plan_allocations (
+      identification INTEGER PRIMARY KEY,
+      plan_identification INTEGER NOT NULL REFERENCES insurance_reimbursement_collection_plans(identification) ON DELETE RESTRICT,
+      installment_identification INTEGER NOT NULL REFERENCES insurance_reimbursement_collection_plan_installments(identification) ON DELETE RESTRICT,
+      receipt_confirmation_identification INTEGER NOT NULL REFERENCES insurance_reimbursement_receipt_confirmations(identification) ON DELETE RESTRICT,
+      amount_cents INTEGER NOT NULL CHECK(amount_cents>0),
+      idempotency_key TEXT NOT NULL UNIQUE,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','voided')),
+      void_reason TEXT NOT NULL DEFAULT '',
+      voided_at TEXT,
+      UNIQUE(receipt_confirmation_identification,installment_identification)
+    );
+    CREATE TABLE IF NOT EXISTS insurance_reimbursement_receipt_corrections (
+      identification INTEGER PRIMARY KEY,
+      obligation_identification INTEGER NOT NULL REFERENCES insurance_reimbursement_obligations(identification) ON DELETE RESTRICT,
+      receipt_confirmation_identification INTEGER NOT NULL UNIQUE REFERENCES insurance_reimbursement_receipt_confirmations(identification) ON DELETE RESTRICT,
+      reason TEXT NOT NULL,
+      idempotency_key TEXT NOT NULL UNIQUE,
+      corrected_by TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE INDEX IF NOT EXISTS insurance_reimbursement_plan_installments_idx ON insurance_reimbursement_collection_plan_installments(plan_version_identification,installment_ordinal);
+    CREATE INDEX IF NOT EXISTS insurance_reimbursement_plan_allocations_installment_idx ON insurance_reimbursement_collection_plan_allocations(installment_identification,identification);
+    INSERT OR IGNORE INTO schema_migrations(version,name) VALUES (4,'effective-dated regular and PD Protect policy terms');
+    INSERT OR IGNORE INTO schema_migrations(version,name) VALUES (5,'owner-confirmed insurance reimbursement collections');
+    INSERT OR IGNORE INTO schema_migrations(version,name) VALUES (6,'audited insurance receipt corrections');`);
+    const allocationColumns = db.prepare('PRAGMA table_info(insurance_reimbursement_collection_plan_allocations)').all() as { name: string }[];
+    if (!allocationColumns.some((column) => column.name === 'status')) db.exec("ALTER TABLE insurance_reimbursement_collection_plan_allocations ADD COLUMN status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','voided'))");
+    if (!allocationColumns.some((column) => column.name === 'void_reason')) db.exec("ALTER TABLE insurance_reimbursement_collection_plan_allocations ADD COLUMN void_reason TEXT NOT NULL DEFAULT ''");
+    if (!allocationColumns.some((column) => column.name === 'voided_at')) db.exec('ALTER TABLE insurance_reimbursement_collection_plan_allocations ADD COLUMN voided_at TEXT');
   })();
 }
 
-export const insuranceBackupTables = ["insurance_records","insurance_record_audit","insurance_reimbursements","insurance_reimbursement_audit","vehicle_insurance_premiums"] as const;
+export const insuranceBackupTables = [
+  "insurance_records","insurance_record_audit","insurance_reimbursements","insurance_reimbursement_audit","vehicle_insurance_premiums",
+  "insurance_reimbursement_obligations","insurance_reimbursement_receipt_confirmations","insurance_reimbursement_collection_events",
+  "insurance_reimbursement_collection_plans","insurance_reimbursement_collection_plan_versions",
+  "insurance_reimbursement_collection_plan_installments","insurance_reimbursement_collection_plan_allocations",
+  "insurance_reimbursement_receipt_corrections",
+] as const;
