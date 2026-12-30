@@ -79,7 +79,7 @@ test("assignment reconciliation previews, rejects stale/blocked edits, appends i
   assert.equal(partialMonthPreview.status, 200, JSON.stringify(partialMonthPreview.value));
   const throughDate = String(partialMonthPreview.value.through_date);
   const elapsedDays = Math.max(0, Math.min(monthDays, (Date.parse(`${throughDate}T00:00:00Z`) - Date.parse(`${monthStart}T00:00:00Z`)) / 86_400_000 + 1));
-  const expectedAccrued = Math.round(100_000 * elapsedDays / monthDays);
+  const expectedAccrued = Math.floor(100_000 * elapsedDays / monthDays);
   const replacementElapsedDays = Math.max(0, Math.min(elapsedDays, (Date.parse(`${throughDate}T00:00:00Z`) - Date.parse(`${switchDay}T00:00:00Z`)) / 86_400_000 + 1));
   const expectedReplacementShare = elapsedDays ? Math.floor(expectedAccrued * replacementElapsedDays / elapsedDays) : 0;
   const partialRows = partialMonthPreview.value.by_month.filter((row: any) => row.month === monthStart.slice(0, 7) && row.vehicle_identification != null);

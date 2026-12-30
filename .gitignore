@@ -3,6 +3,7 @@ dist/
 data/
 private/
 private-reports/
+.incident-private/
 customer-data/
 customer-documents/
 financial-exports/
